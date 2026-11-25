@@ -4287,6 +4287,8 @@ const SUMMARY_RENDERERS: Record<string, SummaryRenderer> = {
     else if (approval === 'right') parts.push(_summaryLabel('承認:右', 'approval:right'));
     const tabs = document.getElementById('session-list-tab-layout-select') as HTMLSelectElement | null;
     if (tabs && tabs.value !== 'top') parts.push(t('settings_session_tabs_layout_label') + ' ' + tabs.selectedOptions[0].text);
+    const valign = document.getElementById('session-list-tab-valign-select') as HTMLSelectElement | null;
+    if (valign && valign.value !== 'top') parts.push(t('settings_session_tabs_valign_label') + ' ' + valign.selectedOptions[0].text);
     return parts.join('・');
   },
 

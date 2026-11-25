@@ -19,6 +19,8 @@
 #session-list-tab-add { flex: 0 0 32px; width: var(--ui-control-size, var(--ui-control-regular))    ; cursor: pointer; }
 #session-list-tab-add svg { width: 21px; height: 21px; vertical-align: middle; }
 .session-tab-position-control { display: none; }
+/* Shown only while the tab bar is a vertical rail (see the desktop media blocks below). */
+.session-tab-valign-control { display: none; }
 .session-list-tab:focus-visible, #session-list-tab-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .session-list-tab.drop-before { box-shadow: inset 3px 0 var(--accent); }
 .session-list-tab.drop-after { box-shadow: inset -3px 0 var(--accent); }
@@ -44,10 +46,10 @@ dialog.session-list-tab-dialog:not([open]) {
    24px is a minimum, not a fixed height, so larger text grows the tab instead of clipping it. */
 @media (min-width: 721px) and (not (pointer: coarse)) {
   #session-list-tab-bar { margin: 0 0 3px; }
-  .session-tab-position-control { position: relative; display: inline-flex; align-items: center; align-self: center; gap: 3px; flex: none; min-height: 24px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; }
-  .session-tab-position-control::after { content: ''; border: 3px solid transparent; border-bottom: 0; border-top-color: currentColor; }
-  .session-tab-position-control:focus-within { outline: 2px solid var(--accent); }
-  .session-tab-position-control select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .session-tab-position-control, #session-list.tabs-vertical .session-tab-valign-control { position: relative; display: inline-flex; align-items: center; align-self: center; gap: 3px; flex: none; min-height: 24px; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; }
+  .session-tab-position-control::after, .session-tab-valign-control::after { content: ''; border: 3px solid transparent; border-bottom: 0; border-top-color: currentColor; }
+  .session-tab-position-control:focus-within, .session-tab-valign-control:focus-within { outline: 2px solid var(--accent); }
+  .session-tab-position-control select, .session-tab-valign-control select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
   .session-list-tab { min-height: 24px; padding: 2px 8px; }
   #session-list-tab-add svg { width: 16px; height: 16px; }
   /* タブ追加はたまにしか使わない。毎日使う「新しいセッション」より目立たないよう、面と枠を消して小さくする。
@@ -73,6 +75,12 @@ dialog.session-list-tab-dialog:not([open]) {
   #session-list.tabs-vertical > .session-footer { grid-row: 5; }
   #session-list.tabs-vertical #session-list-tabs { flex-direction: column; flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
   #session-list.tabs-vertical .session-tab-position-control { margin-top: auto; }
+  /* タブ群の縦位置（「位置」セレクト、localStorage の sessionListTabsVAlign）。既定の top は auto margin なし。
+     center は上下の auto margin が操作行の margin-top:auto と余白を 3 等分するので、タブ群が操作行を除いた
+     領域の中央へ来る。bottom はタブ側だけに auto を残し、操作行の auto を 0 に戻して全部を下端へ寄せる。 */
+  #session-list.tabs-vertical[data-tab-valign="center"] #session-list-tabs { margin-top: auto; margin-bottom: auto; }
+  #session-list.tabs-vertical[data-tab-valign="bottom"] #session-list-tabs { margin-top: auto; }
+  #session-list.tabs-vertical[data-tab-valign="bottom"] .session-tab-position-control { margin-top: 0; }
   #session-list.tabs-vertical .session-list-tab { min-width: 40px; max-width: 112px; border-bottom: 1px solid transparent; border-right: 2px solid transparent; border-radius: var(--radius-md) 0 0 var(--radius-md); touch-action: pan-y; }
   #session-list.tabs-vertical .session-list-tab[aria-selected="true"] { border-bottom-color: transparent; border-right-color: var(--accent); }
   #session-list[data-tab-position="right"] .session-list-tab { border-width: 1px 1px 1px 2px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }

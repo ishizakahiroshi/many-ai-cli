@@ -232,6 +232,14 @@
               <option value="bottom" data-i18n="settings_session_tabs_layout_bottom">下</option>
             </select>
           </div>
+          <div class="settings-row">
+            <label for="session-list-tab-valign-select" class="settings-label" data-i18n="settings_session_tabs_valign_label">縦レールのタブ位置</label>
+            <select id="session-list-tab-valign-select" class="ui-input settings-select">
+              <option value="top" data-i18n="session_tab_valign_top">上（既定）</option>
+              <option value="center" data-i18n="session_tab_valign_center">中央</option>
+              <option value="bottom" data-i18n="session_tab_valign_bottom">下</option>
+            </select>
+          </div>
           <div class="settings-note" data-i18n="settings_session_tabs_layout_desc">タブバーはカード一覧の上・左・右・下に配置できます。タブバーの「配置」からも変更できます。スマホ幅とタッチ画面では常に上に表示します。設定はこのブラウザに保存されます。</div>
           <div class="settings-row">
             <span class="settings-label" data-i18n="settings_input_tools_order_label">入力欄ボタンの並び順</span>
@@ -1301,6 +1309,15 @@
             <option value="left" data-i18n="settings_session_tabs_layout_left">左</option>
             <option value="right" data-i18n="settings_session_tabs_layout_right">右</option>
             <option value="bottom" data-i18n="settings_session_tabs_layout_bottom">下</option>
+          </select>
+        </label>
+        <label class="session-tab-valign-control">
+          <span data-i18n="session_tab_valign_action">位置</span>
+          <span hidden id="session-tab-valign-label" data-i18n="session_tab_valign_label">タブの縦位置</span>
+          <select id="session-tab-valign" aria-labelledby="session-tab-valign-label" data-i18n-tooltip="session_tab_valign_label">
+            <option value="top" data-i18n="session_tab_valign_top">上（既定）</option>
+            <option value="center" data-i18n="session_tab_valign_center">中央</option>
+            <option value="bottom" data-i18n="session_tab_valign_bottom">下</option>
           </select>
         </label>
       </div>
