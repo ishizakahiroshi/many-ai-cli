@@ -377,6 +377,70 @@ async fn audit_n29_the_key_goes_only_to_a_board_listener_of_this_os_user() {
     assert_eq!(local_port("https://board.example/mcp"), None);
 }
 
+#[tokio::test]
+async fn audit_u6_s1_the_key_goes_to_127_0_0_1_only() {
+    // An IPv6 loopback url is refused: the owner check sees IPv4 listeners only.
+    let refused = !url_allowed("http://[::1]:9/board/mcp");
+    assert!(url_allowed("http://localhost:9/board/mcp"));
+    // `localhost` is reached on 127.0.0.1, never on ::1 where someone else
+    // can listen on the same port.
+    let f = fixture(false).await;
+    let port: u16 = f
+        .url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await else {
+        eprintln!("IPv6 loopback unavailable; skipped");
+        f.cancel.cancel();
+        assert!(refused);
+        return;
+    };
+    let stranger = Arc::new(Board {
+        calls: 0.into(),
+        changed: true.into(),
+        seen: Mutex::default(),
+    });
+    let app = axum::Router::new()
+        .fallback(axum::routing::post(receive))
+        .with_state(stranger.clone());
+    let stopping = f.cancel.clone();
+    tokio::spawn(async move {
+        axum::serve(v6, app)
+            .with_graceful_shutdown(async move { stopping.cancelled().await })
+            .await
+            .unwrap();
+    });
+    f.write_settings(
+        &format!("http://localhost:{port}/board/mcp"),
+        serde_json::json!([{"path": f.repo, "project": "demo"}]),
+    );
+    f.sync.session_started(&details(11, &f.repo, Some(21)));
+    let reached = || f.board.calls.load(Ordering::SeqCst) + stranger.calls.load(Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while reached() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    settle().await;
+    assert_eq!(
+        stranger.calls.load(Ordering::SeqCst),
+        0,
+        "the key reached ::1"
+    );
+    assert!(lock(&stranger.seen).is_empty());
+    assert_eq!(f.seen()[0].0, format!("Bearer {KEY}"));
+    f.cancel.cancel();
+    assert!(refused, "an http://[::1] board url must be refused");
+}
+
 #[test]
 fn audit_n31_a_plan_title_is_read_only_from_a_markdown_file_inside_the_repository() {
     let root = tempfile::tempdir().unwrap();

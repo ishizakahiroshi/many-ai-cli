@@ -397,7 +397,9 @@ fn inside(dir: &Path, root: &Path) -> bool {
 
 fn url_allowed(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| {
-        let loopback = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        // Audit U6-S1: not `[::1]`. The check that the listener is this OS
+        // user's sees 127.0.0.1 only; `localhost` is sent to 127.0.0.1.
+        let loopback = matches!(u.host_str(), Some("127.0.0.1" | "localhost"));
         (u.scheme() == "https" || (u.scheme() == "http" && loopback))
             && u.host_str().is_some()
             && u.username().is_empty()
@@ -447,7 +449,9 @@ fn load(file: &Path) -> Result<Option<FileConfig>, &'static str> {
         return Err("board settings: unsupported schema_version");
     }
     if !url_allowed(&config.url) {
-        return Err("board settings: url must be https (http only for loopback)");
+        return Err(
+            "board settings: url must be https (http only for 127.0.0.1 or localhost, taken as 127.0.0.1)",
+        );
     }
     if !config.key_file.is_absolute() {
         return Err("board settings: key_file must be an absolute path");
@@ -835,8 +839,9 @@ pub struct BoardSync {
     file: PathBuf,
     enabled: bool,
     client: reqwest::Client,
-    /// For a board on this machine (`http://127.0.0.1`): never through a
-    /// proxy, which would receive the key instead (audit N29).
+    /// For a board on this machine (`http://127.0.0.1`, or `http://localhost`
+    /// taken as 127.0.0.1): never through a proxy, which would receive the key
+    /// instead (audit N29), and never over IPv6 (audit U6-S1).
     local_client: reqwest::Client,
     /// Whether every listener on a loopback port belongs to this OS user.
     own_listener: fn(u16) -> std::io::Result<bool>,
@@ -892,6 +897,14 @@ impl BoardSync {
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
+                // Audit U6-S1: the owner check sees listeners that reach
+                // 127.0.0.1, not one on ::1. `localhost` is 127.0.0.1 here,
+                // and a socket bound to 127.0.0.1 cannot reach an IPv6 address.
+                .resolve(
+                    "localhost",
+                    std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+                )
+                .local_address(std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST))
                 .build()?,
             own_listener: crate::process::listener::loopback_listener_is_own,
             tasks,
