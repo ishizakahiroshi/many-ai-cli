@@ -90,15 +90,26 @@ pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<
 pub struct PendingCalls {
     pending: Vec<(String, String)>,
     overflowed: bool,
+    /// Calls in records that did not parse, each with the ids found in its
+    /// record; a result for one of them clears it.
+    unreadable: Vec<Vec<String>>,
 }
 
 impl PendingCalls {
     /// Takes one record, without its line break.
     pub fn feed(&mut self, line: &[u8]) {
-        if !contains(line, b"\"tool_use\"") && !contains(line, b"\"tool_result\"") {
+        let has_call = contains(line, b"\"tool_use\"");
+        if !has_call && !contains(line, b"\"tool_result\"") {
             return;
         }
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            // Audit U3-B1: a record that does not parse (a lone surrogate
+            // escape, or a record cut by a crash with the next one written on
+            // the same line) may hold the call the prompt is for. Without it,
+            // a harmless call beside it could look like the only one.
+            if has_call {
+                self.feed_unreadable(line);
+            }
             return;
         };
         let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
@@ -128,6 +139,13 @@ impl PendingCalls {
                 Some("tool_result") => {
                     if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
                         self.pending.retain(|(known, _)| known != id);
+                        if let Some(at) = self
+                            .unreadable
+                            .iter()
+                            .position(|ids| ids.iter().any(|known| known == id))
+                        {
+                            self.unreadable.remove(at);
+                        }
                     }
                 }
                 _ => {}
@@ -135,12 +153,36 @@ impl PendingCalls {
         }
     }
 
+    /// One mark per call the unreadable record holds (at least one). The ids are
+    /// read without parsing: a quoted `"id"` key outside a string can only be a
+    /// key, since a quote inside a JSON string is escaped. A mark whose id was
+    /// not found is never cleared, and keeps the log's prompts unverified.
+    fn feed_unreadable(&mut self, line: &[u8]) {
+        let ids: Vec<String> = string_values(line, b"\"id\"")
+            .filter(|id| !id.is_empty())
+            .take(MAX_IDS)
+            .map(str::to_owned)
+            .collect();
+        let calls = string_values(line, b"\"type\"")
+            .filter(|value| *value == "tool_use")
+            .take(MAX_PENDING)
+            .count()
+            .max(1);
+        for _ in 0..calls {
+            self.unreadable.push(ids.clone());
+            if self.unreadable.len() > MAX_PENDING {
+                self.unreadable.remove(0);
+            }
+        }
+    }
+
     /// The pending commands, oldest first.
     pub fn commands(&self) -> Vec<String> {
         let mut commands: Vec<String> = self
-            .pending
+            .unreadable
             .iter()
-            .map(|(_, command)| command.clone())
+            .map(|_| UNREADABLE_CALL.to_owned())
+            .chain(self.pending.iter().map(|(_, command)| command.clone()))
             .collect();
         // A dropped call may still be unanswered; keep a mark of it in its place.
         if self.overflowed
@@ -154,7 +196,7 @@ impl PendingCalls {
 
 /// Stands for a pending call whose command was not kept. It never matches the
 /// screen, and it makes any other pending call ambiguous.
-const UNREADABLE_CALL: &str = "\u{0}unreadable shell call";
+pub const UNREADABLE_CALL: &str = "\u{0}unreadable shell call";
 
 /// Audit U3-B1: the prompt can only be for one call when one call is unanswered
 /// (the same command twice is still one). With two, the screen text the model
@@ -169,6 +211,53 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
+}
+
+/// Ids kept for one unreadable call, and the longest id read.
+const MAX_IDS: usize = 32;
+const MAX_ID_BYTES: usize = 256;
+
+/// The short string values of the quoted `key` in JSON text that does not
+/// parse. Values with an escape or longer than `MAX_ID_BYTES` are skipped.
+fn string_values<'a>(text: &'a [u8], key: &'a [u8]) -> impl Iterator<Item = &'a str> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some(at) = text[from..]
+            .windows(key.len())
+            .position(|window| window == key)
+        {
+            from += at + key.len();
+            let mut i = skip_blanks(text, from);
+            if text.get(i) != Some(&b':') {
+                continue;
+            }
+            i = skip_blanks(text, i + 1);
+            if text.get(i) != Some(&b'"') {
+                continue;
+            }
+            let start = i + 1;
+            let Some(len) = text[start..]
+                .iter()
+                .take(MAX_ID_BYTES + 1)
+                .position(|byte| matches!(byte, b'"' | b'\\'))
+            else {
+                continue;
+            };
+            if text[start + len] == b'"'
+                && let Ok(value) = std::str::from_utf8(&text[start..start + len])
+            {
+                return Some(value);
+            }
+        }
+        None
+    })
+}
+
+fn skip_blanks(text: &[u8], mut at: usize) -> usize {
+    while text.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    at
 }
 
 /// The pending command the prompt shows. Whitespace is ignored on both sides so
@@ -279,13 +368,19 @@ mod tests {
             tool_use("a", "Bash", "git status"),
             tool_result("a"),
             tool_use("b", "Read", "ignored"),
-            "not json \"tool_use\"".to_owned(),
+            "not json, no call".to_owned(),
             tool_use("c", "Bash", "ls -la\nrm -rf ./x"),
         ]
         .join("\n");
         assert_eq!(
             pending_claude_shell_commands(tail.as_bytes(), true),
             vec!["ls -la\nrm -rf ./x".to_owned()]
+        );
+        // Audit U3-B1: a line that is not JSON but names a call may hold one.
+        let tail = format!("{tail}\nnot json \"tool_use\"");
+        assert_eq!(
+            pending_claude_shell_commands(tail.as_bytes(), true),
+            vec![UNREADABLE_CALL.to_owned(), "ls -la\nrm -rf ./x".to_owned()]
         );
     }
 
@@ -422,6 +517,61 @@ mod tests {
             tool_use("small", "Bash", "ls -la"),
         ]
         .join("\n");
+        assert_eq!(
+            pending_claude_shell_commands(tail.as_bytes(), false),
+            vec!["ls -la".to_owned()]
+        );
+    }
+
+    #[test]
+    fn audit_u3_b1_a_record_that_does_not_parse_still_counts_its_call() {
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let harmless = tool_use("harmless", "Bash", "ls -la");
+        // A lone surrogate escape: the record is not JSON serde_json reads.
+        let broken = tool_use("real", "Bash", "PLACEHOLDER")
+            .replace("PLACEHOLDER", "ls -la\\n./synthetic.sh \\ud800");
+        assert!(
+            serde_json::from_str::<Value>(&broken).is_err(),
+            "fixture must not parse"
+        );
+        // A record cut by a crash, with the next record written on the same line.
+        let real = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"cut","name":"Bash","input":{"command":"ls -la\n./synthetic.sh"}}]}}"#;
+        let cut = format!(
+            "{}{}",
+            &real[..real.find("./synthetic").unwrap()],
+            tool_result("other")
+        );
+        assert!(
+            serde_json::from_str::<Value>(&cut).is_err(),
+            "fixture must not parse"
+        );
+        for unreadable in [&broken, &cut] {
+            let tail = [harmless.clone(), unreadable.clone()].join("\n");
+            let pending = pending_claude_shell_commands(tail.as_bytes(), false);
+            assert_eq!(pending.len(), 2, "{pending:?}");
+            let (summary, authority) = authorize(
+                summarize(QUESTION, context),
+                QUESTION,
+                context,
+                Some(&pending),
+            );
+            assert_eq!(authority, CommandAuthority::Unverified);
+            assert_ne!(summary.risk, "low");
+        }
+        // Its result clears it like any other call.
+        let tail = [harmless.clone(), broken.clone(), tool_result("real")].join("\n");
+        assert_eq!(
+            pending_claude_shell_commands(tail.as_bytes(), false),
+            vec!["ls -la".to_owned()]
+        );
+        // Two calls in one unreadable record need two results.
+        let two = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"p","name":"Bash","input":{"command":"pwd"}},{"type":"tool_use","id":"q","name":"Bash","input":{"command":"ls \ud800"}}]}}"#.to_owned();
+        let tail = [harmless.clone(), two.clone(), tool_result("p")].join("\n");
+        assert_eq!(
+            pending_claude_shell_commands(tail.as_bytes(), false).len(),
+            2
+        );
+        let tail = [harmless, two, tool_result("p"), tool_result("q")].join("\n");
         assert_eq!(
             pending_claude_shell_commands(tail.as_bytes(), false),
             vec!["ls -la".to_owned()]

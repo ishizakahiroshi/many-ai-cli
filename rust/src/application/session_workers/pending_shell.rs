@@ -1,8 +1,9 @@
 //! Reads the unanswered shell calls of a Claude transcript for approval
 //! authorization (audit U23, `approval::shell_authority`). Runs on a blocking
 //! thread, never under the session lock. Sub-agent calls are drawn in the same
-//! prompt but logged beside the parent (see subagent_activity), so the most
-//! recent sub-agent logs are read too.
+//! prompt but logged beside the parent (see subagent_activity), so every
+//! sub-agent log is read too: the one waiting on the prompt writes nothing more,
+//! so it is not among the most recently changed (audit U3-B1).
 //!
 //! Each log is read from its first record (followup 9 of audit U3-B1). A call
 //! left unanswered before a tail read is still pending; without it, another call
@@ -11,8 +12,8 @@
 //! newest whole record gives no answer, and the prompt stays unverified.
 use super::{subagent_activity, transcript_path};
 use crate::{
-    application::session_observations::subagents::{artifact_metadata, entries, open_artifact},
-    approval::shell_authority::PendingCalls,
+    application::session_observations::subagents::{entries, open_artifact},
+    approval::shell_authority::{PendingCalls, UNREADABLE_CALL},
     config::RuntimePaths,
     proto::core::TranscriptSessionIdentity,
     terminal::session::PendingShellLookup,
@@ -22,7 +23,6 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::SystemTime,
 };
 
 /// Longest record read. A longer one is not guessed at: the log gives no answer.
@@ -30,10 +30,12 @@ const RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Bytes compared at the start of a log and just before where the last read
 /// stopped, to notice a log that was replaced rather than appended to.
 const CHECK_BYTES: u64 = 4 * 1024;
+/// Sub-agent logs read for one transcript. With more, the transcript gives no
+/// answer: a log left out may hold the call the prompt is for.
+const MAX_SUBAGENT_LOGS: usize = 256;
 /// Logs whose reading is kept; the least recently read is forgotten first.
-const KEPT_LOGS: usize = 64;
-/// Sub-agent logs looked at, newest first.
-const SUBAGENT_LOGS: usize = 4;
+/// Room for a transcript with all its sub-agent logs, twice.
+const KEPT_LOGS: usize = 2 * (MAX_SUBAGENT_LOGS + 1);
 
 pub(crate) fn lookup(paths: RuntimePaths) -> PendingShellLookup {
     let kept = Arc::new(Mutex::new(Kept::default()));
@@ -58,21 +60,28 @@ fn read(
         return None;
     }
     let transcript = transcript_path::resolve(paths, identity)?;
-    let mut pending = follow(paths, kept, &transcript)?;
-    if let Some(dir) = subagent_activity::dir_for_transcript(&identity.provider, &transcript)
+    read_transcript(paths, kept, &transcript)
+}
+
+/// The pending calls of a Claude transcript and of its sub-agent logs.
+fn read_transcript(
+    paths: &RuntimePaths,
+    kept: &Mutex<Kept>,
+    transcript: &Path,
+) -> Option<Vec<String>> {
+    let mut pending = follow(paths, kept, transcript)?;
+    if let Some(dir) = subagent_activity::dir_for_transcript("claude", transcript)
         && let Ok(found) = entries(paths, &dir)
     {
-        let mut logs: Vec<(SystemTime, PathBuf)> = found
+        let logs: Vec<PathBuf> = found
             .into_iter()
             .filter(|entry| !entry.is_dir && entry.name.ends_with(".jsonl"))
-            .filter_map(|entry| {
-                let path = dir.join(&entry.name);
-                let modified = artifact_metadata(paths, &path).ok()?.modified().ok()?;
-                Some((modified, path))
-            })
+            .map(|entry| dir.join(&entry.name))
             .collect();
-        logs.sort_by(|left, right| right.0.cmp(&left.0));
-        for (_, log) in logs.into_iter().take(SUBAGENT_LOGS) {
+        if logs.len() > MAX_SUBAGENT_LOGS {
+            return None;
+        }
+        for log in logs {
             // Audit U3-B1: a log that could not be read may hold the call the
             // prompt is for; without it another call could look like the only one.
             pending.extend(follow(paths, kept, &log)?);
@@ -89,9 +98,20 @@ fn follow(paths: &RuntimePaths, kept: &Mutex<Kept>, path: &Path) -> Option<Vec<S
         let len = file.metadata().ok()?.len();
         advance(&mut file, len, prior)
     })?;
-    let commands = progress.calls.commands();
+    let commands = pending_commands(&progress);
     lock(kept).keep(path.to_path_buf(), progress);
     Some(commands)
+}
+
+/// The pending calls at the end of a read. A record still being written may be
+/// the call the prompt is for, so it counts as a call that cannot be read
+/// (audit U3-B1); it is read as a call like any other once it is whole.
+fn pending_commands(progress: &Progress) -> Vec<String> {
+    let mut commands = progress.calls.commands();
+    if progress.unfinished {
+        commands.push(UNREADABLE_CALL.to_owned());
+    }
+    commands
 }
 
 fn lock(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
@@ -108,6 +128,9 @@ struct Progress {
     /// The bytes just before `offset`, up to `CHECK_BYTES`.
     seam: Vec<u8>,
     calls: PendingCalls,
+    /// Whether the log goes on after `offset` with a record that has no line
+    /// break yet.
+    unfinished: bool,
 }
 
 #[derive(Default)]
@@ -143,7 +166,8 @@ impl Kept {
 
 /// Reads the whole records `prior` has not read yet. A log that is not `prior`'s
 /// log grown by appending is read again from its first record. A record still
-/// being written (no line break yet) is left for the next read. `None` when the
+/// being written (no line break yet) is left for the next read, and marked as
+/// `unfinished`. `None` when the
 /// log cannot be read or a record is longer than `RECORD_BYTES`: the records
 /// after it are unknown.
 fn advance<R: Read + Seek>(file: &mut R, len: u64, prior: Progress) -> Option<Progress> {
@@ -169,6 +193,7 @@ fn advance<R: Read + Seek>(file: &mut R, len: u64, prior: Progress) -> Option<Pr
             if read as u64 > RECORD_BYTES {
                 return None;
             }
+            progress.unfinished = record.iter().any(|byte| !byte.is_ascii_whitespace());
             break;
         }
         progress.calls.feed(&record[..record.len() - 1]);
@@ -251,7 +276,7 @@ mod tests {
         advance(&mut Cursor::new(log), log.len() as u64, prior)
     }
     fn pending(log: &[u8]) -> Option<Vec<String>> {
-        advance_bytes(log, Progress::default()).map(|progress| progress.calls.commands())
+        advance_bytes(log, Progress::default()).map(|progress| pending_commands(&progress))
     }
 
     #[test]
@@ -330,13 +355,99 @@ mod tests {
         let progress = advance_bytes(&partial, Progress::default()).expect("read");
         assert_eq!(progress.offset, whole.len() as u64);
         assert_eq!(progress.calls.commands(), vec!["pwd".to_owned()]);
+        assert!(progress.unfinished);
         let mut done = whole.clone();
         done.extend(log(&[next]));
         let progress = advance_bytes(&done, progress).expect("read on");
+        assert!(!progress.unfinished);
         assert_eq!(
-            progress.calls.commands(),
+            pending_commands(&progress),
             vec!["pwd".to_owned(), "ls -la".to_owned()]
         );
+    }
+
+    #[test]
+    fn audit_u3_b1_a_record_still_being_written_keeps_the_prompt_unverified() {
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let whole = log(&[bash("a", "ls -la")]);
+        assert_eq!(pending(&whole), Some(vec!["ls -la".to_owned()]));
+        // The call the prompt is for is still being written; it may be anything.
+        let real = bash("b", "ls -la\n./synthetic.sh");
+        for cut in [real.len() / 2, real.len()] {
+            let mut partial = whole.clone();
+            partial.extend_from_slice(&real.as_bytes()[..cut]);
+            let found = pending(&partial).expect("the log is read");
+            let (summary, authority) = authorize(
+                summarize(QUESTION, context),
+                QUESTION,
+                context,
+                Some(&found),
+            );
+            assert_eq!(authority, CommandAuthority::Unverified, "{cut}");
+            assert_ne!(summary.risk, "low");
+        }
+    }
+
+    fn write_log(path: &Path, records: &[String], modified: u64) {
+        std::fs::write(path, log(records)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified))
+            .unwrap();
+    }
+
+    #[test]
+    fn audit_u3_b1_a_sub_agent_log_that_stopped_changing_is_still_read() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::trial(
+            root.path(),
+            49693,
+            &root.path().join("../installed-pending-shell-fixture"),
+        )
+        .unwrap();
+        let transcript = root.path().join("synthetic-session.jsonl");
+        write_log(&transcript, &[bash("t", "pwd"), tool_result("t")], 1_000);
+        let dir = root.path().join("synthetic-session").join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The sub-agent waiting on the prompt writes nothing more: its log is
+        // the oldest. Other sub-agents keep writing, one with a harmless call
+        // left unanswered.
+        write_log(
+            &dir.join("agent-0.jsonl"),
+            &[bash("real", "ls -la\n./synthetic.sh")],
+            2_000,
+        );
+        write_log(&dir.join("agent-1.jsonl"), &[bash("h", "ls -la")], 4_000);
+        for i in 2..5 {
+            let id = format!("done{i}");
+            write_log(
+                &dir.join(format!("agent-{i}.jsonl")),
+                &[bash(&id, "pwd"), tool_result(&id)],
+                3_000 + i,
+            );
+        }
+        let kept = Mutex::new(Kept::default());
+        let found = read_transcript(&paths, &kept, &transcript).expect("the logs are read");
+        assert_eq!(found.len(), 2, "{found:?}");
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let (_, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&found),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        // Read again unchanged, the kept reading gives the same answer.
+        assert_eq!(read_transcript(&paths, &kept, &transcript), Some(found));
+        // More sub-agent logs than are read: no answer.
+        for i in 5..MAX_SUBAGENT_LOGS {
+            write_log(&dir.join(format!("agent-{i}.jsonl")), &[], 3_000);
+        }
+        assert!(read_transcript(&paths, &kept, &transcript).is_some());
+        write_log(&dir.join("agent-extra.jsonl"), &[], 3_000);
+        assert_eq!(read_transcript(&paths, &kept, &transcript), None);
     }
 
     #[test]
