@@ -72,6 +72,7 @@ pub fn heading_tail(question: &str, context: &str) -> Option<String> {
 /// `starts_mid_line` drops the first line, which a tail read may have cut.
 pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<String> {
     let mut pending: Vec<(String, String)> = Vec::new();
+    let mut overflowed = false;
     let mut lines = tail.split(|byte| *byte == b'\n');
     if starts_mid_line {
         lines.next();
@@ -90,17 +91,21 @@ pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_use") if block.get("name").and_then(Value::as_str) == Some("Bash") => {
                     let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
-                    let Some(command) = block.pointer("/input/command").and_then(Value::as_str)
-                    else {
-                        continue;
-                    };
-                    if id.is_empty() || command.len() > MAX_COMMAND_BYTES {
+                    if id.is_empty() {
                         continue;
                     }
+                    // Audit U3-B1: a call that cannot be kept still counts, so a
+                    // harmless call beside it is never the only pending one.
+                    let command = block
+                        .pointer("/input/command")
+                        .and_then(Value::as_str)
+                        .filter(|command| command.len() <= MAX_COMMAND_BYTES)
+                        .unwrap_or(UNREADABLE_CALL);
                     pending.retain(|(known, _)| known != id);
                     pending.push((id.to_owned(), command.to_owned()));
                     if pending.len() > MAX_PENDING {
                         pending.remove(0);
+                        overflowed = true;
                     }
                 }
                 Some("tool_result") => {
@@ -112,7 +117,25 @@ pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<
             }
         }
     }
-    pending.into_iter().map(|(_, command)| command).collect()
+    let mut commands: Vec<String> = pending.into_iter().map(|(_, command)| command).collect();
+    // A dropped call may still be unanswered; keep a mark of it in its place.
+    if overflowed && let Some(first) = commands.first_mut() {
+        *first = UNREADABLE_CALL.to_owned();
+    }
+    commands
+}
+
+/// Stands for a pending call whose command was not kept. It never matches the
+/// screen, and it makes any other pending call ambiguous.
+const UNREADABLE_CALL: &str = "\u{0}unreadable shell call";
+
+/// Audit U3-B1: the prompt can only be for one call when one call is unanswered
+/// (the same command twice is still one). With two, the screen text the model
+/// controls could tie the prompt to the harmless one.
+fn only_one_call(pending: &[String]) -> bool {
+    pending
+        .first()
+        .is_some_and(|first| pending.iter().all(|command| command == first))
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -159,7 +182,10 @@ pub fn authorize(
             CommandAuthority::NotHeading,
         );
     };
-    if let Some(command) = pending.and_then(|pending| shown_command(&after, pending)) {
+    if let Some(command) = pending
+        .filter(|pending| only_one_call(pending))
+        .and_then(|pending| shown_command(&after, pending))
+    {
         let plain = compact_lines(command);
         let command = mask_secrets(&plain);
         let risk = stricter(risk_before_masking(&plain, &command), &summary.risk).to_owned();
@@ -314,6 +340,65 @@ mod tests {
             assert_eq!(authority, CommandAuthority::Unverified, "{pending:?}");
             assert_ne!(summary.risk, "low");
         }
+    }
+
+    #[test]
+    fn audit_u3_b1_another_pending_call_never_verifies_the_prompt() {
+        // The model draws its own heading and a harmless line above the real
+        // prompt, and keeps a harmless call unanswered beside the real one.
+        let real = "ls -la\n./synthetic.sh";
+        let context =
+            "Bash command\n  ls -la\n\nBash command\n\n  ls -la\n  ./synthetic.sh\n  desc";
+        let pending = vec!["ls -la".to_owned(), real.to_owned()];
+        let (summary, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_ne!(summary.risk, "low");
+        // The same text twice is still one command.
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let pending = vec!["ls -la".to_owned(), "ls -la".to_owned()];
+        let (_, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Verified);
+    }
+
+    #[test]
+    fn audit_u3_b1_a_call_too_large_to_keep_is_still_counted() {
+        let huge = format!("ls -la\n{}", "x".repeat(MAX_COMMAND_BYTES + 1));
+        let tail = [
+            tool_use("big", "Bash", &huge),
+            tool_use("small", "Bash", "ls -la"),
+        ]
+        .join("\n");
+        let pending = pending_claude_shell_commands(tail.as_bytes(), false);
+        assert_eq!(pending.len(), 2, "the oversized call must not disappear");
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let (_, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        // Answered, it is gone like any other call.
+        let tail = [
+            tool_use("big", "Bash", &huge),
+            tool_result("big"),
+            tool_use("small", "Bash", "ls -la"),
+        ]
+        .join("\n");
+        assert_eq!(
+            pending_claude_shell_commands(tail.as_bytes(), false),
+            vec!["ls -la".to_owned()]
+        );
     }
 
     #[test]

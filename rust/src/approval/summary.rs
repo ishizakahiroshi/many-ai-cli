@@ -175,6 +175,26 @@ pub fn classify_risk(command: &str) -> &'static str {
     if !plain_shell(&value) {
         return "mid";
     }
+    // Audit U3-S1: the option patterns above read the text as written, but the
+    // shell removes quotes and backslashes first ("-exec", -'exec', -ex\ec,
+    // --p''re=). Check them again on the words the program receives. Write
+    // redirection stays a check on the text as written: `cat \> file` is a
+    // literal `>`. A word the text cannot tell (an expansion, a glob that can
+    // start an option) is not low, and a branch change after `;` is not either.
+    let words = shell_words(&value);
+    if HIGH.iter().any(|p| p.is_match(&words.text))
+        || signals.iter().any(|s| words.text.contains(s))
+    {
+        return "high";
+    }
+    if words.unknown
+        || mutates_branch_in_any_segment(&value)
+        || FIND_EFFECT.is_match(&words.text)
+        || GIT_OUTPUT.is_match(&words.text)
+        || EXTERNAL.is_match(&words.text)
+    {
+        return "mid";
+    }
     let mut saw_low = false;
     for segment in split_segments(&value) {
         let s = segment.trim();
@@ -237,6 +257,196 @@ fn plain_shell(value: &str) -> bool {
         }
     }
     quote == 0
+}
+/// The words of a command after POSIX quote removal (audit U3-S1), joined by one
+/// space, with `;`, `|`, `&` and redirection operators outside quotes kept as
+/// words of their own.
+pub(crate) struct ShellWords {
+    pub(crate) text: String,
+    /// The same words cut into commands at `;`, `|` and `&` outside quotes.
+    pub(crate) segments: Vec<String>,
+    /// Some word the program receives cannot be read from the text: a glob
+    /// (`*`, `?`, `[` outside quotes) in a word that starts with `-` or at the
+    /// start of a word can match a file named like an option, and a parameter
+    /// expansion (`$@`, `$9`, `$name` outside single quotes) can be empty and
+    /// join the two halves of an option word, or hold one. The target of a
+    /// redirection (`>"$null"`) is not a word the program receives.
+    pub(crate) unknown: bool,
+}
+/// Whether the character after a `$` (outside single quotes) starts an expansion.
+/// A `$` before a space, a quote or the end of the text stays a literal `$`.
+fn starts_expansion(next: Option<char>) -> bool {
+    next.is_some_and(|c| c.is_ascii_alphanumeric() || "_@*#?-$!{([".contains(c))
+}
+/// Whether an unquoted `[` that starts a word can match a name starting with
+/// `-`. `rest` is the text after the `[`. Without a closing `]` the `[` is an
+/// ordinary character. A set that is negated, names `-`, uses a class or holds
+/// a quote or a backslash is taken as able to match it.
+fn bracket_can_match_dash(mut rest: impl Iterator<Item = char>) -> bool {
+    let mut set = Vec::new();
+    loop {
+        match rest.next() {
+            None => return false,
+            Some('\'' | '"' | '\\' | '[' | '$') => return true,
+            Some(c) if c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>') => {
+                return false;
+            }
+            Some(']') if !set.is_empty() => break,
+            Some(c) => set.push(c),
+        }
+    }
+    if matches!(set.first(), Some('!' | '^')) {
+        return true;
+    }
+    set.iter().enumerate().any(|(i, &c)| {
+        c == '-' && (i == 0 || i + 1 == set.len() || (set[i - 1] <= '-' && '-' <= set[i + 1]))
+    })
+}
+pub(crate) fn shell_words(command: &str) -> ShellWords {
+    #[derive(Default)]
+    struct Word {
+        text: String,
+        started: bool,
+        glob: bool,
+        leading_glob: bool,
+        expansion: bool,
+    }
+    impl Word {
+        fn push(&mut self, c: char) {
+            self.started = true;
+            self.text.push(c);
+        }
+    }
+    #[derive(Default)]
+    struct Words {
+        done: Vec<String>,
+        segments: Vec<String>,
+        current: Vec<String>,
+        unknown: bool,
+        redirect_target: bool,
+    }
+    impl Words {
+        fn finish(&mut self, word: &mut Word) {
+            let word = std::mem::take(word);
+            if !word.started {
+                return;
+            }
+            if !std::mem::take(&mut self.redirect_target)
+                && (word.expansion
+                    || word.leading_glob
+                    || (word.glob && word.text.starts_with('-')))
+            {
+                self.unknown = true;
+            }
+            self.push(word.text);
+        }
+        fn push(&mut self, text: String) {
+            self.done.push(text.clone());
+            self.current.push(text);
+        }
+        fn end_segment(&mut self) {
+            self.redirect_target = false;
+            let current = std::mem::take(&mut self.current);
+            if !current.is_empty() {
+                self.segments.push(current.join(" "));
+            }
+        }
+    }
+    let mut out = Words::default();
+    let mut word = Word::default();
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                word.started = true;
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    word.push(q);
+                }
+            }
+            '"' => {
+                word.started = true;
+                while let Some(q) = chars.next() {
+                    match q {
+                        '"' => break,
+                        '\\' => match chars.peek().copied() {
+                            Some(n @ ('$' | '`' | '"' | '\\')) => {
+                                chars.next();
+                                word.push(n);
+                            }
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            _ => word.push('\\'),
+                        },
+                        '$' => {
+                            word.expansion |= starts_expansion(chars.peek().copied());
+                            word.push(q);
+                        }
+                        _ => word.push(q),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(n) => word.push(n),
+            },
+            ';' | '|' | '&' => {
+                out.finish(&mut word);
+                out.end_segment();
+                out.done.push(c.to_string());
+            }
+            '>' | '<' => {
+                // `2>` keeps the descriptor as its own word; the next word is
+                // where the output goes, not an argument.
+                out.finish(&mut word);
+                let mut operator = c.to_string();
+                while let Some(&n) = chars.peek() {
+                    if !matches!(n, '>' | '<' | '&' | '|') {
+                        break;
+                    }
+                    operator.push(n);
+                    chars.next();
+                }
+                out.push(operator);
+                out.redirect_target = true;
+            }
+            c if c.is_whitespace() => out.finish(&mut word),
+            '$' => {
+                word.expansion |= starts_expansion(chars.peek().copied());
+                word.push(c);
+            }
+            '*' | '?' | '[' => {
+                word.glob = true;
+                if word.text.is_empty() && (c != '[' || bracket_can_match_dash(chars.clone())) {
+                    word.leading_glob = true;
+                }
+                word.push(c);
+            }
+            c => word.push(c),
+        }
+    }
+    out.finish(&mut word);
+    out.end_segment();
+    ShellWords {
+        text: out.done.join(" "),
+        segments: out.segments,
+        unknown: out.unknown,
+    }
+}
+/// Whether any command in the text changes a branch (`git status; git branch -D
+/// x`). `is_git_branch_mutation` reads one command from the start of the text.
+/// Both the commands as written and the commands after quote removal are read.
+pub(crate) fn mutates_branch_in_any_segment(value: &str) -> bool {
+    split_segments(value)
+        .into_iter()
+        .any(is_git_branch_mutation)
+        || shell_words(value)
+            .segments
+            .iter()
+            .any(|segment| is_git_branch_mutation(segment))
 }
 fn rank(risk: &str) -> u8 {
     match risk {
@@ -520,6 +730,84 @@ mod audit_n07_n01_tests {
         }
         for plain in ["git status", "cat ./a.txt"] {
             assert_eq!(risk_before_masking(plain, &mask_secrets(plain)), "low");
+        }
+    }
+}
+
+#[cfg(test)]
+mod audit_u3_s1_tests {
+    use super::classify_risk;
+
+    #[test]
+    fn an_option_word_split_by_quotes_or_backslashes_is_read_as_the_shell_reads_it() {
+        // The shell removes the quotes and backslashes before the program sees
+        // the word, so each of these runs an external program or writes a file.
+        for command in [
+            r#"git status; find . "-exec" ./synthetic.sh ";""#,
+            "find . -'exec' sh ./synthetic.sh ';'",
+            r"find . -ex\ec sh ./synthetic.sh \;",
+            r#"find . "-delete""#,
+            "rg --p''re=./synthetic.sh needle",
+            r#"rg --hostname-b""in=./synthetic.sh needle"#,
+            "git log --out''put=./synthetic.txt",
+            r"git diff --outpu\t=./synthetic.txt",
+            // A glob in an option word can become `-exec` from a file name.
+            "find . -exe? sh ./synthetic.sh",
+        ] {
+            assert_ne!(classify_risk(command), "low", "{command:?}");
+        }
+        // Still low: quoting that does not change an option name.
+        for command in [
+            r#"git log --format="%h %s""#,
+            "grep 'end$' a.txt",
+            "cat \\> file",
+            r#"cat "a>b""#,
+            "find . -name '*.rs'",
+            "git branch --list f*",
+        ] {
+            assert_eq!(classify_risk(command), "low", "{command:?}");
+        }
+    }
+
+    #[test]
+    fn an_expansion_or_a_leading_glob_can_turn_a_word_into_an_option() {
+        // An empty parameter expansion joins the two halves of an option word,
+        // and a glob at the start of a word can match a file named like an
+        // option. Neither can be read from the text, so neither is low.
+        for command in [
+            r"git status; find . -e$@xec sh ./synthetic.sh \;",
+            r"find . -e$9xec sh ./synthetic.sh \;",
+            "git status; find . -de$@lete",
+            r#"find . "-e$@xec" sh ./synthetic.sh \;"#,
+            "rg --p$@re=./synthetic.sh needle",
+            "git log --out$@put=./synthetic.txt",
+            "rg $synthetic needle",
+            r"find . ?exec sh ./synthetic.sh \;",
+            r"find . [-]exec sh ./synthetic.sh \;",
+            r"find . *xec sh ./synthetic.sh \;",
+            r"find . ''?exec sh ./synthetic.sh \;",
+            r#"find . ["-"]exec sh ./synthetic.sh \;"#,
+            r"find . [!a]exec sh ./synthetic.sh \;",
+            r"find . [+-/]exec sh ./synthetic.sh \;",
+            "rg * needle",
+            // A branch change after `;` is not low either.
+            "git status; git branch -D synthetic",
+            "git log -1 && git branch -m synthetic",
+        ] {
+            assert_ne!(classify_risk(command), "low", "{command:?}");
+        }
+        // Still low: a `$` the shell keeps as it is, a glob that cannot start an
+        // option, and a branch listing after `;`.
+        for command in [
+            "grep end$ a.txt",
+            "grep 'a$b' a.txt",
+            "ls ./*.rs",
+            "ls [a-z]*.rs",
+            "rg [synthetic] needle",
+            "git status; git branch --list",
+            "git status; git branch",
+        ] {
+            assert_eq!(classify_risk(command), "low", "{command:?}");
         }
     }
 }

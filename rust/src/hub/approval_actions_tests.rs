@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use std::{
+    collections::HashMap,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -169,8 +170,9 @@ struct Fixture {
     warnings: Arc<AtomicUsize>,
     http: Arc<ApprovalActionHttp>,
     tasks: Arc<TaskOwner>,
-    /// The unanswered shell calls the engine reads as every session's transcript.
-    transcript: Arc<Mutex<Vec<String>>>,
+    /// The unanswered shell calls of each session's transcript, by the session's
+    /// synthetic agent session id (see `open`).
+    transcript: Arc<Mutex<HashMap<String, Vec<String>>>>,
     // Last: fields drop in this order, and on Windows the folder cannot be
     // removed while a field above still holds a file inside it.
     _root: tempfile::TempDir,
@@ -208,14 +210,19 @@ fn fixture() -> Fixture {
         completed: Notify::new(),
     });
     let transport = Arc::new(Transport::default());
-    let transcript = Arc::new(Mutex::new(Vec::<String>::new()));
+    let transcript = Arc::new(Mutex::new(HashMap::<String, Vec<String>>::new()));
     let core = Arc::new(SessionEngine::new(
         EngineOptions {
             warning: Arc::new(|_, _| {}),
             pending_shell: Some(Arc::new({
                 let transcript = transcript.clone();
-                move |_| {
-                    let pending = transcript.lock().unwrap().clone();
+                move |identity: crate::proto::core::TranscriptSessionIdentity| {
+                    let pending = transcript
+                        .lock()
+                        .unwrap()
+                        .get(&identity.agent_session_id)
+                        .cloned()
+                        .unwrap_or_default();
                     Box::pin(async move { Some(pending) })
                 }
             })),
@@ -282,12 +289,7 @@ async fn native(f: &Fixture, command: &str) -> SessionBinding {
 /// Claude's Bash prompt with its call pending in the transcript: the only kind
 /// of prompt a batch or a rule acts on.
 async fn shell(f: &Fixture, command: &str) -> SessionBinding {
-    {
-        let mut transcript = f.transcript.lock().unwrap();
-        if !transcript.iter().any(|pending| pending == command) {
-            transcript.push(command.to_owned());
-        }
-    }
+    pend_in_next_session(f, command, 0);
     let bytes = format!(
         "\x1b[2J\x1b[H Bash command\r\n\r\n   {command}\r\n   Synthetic description\r\n\r\nDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No"
     )
@@ -301,6 +303,20 @@ async fn shell(f: &Fixture, command: &str) -> SessionBinding {
     )
     .await
 }
+fn session_key(number: u64) -> String {
+    format!("synthetic-agent-session-{number}")
+}
+/// Leaves `command` unanswered in the transcript of the session `open` will
+/// register `ahead` sessions from now.
+fn pend_in_next_session(f: &Fixture, command: &str, ahead: u64) {
+    let number = f.core.snapshots().len() as u64 + 1 + ahead;
+    f.transcript
+        .lock()
+        .unwrap()
+        .entry(session_key(number))
+        .or_default()
+        .push(command.to_owned());
+}
 async fn open(f: &Fixture, prompt: OutputChunk) -> SessionBinding {
     let number = f.core.snapshots().len() as u64 + 1;
     let registration = f
@@ -313,6 +329,7 @@ async fn open(f: &Fixture, prompt: OutputChunk) -> SessionBinding {
                     pid: 7,
                     cols: 120,
                     rows: 30,
+                    agent_session_id: session_key(number),
                     ..Default::default()
                 },
                 spawn_proof: None,
@@ -845,7 +862,8 @@ async fn audit_n08_n01_batch_and_add_rule_act_only_on_a_confirmed_unmasked_low_c
     let rules = Rules::default();
     // N08: a `Run:` line above a prompt with no heading. Two sessions show the
     // same text, and the transcript holds a pending call of that text as well.
-    f.transcript.lock().unwrap().push("git status".into());
+    pend_in_next_session(&f, "git status", 0);
+    pend_in_next_session(&f, "git status", 1);
     let inline = native(&f, "git status").await;
     let other_inline = native(&f, "git status").await;
     // N01: confirmed by the transcript, but the part shown as [REDACTED] is a
