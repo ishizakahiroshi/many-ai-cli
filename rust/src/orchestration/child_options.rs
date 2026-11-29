@@ -341,6 +341,28 @@ fn fill_request(body: &mut ChildSpawnRequest, permission: &ChildApproval) {
     }
     body.risk_confirmed |= permission.risk_confirmed;
 }
+/// `child_full_bypass: false` holds every child to the attended tier, and an
+/// autonomous request cannot step around it by naming an approval mode itself
+/// (audit U5-S1): built-in CLIs map `acceptEdits` / `auto` / `bounded` to their
+/// own auto-approving flags. Only codex's restrictive values (a read-only
+/// sandbox, an approval policy that asks) are kept, since they ask for no less
+/// than attended. A person's request (direct or confirmed) keeps what it chose.
+fn drop_requested_mode_when_children_are_attended(
+    body: &mut ChildSpawnRequest,
+    is_human: bool,
+    cfg: &OrchestrationConfig,
+) {
+    if is_human || cfg.child_full_bypass_enabled() {
+        return;
+    }
+    body.permission_mode.clear();
+    if body.sandbox.trim() != "read-only" {
+        body.sandbox.clear();
+    }
+    if !matches!(body.ask_for_approval.trim(), "untrusted" | "on-request") {
+        body.ask_for_approval.clear();
+    }
+}
 /// `child_full_bypass: false` holds a built-in child to the attended tier. A
 /// registered CLI has no tier table, and its definition maps every approval
 /// mode to flags of its own choosing, so the same setting starts it with no
@@ -440,6 +462,12 @@ pub fn prepare_with(
         &body.request().permission_preset,
         &body.request().execution_mode,
         body.origin(),
+        &cfg.orchestration,
+    );
+    let is_human = body.origin().is_human();
+    drop_requested_mode_when_children_are_attended(
+        body.request_mut(),
+        is_human,
         &cfg.orchestration,
     );
     fill_request(body.request_mut(), &permission);
@@ -542,6 +570,11 @@ fn preview_for(
                 &request.permission_preset,
                 &request.execution_mode,
                 origin,
+                &cfg.orchestration,
+            );
+            drop_requested_mode_when_children_are_attended(
+                &mut request,
+                is_human,
                 &cfg.orchestration,
             );
             fill_request(&mut request, &permission);
@@ -1137,6 +1170,69 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prepared.request().permission_mode, "acceptEdits");
+    }
+
+    /// Audit U5-S1: with `child_full_bypass: false`, an autonomous request
+    /// cannot choose a built-in child's approval mode either. The launch and
+    /// the preview both start it attended; only codex's restrictive sandbox and
+    /// approval values survive. A person's request keeps what it chose.
+    #[test]
+    fn audit_u5_s1_attended_children_ignore_an_autonomous_requested_mode() {
+        let strict = Config {
+            orchestration: OrchestrationConfig {
+                child_full_bypass: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let none = RegisteredProviders::default();
+        for (provider, mode) in [
+            ("opencode", "bounded"),
+            ("copilot", "auto"),
+            ("cursor-agent", "auto"),
+            ("command-code", "acceptEdits"),
+            ("claude", "acceptEdits"),
+            ("claude", "auto"),
+            ("grok", "auto"),
+        ] {
+            let input = serde_json::json!({"provider":provider,"permission_mode":mode});
+            let preview = preview_tiers(&request(&input), &strict, &none);
+            for (tier, approval) in &preview[provider] {
+                assert_eq!(approval.permission_mode, "", "{provider} {mode} {tier:?}");
+            }
+            let prepared = prepare_with(request(&input), &strict, &none).unwrap();
+            assert_eq!(prepared.request().permission_mode, "", "{provider} {mode}");
+            // A person's own choice is unchanged.
+            let input =
+                serde_json::json!({"provider":provider,"permission_mode":mode,"origin":"ui"});
+            let prepared = prepare_with(request(&input), &strict, &none).unwrap();
+            assert_eq!(
+                prepared.request().permission_mode,
+                mode,
+                "ui {provider} {mode}"
+            );
+        }
+        let codex = |sandbox: &str, ask: &str| {
+            let input =
+                serde_json::json!({"provider":"codex","sandbox":sandbox,"ask_for_approval":ask});
+            let prepared = prepare_with(request(&input), &strict, &none).unwrap();
+            (
+                prepared.request().sandbox.clone(),
+                prepared.request().ask_for_approval.clone(),
+            )
+        };
+        assert_eq!(
+            codex("workspace-write", "on-failure"),
+            (String::new(), String::new())
+        );
+        assert_eq!(
+            codex("read-only", "untrusted"),
+            ("read-only".into(), "untrusted".into())
+        );
+        // The default (child_full_bypass on) is unchanged.
+        let input = serde_json::json!({"provider":"opencode","permission_mode":"bounded"});
+        let prepared = prepare_with(request(&input), &Config::default(), &none).unwrap();
+        assert_eq!(prepared.request().permission_mode, "bounded");
     }
 
     /// The dialog showed `risk_confirmed: false` for a registered mode a person

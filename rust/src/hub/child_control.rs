@@ -204,13 +204,12 @@ impl ChildControl {
                     Ok(body) => body,
                     Err(error) => return error,
                 };
-                // Go sanitizeRole's safeToken deliberately maps blank to item.
-                let role = crate::orchestration::child_launch::safe_token(
-                    &crate::proto::unicode::simple_lower(body.role.trim()),
-                );
-                if role.is_empty() {
-                    return Response::error(400, "bad_request", "role is required");
-                }
+                // The same normalization spawn stored the role with (audit U5-B2).
+                let role =
+                    match crate::orchestration::child_launch::prompt::normalize_role(&body.role) {
+                        Ok(role) if !role.is_empty() => role,
+                        _ => return Response::error(400, "bad_request", "role is required"),
+                    };
                 if body.text.trim().is_empty() {
                     return Response::error(400, "bad_request", "text is required");
                 }
@@ -375,9 +374,11 @@ impl ChildControl {
         if body.id.is_some_and(|id| id <= 0) {
             return Response::error(400, "bad_request", "id must be a positive session id");
         }
-        let role = crate::orchestration::child_launch::safe_token(
-            &crate::proto::unicode::simple_lower(body.role.trim()),
-        );
+        // The same normalization spawn stored the role with (audit U5-B2).
+        let role = match crate::orchestration::child_launch::prompt::normalize_role(&body.role) {
+            Ok(role) if !role.is_empty() => role,
+            _ => return Response::error(400, "bad_request", "role is required"),
+        };
         let Some(parent_details) = self
             .core
             .details(parent)
@@ -1004,6 +1005,31 @@ mod tests {
             binding.session.0
         )));
         assert!(!notice.contains("closed from the dashboard"));
+    }
+    /// Audit U5-B2: spawn stores the role through `normalize_role`, which trims
+    /// a separator left at the end by the 80-byte cut. Send and close look the
+    /// child up with the same function, so the same role text still finds it.
+    #[tokio::test]
+    async fn audit_u5_b2_a_role_cut_at_a_separator_is_found_by_send_and_close() {
+        let f = fixture().await;
+        let raw = format!("{} review", "a".repeat(79));
+        let stored = child_launch::prompt::normalize_role(&raw).unwrap();
+        assert_eq!(stored, "a".repeat(79));
+        let binding = child(&f, &stored, Timestamp::now()).await;
+        let send = f.control.handle_authenticated(
+            &Request {
+                method: "POST".into(),
+                path: format!("/api/sessions/{}/send-child", f.binding.session.0),
+                body: serde_json::to_vec(&serde_json::json!({"role": raw, "text": "synthetic"}))
+                    .unwrap(),
+                ..Default::default()
+            },
+            Timestamp::now(),
+        );
+        assert_ne!(send.status, 404, "send finds the live child");
+        let response = close(&f, &raw, None);
+        assert_eq!(response.status, 200, "close finds the child");
+        assert_eq!(body(&response)["session_id"], binding.session.0);
     }
     #[tokio::test]
     async fn scoped_parent_must_own_the_registered_child_incarnation() {

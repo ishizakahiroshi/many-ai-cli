@@ -89,6 +89,8 @@ struct Child {
     conductor_closed_state: Option<String>,
     standby_since: Option<Timestamp>,
     idle_warned: bool,
+    /// The last poll that found the child waiting on an approval (audit U5-B1).
+    approval_wait_at: Option<Timestamp>,
     timed_out: bool,
     startup_failed: bool,
     startup_wait_notified: bool,
@@ -1129,6 +1131,7 @@ impl ChildLaunchServices for OrchestrationProgram {
                         conductor_closed_state: None,
                         standby_since: None,
                         idle_warned: false,
+                        approval_wait_at: None,
                         timed_out: false,
                         startup_failed: false,
                         startup_wait_notified: false,
