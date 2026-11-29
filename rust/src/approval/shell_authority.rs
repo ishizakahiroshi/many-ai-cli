@@ -71,21 +71,38 @@ pub fn heading_tail(question: &str, context: &str) -> Option<String> {
 /// Unanswered Claude `Bash` tool calls in a transcript tail, oldest first.
 /// `starts_mid_line` drops the first line, which a tail read may have cut.
 pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<String> {
-    let mut pending: Vec<(String, String)> = Vec::new();
-    let mut overflowed = false;
+    let mut calls = PendingCalls::default();
     let mut lines = tail.split(|byte| *byte == b'\n');
     if starts_mid_line {
         lines.next();
     }
     for line in lines {
+        calls.feed(line);
+    }
+    calls.commands()
+}
+
+/// Unanswered Claude `Bash` tool calls, fed one transcript record (line) at a
+/// time, so a log can be read from its first record on and then followed as it
+/// grows (followup 9 of audit U3-B1: a call left before a tail read is still
+/// pending, and could make another call look like the only one).
+#[derive(Clone, Debug, Default)]
+pub struct PendingCalls {
+    pending: Vec<(String, String)>,
+    overflowed: bool,
+}
+
+impl PendingCalls {
+    /// Takes one record, without its line break.
+    pub fn feed(&mut self, line: &[u8]) {
         if !contains(line, b"\"tool_use\"") && !contains(line, b"\"tool_result\"") {
-            continue;
+            return;
         }
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
-            continue;
+            return;
         };
         let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
-            continue;
+            return;
         };
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
@@ -101,28 +118,38 @@ pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<
                         .and_then(Value::as_str)
                         .filter(|command| command.len() <= MAX_COMMAND_BYTES)
                         .unwrap_or(UNREADABLE_CALL);
-                    pending.retain(|(known, _)| known != id);
-                    pending.push((id.to_owned(), command.to_owned()));
-                    if pending.len() > MAX_PENDING {
-                        pending.remove(0);
-                        overflowed = true;
+                    self.pending.retain(|(known, _)| known != id);
+                    self.pending.push((id.to_owned(), command.to_owned()));
+                    if self.pending.len() > MAX_PENDING {
+                        self.pending.remove(0);
+                        self.overflowed = true;
                     }
                 }
                 Some("tool_result") => {
                     if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
-                        pending.retain(|(known, _)| known != id);
+                        self.pending.retain(|(known, _)| known != id);
                     }
                 }
                 _ => {}
             }
         }
     }
-    let mut commands: Vec<String> = pending.into_iter().map(|(_, command)| command).collect();
-    // A dropped call may still be unanswered; keep a mark of it in its place.
-    if overflowed && let Some(first) = commands.first_mut() {
-        *first = UNREADABLE_CALL.to_owned();
+
+    /// The pending commands, oldest first.
+    pub fn commands(&self) -> Vec<String> {
+        let mut commands: Vec<String> = self
+            .pending
+            .iter()
+            .map(|(_, command)| command.clone())
+            .collect();
+        // A dropped call may still be unanswered; keep a mark of it in its place.
+        if self.overflowed
+            && let Some(first) = commands.first_mut()
+        {
+            *first = UNREADABLE_CALL.to_owned();
+        }
+        commands
     }
-    commands
 }
 
 /// Stands for a pending call whose command was not kept. It never matches the
