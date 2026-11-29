@@ -7,6 +7,7 @@ import { inputEl, sendSubmittedText, sendSubmittedBody, type ApprovalInputIdenti
 import { clearSuppressPtyResize, isTerminalAtBottom, refitAndStickTerminalToBottomSoon, scrollTerminalToBottomSoon, suppressPtyResizeForInputLayout, syncPtySizeToViewportAfterLayout } from './terminal.js';
 import { ws } from './ws-client.js';
 import { isBatchOptions, isMultiSelectOptions } from './approval-parser.js';
+import { isRejectOptionLabel } from './approval-option-intent.js';
 import { approvalUiAdapter, clearApprovalMarkerSuppressed, noteApprovalMarkerSuppressed, setMultiQuestionBannerVisible } from './approval-ui.js';
 import { actionBarNeedsRepaint, actionBarOwnedByOther, releaseActionBarOwnership } from './approval-owner.js';
 import { chatHistoryCommitOutput, chatPaneAtBottom, getChatTimelineEl, pushMessage, scrollChatPaneToBottom } from './chat-history.js';
@@ -1142,8 +1143,9 @@ export function isHighRiskApprovalSelection(sessionId, targetNum) {
   const opt = cached.find((item) => item && item.num === targetNum);
   if (!opt) return false;
   // Deny/reject actions remain immediate: the guard exists only to prevent an
-  // accidental affirmative action from executing a destructive command.
-  return !/\b(no|deny|reject|skip|cancel|abort|decline)\b|don't\s+allow/i.test(String(opt.label || ''));
+  // accidental affirmative action from executing a destructive command. Only the
+  // first word decides (audit U9-S3): an approving label can hold "--no-verify".
+  return !isRejectOptionLabel(opt.label);
 }
 
 function approvalSelectionToken(sessionId, targetNum): string {
