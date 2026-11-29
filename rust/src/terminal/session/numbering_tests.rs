@@ -110,6 +110,66 @@ fn key(core: &SessionEngine, id: LiveSessionId) -> String {
 }
 
 #[tokio::test]
+async fn clock_rollback_keeps_each_days_count_across_restarts_and_reattachment() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("trial");
+    std::fs::create_dir(&runtime).unwrap();
+    let paths = RuntimePaths::trial(&runtime, 49689, &root.path().join("installed")).unwrap();
+    let restart = || {
+        engine_at(
+            paths.clone(),
+            Some(Arc::new(crate::orchestration::handoff::HandoffStore::new(
+                paths.clone(),
+            ))),
+        )
+    };
+    // Read the single-day marker written by the previous version.
+    std::fs::write(
+        paths.root().join("session-number.json"),
+        serde_json::to_vec(&(day_of(now()), 7)).unwrap(),
+    )
+    .unwrap();
+    let first = restart();
+    assert_eq!(register_at(&first, 1, now()).await.session.0, 8);
+    assert_eq!(register_at(&first, 2, later(1)).await.session.0, 1);
+    assert_eq!(register_at(&first, 3, now()).await.session.0, 9);
+    drop(first);
+    let second = restart();
+    let started = proto::time::format_rfc3339(later(1)).unwrap();
+    reattach_at(&second, 4, 4, &started, later(1))
+        .await
+        .unwrap();
+    assert_eq!(register_at(&second, 5, now()).await.session.0, 10);
+    drop(second);
+    assert_eq!(register_at(&restart(), 6, later(1)).await.session.0, 5);
+    let third = restart();
+    // A pre-upgrade wrapper can reconnect on a later day without a saved marker.
+    let earlier = proto::time::format_rfc3339(now()).unwrap();
+    reattach_at(&third, 17, 17, &earlier, later(1))
+        .await
+        .unwrap();
+    drop(third);
+    assert_eq!(register_at(&restart(), 7, now()).await.session.0, 18);
+    // A pre-upgrade wrapper's original day also matters when a collision
+    // assigns a different number to the wrapper today.
+    let fourth = restart();
+    let new_day = later(4);
+    assert_eq!(register_at(&fourth, 8, new_day).await.session.0, 1);
+    let old_day = proto::time::format_rfc3339(later(2)).unwrap();
+    assert_eq!(
+        reattach_at(&fourth, 1, 9, &old_day, new_day)
+            .await
+            .unwrap()
+            .binding
+            .session
+            .0,
+        2
+    );
+    drop(fourth);
+    assert_eq!(register_at(&restart(), 10, later(2)).await.session.0, 2);
+}
+
+#[tokio::test]
 async fn restarts_continue_numbering_even_without_handoff_records() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("trial");
@@ -128,7 +188,13 @@ async fn restarts_continue_numbering_even_without_handoff_records() {
     drop(first);
     let second = restart();
     // A failed reservation must not hand out the number or consume it in memory.
-    let marker = paths.root().join("session-number.json");
+    let marker_for = |at| {
+        paths
+            .root()
+            .join("session-numbers")
+            .join(format!("{}.json", day_of(at)))
+    };
+    let marker = marker_for(now());
     let backup = root.path().join("saved-number");
     // Load today's floor before forcing an atomic replacement error.
     assert_eq!(register_at(&second, 2, now()).await.session.0, 2);
@@ -138,10 +204,14 @@ async fn restarts_continue_numbering_even_without_handoff_records() {
         try_register_at(&second, 3, now()).await,
         Err(SessionError::Storage(_))
     ));
+    let started = proto::time::format_rfc3339(now()).unwrap();
+    assert!(matches!(
+        reattach_at(&second, 31, 31, &started, now()).await,
+        Err(SessionError::Storage(_))
+    ));
     std::fs::remove_dir(&marker).unwrap();
     std::fs::rename(&backup, &marker).unwrap();
     // A wrapper returning under a lower number must not move the saved count back.
-    let started = proto::time::format_rfc3339(now()).unwrap();
     reattach_at(&second, 1, 1, &started, now()).await.unwrap();
     drop(second);
     let third = restart();
@@ -149,10 +219,11 @@ async fn restarts_continue_numbering_even_without_handoff_records() {
     assert_eq!(register_at(&third, 4, later(1)).await.session.0, 1);
     assert!(!paths.resource(crate::config::Resource::Handoff).exists());
     assert_eq!(
-        std::fs::read(&marker).unwrap(),
+        std::fs::read(marker_for(later(1))).unwrap(),
         serde_json::to_vec(&(day_of(later(1)), 1)).unwrap()
     );
     drop(third);
+    let marker = marker_for(later(1));
     std::fs::write(&marker, b"incomplete").unwrap();
     assert!(matches!(
         try_register_at(&restart(), 5, later(1)).await,

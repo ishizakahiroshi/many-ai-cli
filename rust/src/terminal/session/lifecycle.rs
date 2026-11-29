@@ -530,16 +530,12 @@ impl SessionEngine {
                 let id = state.next_free_number().ok_or_else(|| {
                     SessionError::InvalidRequest("session identity exhausted".into())
                 })?;
-                state.next_id = id.0;
                 (id, RecordKey::dated(&today, id.0))
             } else if legacy {
                 (requested, Some(RecordKey::legacy(requested.0)))
             } else {
                 // Only a number of today moves today's count; one from an
                 // earlier day is skipped while it is in use, not counted past.
-                if started_day == today {
-                    state.next_id = state.next_id.max(requested.0);
-                }
                 (requested, RecordKey::dated(&started_day, requested.0))
             };
             let record_key = state
@@ -570,12 +566,25 @@ impl SessionEngine {
                 },
                 lease,
                 record_key,
-                (collision || (!legacy && started_day == today)).then_some(state.next_id),
+                (collision || (!legacy && started_day == today)).then_some(state.next_id.max(id.0)),
             )
         };
-        if let Some(number) = number_to_save
-            && let Err(error) = self.save_number(&today, number)
-        {
+        let saved = (|| {
+            // Record both claims when an older cold wrapper collides and is
+            // renumbered today. The original date can be revisited later.
+            if !legacy && started_day != today {
+                let floor = self.numbering_floor(&started_day)?;
+                if requested.0 > floor.unwrap_or(0) {
+                    self.save_number(&started_day, requested.0)?;
+                }
+            }
+            if let Some(number) = number_to_save {
+                self.save_number(&today, number)?;
+                lock(&self.state).next_id = number;
+            }
+            Ok(())
+        })();
+        if let Err(error) = saved {
             lock(&self.state).admission.end_provider_spawn(&lease);
             return Err(error);
         }
