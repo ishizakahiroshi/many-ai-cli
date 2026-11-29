@@ -194,9 +194,18 @@ brew install --cask ishizakahiroshi/tap/many-ai-cli && many-ai-cli setup
 
 **Linux — Debian/Ubuntu (.deb) và RHEL (.rpm):**
 
-Tải package từ [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest), rồi:
+Tải package từ [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest), cùng với `SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, `SHA256SUMS.txt.pem` của cùng release. Package được cài bằng quyền root, nên hãy xác minh trước (xem [Xác minh artifact release](#xác-minh-artifact-release-checksum--chữ-ký)) và chỉ cài khi cả hai lệnh đều thành công:
 
 ```bash
+# <version> là phiên bản release bạn đã tải, không có chữ "v" ở đầu (ví dụ 1.2.3)
+cosign verify-blob \
+  --certificate SHA256SUMS.txt.pem \
+  --signature SHA256SUMS.txt.sig \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
 sudo dpkg -i many-ai-cli_<version>_amd64.deb && many-ai-cli setup   # Debian / Ubuntu
 sudo rpm -i many-ai-cli-<version>.x86_64.rpm && many-ai-cli setup   # RHEL family
 ```
@@ -212,7 +221,7 @@ Lấy bản mới nhất tại [GitHub Releases](https://github.com/ishizakahiro
 | macOS (Apple Silicon) | `many-ai-cli-<version>-macos-apple-silicon.zip` |
 | Linux (x64) | `many-ai-cli-<version>-linux-x64.zip` |
 
-Giải nén và đặt binary vào `PATH`.
+Trước khi giải nén, xác minh zip bằng checksum đã ký (xem [Xác minh artifact release](#xác-minh-artifact-release-checksum--chữ-ký)). Sau đó giải nén và đặt binary vào `PATH`.
 
 > Cấu hình và log nằm trong `~/.many-ai-cli/` (tạo lần chạy đầu).  
 > Session log chứa input người dùng và output AI — **coi là dữ liệu nhạy cảm**.
@@ -233,7 +242,7 @@ Hub chỉ bind `127.0.0.1` — dùng local thường **không** cần mở firew
 Luồng zip Windows khuyến nghị:
 
 1. Tải `many-ai-cli-<version>-windows-x64.zip` từ Releases  
-2. Xác minh `SHA256SUMS.txt` / cosign nếu yêu cầu  
+2. Xác minh zip bằng `SHA256SUMS.txt` và chữ ký cosign (xem [Xác minh artifact release](#xác-minh-artifact-release-checksum--chữ-ký))  
 3. Giải nén  
 4. Chạy `unblock-windows.cmd`  
 5. Khởi động `many-ai-cli.exe` hoặc `many-ai-cli-launcher.exe` thủ công  
@@ -253,16 +262,22 @@ Nếu vẫn dùng exe từ zip:
 
 Từ `v0.1.2` trở đi release gồm `SHA256SUMS.txt`, `SHA256SUMS.txt.sig`, `SHA256SUMS.txt.pem`.
 
+Hãy làm bước này trước khi cài hoặc chạy bất kỳ file nào tải từ GitHub Releases (`.deb`, `.rpm`, zip). Package manager (Homebrew, winget) tự kiểm sha256 của release mà nó cài. Ghi đúng phiên bản trong identity để chữ ký của release khác không được chấp nhận:
+
 ```bash
+# <version> là phiên bản release bạn đã tải, không có chữ "v" ở đầu (ví dụ 1.2.3)
 cosign verify-blob \
   --certificate SHA256SUMS.txt.pem \
   --signature SHA256SUMS.txt.sig \
-  --certificate-identity-regexp "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v.*" \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 
-sha256sum -c SHA256SUMS.txt
+# --ignore-missing bỏ qua các file bạn không tải; mọi file đã tải phải báo OK
+sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
+
+Nếu một trong hai bước thất bại, đừng cài hoặc chạy các file đó.
 
 ---
 

@@ -370,9 +370,18 @@ brew install --cask ishizakahiroshi/tap/many-ai-cli && many-ai-cli setup
 
 **Linux — Debian / Ubuntu (.deb)・RHEL 系 (.rpm):**
 
-リリースページからパッケージをダウンロードして:
+リリースページから、パッケージと同じリリースの `SHA256SUMS.txt`・`SHA256SUMS.txt.sig`・`SHA256SUMS.txt.pem` をダウンロードします。パッケージは root でインストールされるので、先に検証し（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）、2 つとも成功したときだけインストールします:
 
 ```bash
+# <version> はダウンロードしたリリースの版（先頭の v は付けない。例: 1.2.3）
+cosign verify-blob \
+  --certificate SHA256SUMS.txt.pem \
+  --signature SHA256SUMS.txt.sig \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
 sudo dpkg -i many-ai-cli-<version>-linux-x64.deb && many-ai-cli setup   # Debian / Ubuntu
 sudo rpm -i many-ai-cli-<version>-1.x86_64.rpm && many-ai-cli setup   # RHEL 系
 ```
@@ -390,7 +399,7 @@ sudo rpm -i many-ai-cli-<version>-1.x86_64.rpm && many-ai-cli setup   # RHEL 系
 | macOS (Apple Silicon) | `many-ai-cli-<version>-macos-apple-silicon.zip` |
 | Linux (x64) | `many-ai-cli-<version>-linux-x64.zip` |
 
-zip を展開し、中の `many-ai-cli` と `many-ai-cli-launcher` を `PATH` の通った場所に置きます。
+展開する前に、署名付きのチェックサムで zip を検証します（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）。そのあと zip を展開し、中の `many-ai-cli` と `many-ai-cli-launcher` を `PATH` の通った場所に置きます。
 
 > 設定・ログは `~/.many-ai-cli/`（初回起動時に作成）に保存されます。
 > セッションログにはユーザー入力・AI 出力が保存されます。機密情報として扱ってください。
@@ -413,7 +422,7 @@ Hub 自体は `127.0.0.1` のみに bind するため、通常のローカル利
 Windows zip の推奨手順:
 
 1. GitHub Releases から `many-ai-cli-<version>-windows-x64.zip` をダウンロードする
-2. 必要に応じて `SHA256SUMS.txt` / cosign 署名を検証する
+2. `SHA256SUMS.txt` と cosign 署名で zip を検証する（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）
 3. zip を展開する
 4. `unblock-windows.cmd` を実行する
 5. `many-ai-cli.exe` または `many-ai-cli-launcher.exe` を手動で起動する
@@ -439,22 +448,27 @@ Windows zip の推奨手順:
 - `SHA256SUMS.txt.sig`
 - `SHA256SUMS.txt.pem`
 
-1. `SHA256SUMS.txt` の署名を検証:
+GitHub Releases から取ったもの（`.deb`・`.rpm`・zip）は、インストール・起動の前に検証します。パッケージマネージャー（Homebrew・winget）は、入れるリリースの sha256 を自分で確かめます。
+
+1. `SHA256SUMS.txt` の署名を検証します。別のリリースの署名が通らないよう、identity には版を名指しします:
 
 ```bash
+# <version> はダウンロードしたリリースの版（先頭の v は付けない。例: 1.2.3）
 cosign verify-blob \
   --certificate SHA256SUMS.txt.pem \
   --signature SHA256SUMS.txt.sig \
-  --certificate-identity-regexp "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v.*" \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 ```
 
-2. ダウンロードしたバイナリをチェックサムで検証:
+2. ダウンロードしたファイルをチェックサムで検証します（`--ignore-missing` はダウンロードしていないファイルを飛ばします。ダウンロードしたファイルはすべて `OK` になる必要があります）:
 
 ```bash
-sha256sum -c SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
+
+どちらかが失敗したら、そのファイルをインストール・起動しないでください。
 
 ---
 
