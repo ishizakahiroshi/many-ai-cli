@@ -2412,8 +2412,9 @@ export const FilesPreview = (function () {
       ALLOW_DATA_ATTR: false,
       ADD_ATTR: ['target', MD_SELF_LINK_ATTR],
       // map / area / usemap: 画像の上に、bindUrlLinksIn の外で押せる行き先を置けるので通さない。
-      FORBID_TAGS: ['form', 'button', 'input', 'select', 'option', 'textarea', 'fieldset', 'style', 'link', 'base', 'map', 'area'],
-      FORBID_ATTR: ['action', 'method', 'form', 'formaction', 'formmethod', 'formenctype', 'formtarget', 'style', 'usemap'],
+      // label / output / for: 同じ文書にある Hub の部品（id で名指し）へクリックを送れるので通さない（監査 U9-S2）。
+      FORBID_TAGS: ['form', 'button', 'input', 'select', 'option', 'textarea', 'fieldset', 'style', 'link', 'base', 'map', 'area', 'label', 'output'],
+      FORBID_ATTR: ['action', 'method', 'form', 'formaction', 'formmethod', 'formenctype', 'formtarget', 'style', 'usemap', 'for'],
     };
     if (remote) {
       // Markdown の中に直接書かれた HTML（<a href="/…"> <img src="/…"> <video src> など）も同じ扱いにする。

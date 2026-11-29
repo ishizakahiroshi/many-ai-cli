@@ -363,6 +363,17 @@ describe('FilesPreview.renderMarkdown の remote モード', () => {
       expect(config.FORBID_ATTR).toContain('usemap');
     }
   });
+
+  test('DOMPurify には、文書の外の部品を押させる label / output と for を禁止する設定を渡す（監査 U9-S2）', () => {
+    const { render, sanitizeConfigs } = renderer();
+    render('x', '', null);
+    render('x', '', null, { remote: true });
+    for (const config of sanitizeConfigs) {
+      expect(config.FORBID_TAGS).toContain('label');
+      expect(config.FORBID_TAGS).toContain('output');
+      expect(config.FORBID_ATTR).toContain('for');
+    }
+  });
 });
 
 describe('openRemoteFileView', () => {
