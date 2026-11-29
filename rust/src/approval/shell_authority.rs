@@ -171,7 +171,10 @@ impl PendingCalls {
         for _ in 0..calls {
             self.unreadable.push(ids.clone());
             if self.unreadable.len() > MAX_PENDING {
+                // A dropped mark is a call we can no longer account for, the
+                // same as a dropped pending call.
                 self.unreadable.remove(0);
+                self.overflowed = true;
             }
         }
     }
@@ -393,6 +396,20 @@ mod tests {
         let pending = pending_claude_shell_commands(tail.as_bytes(), false);
         assert_eq!(pending.len(), MAX_PENDING);
         assert_eq!(pending.last().map(String::as_str), Some("echo 39"));
+    }
+
+    #[test]
+    fn dropped_unreadable_mark_keeps_the_log_unverified() {
+        // More unreadable calls than the bound: the oldest mark is dropped.
+        // Answering every kept one must not leave a harmless call looking like
+        // the only one, since the dropped call may still be unanswered.
+        let mut lines: Vec<String> = (0..=MAX_PENDING)
+            .map(|i| format!("not json \"tool_use\" \"id\":\"u{i}\""))
+            .collect();
+        lines.extend((1..=MAX_PENDING).map(|i| tool_result(&format!("u{i}"))));
+        lines.push(tool_use("h", "Bash", "echo hi"));
+        let pending = pending_claude_shell_commands(lines.join("\n").as_bytes(), false);
+        assert_eq!(pending.first().map(String::as_str), Some(UNREADABLE_CALL));
     }
 
     #[test]
