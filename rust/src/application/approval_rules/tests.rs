@@ -13,8 +13,11 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
+/// Counts sends. The optional hook runs once inside a send, to change the
+/// session between the written input and the commit (audit U3-B2).
+type SendHook = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
-struct Transport(AtomicUsize);
+struct Transport(AtomicUsize, Mutex<Option<SendHook>>);
 impl WrapperTransport for Transport {
     fn send<'a>(
         &'a self,
@@ -23,6 +26,10 @@ impl WrapperTransport for Transport {
     ) -> CoreFuture<'a, Result<(), SessionError>> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::SeqCst);
+            let hook = self.1.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             Ok(())
         })
     }
@@ -300,6 +307,42 @@ async fn live_setting_disable_after_detection_prevents_runtime_action() {
     assert!(!f.rules.try_apply(id, &record).await.unwrap());
     assert_eq!(f.transport.0.load(Ordering::SeqCst), 0);
     assert!(f.audit.lock().unwrap().is_empty());
+}
+
+/// Audit U3-B2: once the input is written, the CLI has the answer. If the
+/// record changes before the commit, the approval is still audited.
+#[tokio::test(start_paused = true)]
+async fn audit_u3_b2_an_answer_written_before_a_failed_commit_is_still_audited() {
+    let f = Fixture::new(true);
+    let (id, record) = f.candidate("git status").await;
+    f.rules
+        .policy
+        .add_and_reload("git status", "/synthetic/project")
+        .unwrap();
+    let core = Arc::downgrade(&f.core);
+    let binding = f.core.details(id).unwrap().binding;
+    *f.transport.1.lock().unwrap() = Some(Box::new(move || {
+        let Some(core) = core.upgrade() else { return };
+        let bytes = heading_screen(&["git log"]).into_bytes();
+        let _ = core.observe_output(
+            binding,
+            OutputChunk {
+                total_pty_bytes: bytes.len() as i64,
+                bytes,
+            },
+            Timestamp::now(),
+        );
+    }));
+    assert!(!f.rules.try_apply(id, &record).await.unwrap());
+    assert!(
+        f.transport.0.load(Ordering::SeqCst) > 0,
+        "the answer was written"
+    );
+    f._owner.drain_effects().await;
+    let audit = f.audit.lock().unwrap();
+    assert_eq!(audit.len(), 1, "the written answer is audited");
+    let parsed: serde_json::Value = serde_json::from_str(&audit[0]).unwrap();
+    assert_eq!(parsed["command"], "git status");
 }
 
 fn heading_screen(lines: &[&str]) -> String {
