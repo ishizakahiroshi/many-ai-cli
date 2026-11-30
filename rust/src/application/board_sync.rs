@@ -1323,8 +1323,19 @@ impl BoardSync {
                 // session goes on as an ordinary one.
                 seat.target.item_id = seat.own_item.clone();
             }
-            if let Some(slot) = lock(&self.sessions).get_mut(&session) {
-                *slot = Some(seat.clone());
+            let still_live = match lock(&self.sessions).get_mut(&session) {
+                Some(slot) => {
+                    *slot = Some(seat.clone());
+                    true
+                }
+                None => false,
+            };
+            if !still_live && let Some(run) = seat.run.clone() {
+                // The session ended while the work was being taken. Its end was
+                // queued before the run existed and cannot close it, so the run
+                // is completed here as stopped, and nothing is written as it.
+                self.complete(&seat.target, &run, "stopped").await;
+                return;
             }
             if let Some(run) = seat.run.clone() {
                 self.keep_alive(session, seat.target.clone(), run);

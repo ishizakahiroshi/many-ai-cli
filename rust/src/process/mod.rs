@@ -738,7 +738,7 @@ async fn run_contained(
     })
 }
 #[cfg(unix)]
-fn terminate_group(pid: u32) {
+pub(crate) fn terminate_group(pid: u32) {
     // SAFETY: only a just-created, owned process-group ID is used; no name-based matching.
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);

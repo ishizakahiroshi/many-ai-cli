@@ -328,7 +328,6 @@ impl LineSplitter {
 /// Starts `claude -p` in the folder, gives it the prompt on stdin and waits.
 async fn run_claude(request: RunRequest) -> RunOutcome {
     use crate::process::execpath::{NativeFs, Platform, Resolver};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let environment: Vec<String> = std::env::vars_os()
         .filter_map(|(k, v)| Some(format!("{}={}", k.to_str()?, v.to_str()?)))
         .collect();
@@ -346,9 +345,77 @@ async fn run_claude(request: RunRequest) -> RunOutcome {
     let Ok(resolved) = resolver.resolve_command("claude", &args) else {
         return RunOutcome::Failed("claude が見つからなかった（PATH）".into());
     };
-    let mut command = tokio::process::Command::new(&resolved.executable);
+    run_program(&resolved.executable, &resolved.args, request).await
+}
+
+/// `claude -p` and every process it starts (the shell commands of its tools).
+/// Dropping it — the run timed out, or the Hub stopped the look — ends them
+/// all, not only `claude` itself: on Windows they are in a kill-on-close Job,
+/// on Unix in their own process group.
+struct ContainedRun {
+    #[cfg(unix)]
+    group: Option<u32>,
+    #[cfg(windows)]
+    job: crate::process::windows_job::OwnedJob,
+}
+impl ContainedRun {
+    /// Starts `command` so that nothing it starts can run outside the run.
+    fn spawn(
+        command: &mut tokio::process::Command,
+    ) -> std::io::Result<(tokio::process::Child, Self)> {
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+            // Nothing runs before the process is in the Job, so nothing it
+            // starts can slip out in between.
+            command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let run = Self { group: child.id() };
+        #[cfg(windows)]
+        let run = {
+            use crate::process::windows_job::{OwnedJob, resume_primary};
+            let job = match OwnedJob::attach(&child) {
+                Ok(job) => job,
+                Err(error) => {
+                    let _ = child.start_kill();
+                    return Err(error);
+                }
+            };
+            if let Err(error) = resume_primary(&child) {
+                job.terminate();
+                let _ = child.start_kill();
+                return Err(error);
+            }
+            Self { job }
+        };
+        Ok((child, run))
+    }
+    /// Ends every process of the run.
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group.take() {
+            crate::process::terminate_group(group);
+        }
+        #[cfg(windows)]
+        self.job.terminate();
+    }
+}
+impl Drop for ContainedRun {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts the resolved `claude -p`, gives it the prompt on stdin and waits.
+async fn run_program(executable: &str, args: &[String], request: RunRequest) -> RunOutcome {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut command = tokio::process::Command::new(executable);
     command
-        .args(&resolved.args)
+        .args(args)
         .current_dir(&request.folder)
         .env("ANTHROPIC_API_KEY", &request.api_key)
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
@@ -357,9 +424,7 @@ async fn run_claude(request: RunRequest) -> RunOutcome {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let Ok(mut child) = command.spawn() else {
+    let Ok((mut child, mut contained)) = ContainedRun::spawn(&mut command) else {
         return RunOutcome::Failed("claude -p を起動できなかった".into());
     };
     if let Some(mut stdin) = child.stdin.take() {
@@ -398,6 +463,10 @@ async fn run_claude(request: RunRequest) -> RunOutcome {
         Ok((last, status.success()))
     })
     .await;
+    // Whatever the run left behind ends with it. The look stays busy until
+    // `claude` itself is gone, so the next work never starts beside it.
+    contained.stop();
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     match finished {
         Ok(Ok((output, ok))) => outcome_of(&output, ok),
         Ok(Err(reason)) => RunOutcome::Failed(reason.into()),
@@ -723,5 +792,74 @@ impl BoardSync {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_u6_b2_tests {
+    use super::{RunOutcome, RunRequest, run_program};
+    use std::time::Duration;
+
+    /// A stand-in for `claude -p` whose tool starts a command that outlives
+    /// it: the command writes `marker.txt` 3 seconds later. The run's limit is
+    /// 1 second, so that command must be ended with the run.
+    #[tokio::test]
+    async fn a_command_the_run_started_is_ended_with_the_run() {
+        let folder = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (executable, args) = {
+            std::fs::write(
+                folder.path().join("late.cmd"),
+                "@echo off\r\ncd /d \"%~dp0\"\r\nping -n 4 127.0.0.1 >nul\r\necho late>marker.txt\r\n",
+            )
+            .unwrap();
+            std::fs::write(
+                folder.path().join("run.cmd"),
+                // The full path: a bare name is not looked up in the current
+                // folder when NoDefaultCurrentDirectoryInExePath is set.
+                "@echo off\r\ncd /d \"%~dp0\"\r\nstart \"\" /b cmd /d /c \"%~dp0late.cmd\"\r\nping -n 30 127.0.0.1 >nul\r\n",
+            )
+            .unwrap();
+            let run = folder.path().join("run.cmd");
+            (
+                "cmd.exe".to_owned(),
+                vec![
+                    "/d".to_owned(),
+                    "/c".to_owned(),
+                    run.to_string_lossy().into_owned(),
+                ],
+            )
+        };
+        #[cfg(unix)]
+        let (executable, args) = (
+            "/bin/sh".to_owned(),
+            vec![
+                "-c".to_owned(),
+                "(sleep 3; echo late > marker.txt) & sleep 30".to_owned(),
+            ],
+        );
+        let request = RunRequest {
+            folder: folder.path().to_path_buf(),
+            prompt: "synthetic prompt\n".into(),
+            api_key: "synthetic-key".into(),
+            permission_mode: "acceptEdits".into(),
+            timeout: Duration::from_secs(1),
+            stream: None,
+        };
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_program(&executable, &args, request),
+        )
+        .await
+        .expect("the run returns once it is stopped");
+        assert!(
+            matches!(&outcome, RunOutcome::Failed(reason) if reason.contains("止めた")),
+            "{outcome:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(
+            !folder.path().join("marker.txt").exists(),
+            "a command the run started kept running after the run was stopped"
+        );
     }
 }

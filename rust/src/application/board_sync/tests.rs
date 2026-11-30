@@ -2187,6 +2187,50 @@ async fn on_a_board_with_generations_a_session_writes_as_the_run_it_took() {
 }
 
 #[tokio::test]
+async fn audit_u6_b1_a_session_that_ends_while_its_work_is_taken_completes_the_run_as_stopped() {
+    let (f, shelf) = linked().await;
+    shelf.generations.store(true, Ordering::SeqCst);
+    *lock(&f.sync.heartbeat_every) = Duration::from_millis(30);
+    shelf.put(handed_item(
+        "backlog/1",
+        "REQ-20261117-0a0b0c0d",
+        "requested",
+    ));
+    let work = f.sync.handed_work().await.remove(0);
+    f.sync.claim("start-1", &work);
+    let d = started_for(62, &f.repo, 601, "start-1");
+    // The session ends before the queued start has taken the work.
+    f.sync.session_started(&d);
+    f.sync.session_ended(LiveSessionId(62), "exited");
+    until("the run completed", || {
+        shelf.item("backlog/1").unwrap()["handoff"]["state"] == "completed"
+    })
+    .await;
+    let completed: Vec<_> = lock(&shelf.log)
+        .iter()
+        .filter(|(_, tool, _)| tool == "board_complete_handoff")
+        .map(|(_, _, args)| args["outcome"].clone())
+        .collect();
+    assert_eq!(completed, ["stopped"]);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Nothing is written as the run of a session that is gone, and it is not
+    // kept alive.
+    assert!(shelf.events_of("backlog/1", "session_start").is_empty());
+    assert_eq!(shelf.heartbeats.load(Ordering::SeqCst), 0);
+    assert!(
+        !lock(&shelf.log)
+            .iter()
+            .any(|(_, _, args)| args["item_id"] == "backlog/1"
+                && args["generation"] == GENERATION
+                && args.get("outcome").is_none()
+                && args.get("state").is_some()),
+        "{:?}",
+        lock(&shelf.log)
+    );
+    f.cancel.cancel();
+}
+
+#[tokio::test]
 async fn on_a_board_with_generations_work_for_local_claude_from_the_list_is_completed_with_its_key()
 {
     let (f, shelf) = linked().await;
