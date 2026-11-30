@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "e5b6cd07182967fa14ebf88f73e29be8e90dae6b",
+    "commit": "ac5717e8d15789e5c9cf4aef934c01fb8017b93e",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2166,
-    "analyzed": 1704,
+    "discovered": 2168,
+    "analyzed": 1706,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -52714,6 +52714,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/files-edit-discard.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/files-open-mode.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -53615,6 +53645,36 @@
     },
     {
       "path": "web/tests/session-view-preferences.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/settings-toggle-prefs.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

@@ -218,7 +218,7 @@ export async function openRemoteFileView(
   }
 
   const state = { closed: false, objectUrl: '', abort: new AbortController() };
-  const { dialogEl, body } = openFileModalShell(() => {
+  const shell = openFileModalShell(() => {
     // 閉じたとき（Esc・背景・✕・ほかのモーダルが開いたとき）。通信を止め、画像の Blob URL を解放する。
     state.closed = true;
     state.abort.abort();
@@ -232,6 +232,9 @@ export async function openRemoteFileView(
       URL.revokeObjectURL(url);
     }
   });
+  // 先に開いていたファイルのモーダルに保存していない編集があり、残すと選ばれた
+  if (!shell) return false;
+  const { dialogEl, body } = shell;
   dialogEl.setAttribute('role', 'dialog');
   dialogEl.setAttribute('aria-label', `${host}:${path}`);
 

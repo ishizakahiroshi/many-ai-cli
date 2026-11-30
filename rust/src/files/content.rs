@@ -184,9 +184,12 @@ impl FilesService {
                 .map_err(|e| super::io_error(e, "read_failed"))?;
             let truncated = data.len() > CONTENT_MAX;
             data.truncate(CONTENT_MAX);
+            // Text that is not UTF-8 is shown with U+FFFD in place of its bytes;
+            // the editor must not offer to save that back over the file.
+            let editable = !truncated && std::str::from_utf8(&data).is_ok();
             return Ok(Response::json(
                 200,
-                &json!({"path":path,"size":meta.len(),"mtime":time::format(meta.modified().map_err(|e|super::io_error(e,"internal_error"))?)?,"content":go_lossy(&data),"truncated":truncated,"readOnly":grant.read_only}),
+                &json!({"path":path,"size":meta.len(),"mtime":time::format(meta.modified().map_err(|e|super::io_error(e,"internal_error"))?)?,"content":go_lossy(&data),"truncated":truncated,"readOnly":grant.read_only,"editable":editable}),
             ));
         }
         serve_file(r, path, file, meta.len())

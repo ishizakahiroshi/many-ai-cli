@@ -52,6 +52,29 @@ fn value(r: &Response) -> Value {
     serde_json::from_slice(&r.body).unwrap()
 }
 #[test]
+fn audit_u4_b1_content_says_whether_the_text_can_be_edited() {
+    let (_dir, service, s) = setup();
+    let ws = Workspace(vec![]);
+    let utf8 = s.cwd.join("plain.csv");
+    fs::write(&utf8, "あ,い\n".as_bytes()).unwrap();
+    // Synthetic Shift_JIS for the same text.
+    let sjis = s.cwd.join("sjis.csv");
+    fs::write(&sjis, [0x82, 0xA0, b',', 0x82, 0xA2, b'\n']).unwrap();
+    let read = |path: &Path| {
+        value(&response(service.read_handle(
+            &read_request("/api/files-content", path),
+            &s,
+            None,
+            false,
+            &ws,
+        )))
+    };
+    assert_eq!(read(&utf8)["editable"], true);
+    assert_eq!(read(&utf8)["readOnly"], false);
+    assert_eq!(read(&sjis)["editable"], false);
+    assert_eq!(read(&sjis)["truncated"], false);
+}
+#[test]
 fn direct_loopback_reads_outside_roots_but_remote_requires_memo_and_is_readonly() {
     let (dir, service, s) = setup();
     let path = dir.path().join("外部 notes.md");
