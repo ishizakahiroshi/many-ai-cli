@@ -104,10 +104,7 @@ impl Fixture {
             ),
             ("GIT_CONFIG_NOSYSTEM".into(), Some("1".into())),
             ("GIT_AUTHOR_NAME".into(), Some("Synthetic Author".into())),
-            (
-                "GIT_AUTHOR_EMAIL".into(),
-                Some("synthetic-author".into()),
-            ),
+            ("GIT_AUTHOR_EMAIL".into(), Some("synthetic-author".into())),
             ("GIT_COMMITTER_NAME".into(), Some("Synthetic Author".into())),
             (
                 "GIT_COMMITTER_EMAIL".into(),
