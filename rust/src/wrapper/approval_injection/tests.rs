@@ -567,3 +567,66 @@ fn selected_trial_alias_stays_bound_to_canonical_instruction_tree() {
     );
     assert_eq!(std::fs::read_dir(&installed).unwrap().count(), 0);
 }
+#[test]
+fn audit_u4_b2_a_hard_linked_instruction_file_keeps_its_other_name() {
+    let root = tempfile::tempdir().unwrap();
+    let installed = tempfile::tempdir().unwrap();
+    let paths = RuntimePaths::trial(root.path(), 49337, installed.path()).unwrap();
+    let home = root.path().join("actor");
+    std::fs::create_dir(&home).unwrap();
+    let files = InstructionFiles::new(paths, home.clone()).unwrap();
+    // A synthetic dotfiles copy, hard linked as the CLI's instruction file.
+    let dotfiles = root.path().join("dotfiles");
+    std::fs::create_dir(&dotfiles).unwrap();
+    let original = b"synthetic dotfiles rules\n";
+    std::fs::write(dotfiles.join("AGENTS.md"), original).unwrap();
+    let profile = root.path().join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let target = profile.join("AGENTS.md");
+    std::fs::hard_link(dotfiles.join("AGENTS.md"), &target).unwrap();
+    files.inject("codex", &target, Origin::User).unwrap();
+    let injected = std::fs::read(&target).unwrap();
+    assert!(injected.windows(START.len()).any(|v| v == START.as_bytes()));
+    assert_eq!(
+        std::fs::read(dotfiles.join("AGENTS.md")).unwrap(),
+        injected,
+        "the hard link was broken"
+    );
+    files.remove("codex", &target, Origin::User, false).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), original);
+    assert_eq!(std::fs::read(dotfiles.join("AGENTS.md")).unwrap(), original);
+    // Writing through the dotfiles name still reaches the CLI's name.
+    std::fs::write(dotfiles.join("AGENTS.md"), b"edited later\n").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"edited later\n");
+    // A file with one name is still replaced as before, and no temporary
+    // file is left behind either way.
+    let single = profile.join("CLAUDE.md");
+    std::fs::write(&single, b"single\n").unwrap();
+    files.inject("claude", &single, Origin::User).unwrap();
+    files
+        .remove("claude", &single, Origin::User, false)
+        .unwrap();
+    assert_eq!(std::fs::read(&single).unwrap(), b"single\n");
+    let leftovers = std::fs::read_dir(&profile)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0);
+    // A project's AGENTS.md is not the user's own file: when it carries a
+    // second name, the write is never carried through to that other name.
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let other = root.path().join("other.md");
+    std::fs::write(&other, b"synthetic other file\n").unwrap();
+    let project_file = project.join("AGENTS.md");
+    std::fs::hard_link(&other, &project_file).unwrap();
+    files
+        .inject("codex", &project_file, Origin::Project)
+        .unwrap();
+    assert!(rules_present(
+        "codex",
+        &std::fs::read(&project_file).unwrap()
+    ));
+    assert_eq!(std::fs::read(&other).unwrap(), b"synthetic other file\n");
+}

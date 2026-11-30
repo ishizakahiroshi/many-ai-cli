@@ -193,6 +193,7 @@ impl CodexStopHooks {
             Err(e) => return Err(e),
         };
         let content = inject_bytes(&bytes, p);
+        still_toml(&bytes, &content)?;
         write(&dir, &content)
     }
     pub fn remove(&self) -> io::Result<()> {
@@ -210,6 +211,23 @@ impl CodexStopHooks {
         }
         write(&dir, &new)
     }
+}
+/// The block is appended as `[[hooks.Stop]]`. A config that already writes
+/// `hooks.Stop` another way (a static array, an inline table, a standard
+/// table) cannot take it, and Codex would then fail to start with the file —
+/// inside and outside many-ai-cli. Such a file is left as it was. A file that
+/// was not valid TOML (or not UTF-8) before is not judged here.
+fn still_toml(before: &[u8], after: &[u8]) -> io::Result<()> {
+    let parses = |bytes: &[u8]| {
+        std::str::from_utf8(bytes).is_ok_and(|text| text.parse::<toml_edit::DocumentMut>().is_ok())
+    };
+    if parses(before) && !parses(after) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the Codex usage hook would make config.toml invalid; it was not added",
+        ));
+    }
+    Ok(())
 }
 fn read(dir: &Dir, name: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
