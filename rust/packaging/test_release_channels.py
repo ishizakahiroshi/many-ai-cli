@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -112,6 +113,35 @@ class ReleaseChannels(unittest.TestCase):
         for item in manifest['linux_payloads']:
             source_name = WEB_NOTICE if item['name'] == WEB_NOTICE_OUTPUT else item['name']
             self.assertEqual(item['sha256'], digest(self.members('linux-x64')[source_name]))
+
+    def test_linux_packages_declare_the_measured_minimum_glibc(self):
+        # Measured with objdump -T on the published v0.11.1 linux-x64 binaries:
+        # the highest required symbol version is GLIBC_2.34.
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        control = (self.output / 'deb-root/DEBIAN/control').read_text()
+        self.assertIn('\nDepends: libc6 (>= 2.34)\n', control)
+        spec = (self.output / 'rpm/SPECS/many-ai-cli.spec').read_text()
+        self.assertIn('\nRequires: glibc >= 2.34\n', spec)
+
+    def linux_binary(self, name, data):
+        members = self.members('linux-x64')
+        members[name] = data
+        self.write_zip('linux-x64', members)
+        self.sums()
+
+    def test_linux_binary_within_the_declared_glibc_is_accepted(self):
+        self.linux_binary('many-ai-cli', b'\x7fELF synthetic GLIBC_2.2.5\x00GLIBC_2.34\x00GLIBC_PRIVATE\x00')
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_linux_binary_needing_a_newer_glibc_than_declared_is_rejected(self):
+        for name in BINS:
+            with self.subTest(name=name):
+                shutil.rmtree(self.output, ignore_errors=True)
+                self.write_archives()
+                self.linux_binary(name, b'\x7fELF synthetic GLIBC_2.34\x00GLIBC_2.39\x00')
+                self.reject()
 
     def test_web_notice_in_every_target_is_verified_before_any_output(self):
         for suffix in SUFFIXES:
