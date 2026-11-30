@@ -139,12 +139,6 @@ impl HubComposition {
                 ));
             }
             config.hub.port = i64::from(port);
-            // Go's serve override is in memory for this process, not saved to
-            // config.yaml. Rebuild before owners/readers are published.
-            context.config = Arc::new(
-                ConfigStore::new(context.paths.clone(), config.clone())
-                    .map_err(io::Error::other)?,
-            );
         }
         let runtime_lease = super::ownership::OwnerLease::runtime(&context.paths)?;
         let requested = if context.paths.is_trial() {
@@ -158,6 +152,31 @@ impl HubComposition {
         let listener =
             bind_listener(requested, context.paths.is_trial() || options.strict_port).await?;
         let bound_port = listener.local_addr()?.port();
+        // Audit U1-B1: create the auth cookie secret once, now that this
+        // process owns the runtime and its port, so wrappers started from here
+        // on carry a local proof that still holds after the first PIN and a
+        // Hub restart. Saved through the store loaded from disk, before the
+        // port override below replaces it, so the override is never written.
+        // A failed save keeps the Hub running as before (set-pin creates it).
+        let secret_error = context
+            .config
+            .ensure_auth_cookie_secret(|| {
+                crate::process::random_token().map_err(crate::config::ConfigError::from)
+            })
+            .err();
+        if secret_error.is_none() {
+            let port = config.hub.port;
+            config = context.config.snapshot().map_err(io::Error::other)?.config;
+            config.hub.port = port;
+        }
+        if options.port.is_some() {
+            // Go's serve override is in memory for this process, not saved to
+            // config.yaml. Rebuild before owners/readers are published.
+            context.config = Arc::new(
+                ConfigStore::new(context.paths.clone(), config.clone())
+                    .map_err(io::Error::other)?,
+            );
+        }
         let paths = context
             .paths
             .clone()
@@ -211,6 +230,13 @@ impl HubComposition {
                 "WARN",
                 "stale history cleanup unavailable",
                 "history remains open",
+            );
+        }
+        if secret_error.is_some() {
+            logger.write(
+                "WARN",
+                "auth cookie secret not saved at start",
+                "set-pin creates it later",
             );
         }
         let warning_logger = logger.clone();

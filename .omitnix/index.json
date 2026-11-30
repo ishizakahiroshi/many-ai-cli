@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "ac5717e8d15789e5c9cf4aef934c01fb8017b93e",
+    "commit": "083cdeaf295280ac828a354e64f9f71e7695b470",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2168,
-    "analyzed": 1706,
+    "discovered": 2169,
+    "analyzed": 1707,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -41442,6 +41442,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/tests/hub_auth_secret_contracts.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Audit U1-B1: a wrapper computes its CLI-local proof from config once, when"
         },
         "authentication": {
           "state": "not_configured"
