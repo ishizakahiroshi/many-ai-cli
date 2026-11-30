@@ -34,9 +34,11 @@ fn display_name(provider: &str) -> String {
         .unwrap_or_else(|| provider.into())
 }
 /// The command line that prints the provider's model list, as shown in the
-/// catalog's `sources`.
+/// catalog's `sources`. It names what `NativeCatalogIo::native` runs: the
+/// shipped executable of the built-in, never an overridden `launch.executable`
+/// (the Hub does not run that one on its own to read a list).
 fn native_command_text(provider: &str) -> String {
-    let def = crate::profile::declared::declared(provider);
+    let def = crate::profile::declared::builtin(provider);
     let executable = def
         .as_ref()
         .and_then(|d| d.launch.as_ref())
