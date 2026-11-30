@@ -14,6 +14,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { chmodSync, readFileSync, statSync } from 'node:fs';
+import { constants } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -158,7 +159,7 @@ function main() {
   }
   // Propagate a terminating signal as the conventional 128+signal exit code.
   if (result.signal) {
-    process.exit(1);
+    process.exit(128 + (constants.signals[result.signal] ?? 0));
   }
   process.exit(result.status ?? 0);
 }

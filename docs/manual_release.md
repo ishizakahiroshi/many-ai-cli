@@ -27,7 +27,7 @@ GoReleaser と `GOOS` による旧アプリのビルドは現在の手順では�
 1. tag は `vMAJOR.MINOR.PATCH[-prerelease]`。`+build`、core と数値 prerelease の先頭ゼロ、空 segment は拒否します。full 実行では tag ref、event SHA、checkout HEAD、tag commit が一致する必要があります。
 2. `node scripts/check-instrumentation.mjs --release` が登録された一時観測の残存を拒否します。debug でしか記録しない観測でも、台帳の撤去条件は別途満たします。検査を通すために調査完了や原因修正を捏造しません。
 3. 公開済み tag の full 再ビルドは拒否します。チャネルの失敗は下の選択再実行で扱い、公開済み ZIP・checksum・tag を置き換える復旧はしません。
-4. `CHANGELOG.md` に tag の版と一致する `## [<version>]` 節がちょうど一つあり、見出し・コメント以外の本文が必要です。Unreleased や私的ドラフトだけでは通りません。版の節と実際の公開日はレビュー後に確定します。
+4. `CHANGELOG.md` に tag の版と一致する `## [<version>]` 節がちょうど一つあり、見出し・コメント以外の本文が必要です。stable の tag では、見出しが `## [<version>] - YYYY-MM-DD` の形で日付を持つことも、native build の前に確かめます（winget の ReleaseDate に使うため）。Unreleased や私的ドラフトだけでは通りません。版の節と実際の公開日はレビュー後に確定します。
 5. 同一 source SHA の最新 `Validate` / `doxguard` / `secret-scan` が成功している必要があります。未出現・実行中は最大 10 分待ち、completed failure と API 失敗は拒否します。古い green は代用しません。plan job は 15 分、各 API request は 60 秒で区切ります。数えるのは、このリポジトリへの push（`main`・`develop`・`release/*`・`hotfix/*` の branch か、その tag）で動いた run だけです。誰でも tag の commit を head にした PR を開けるので、PR の run は止める理由にも、失敗した push の run の代わりにもなりません（監査 U42）。tag の push の run とは別に、branch の push の run も成功している必要があります。PR で確かめた commit も、main へ取り込んで main の push の run が green になってから tag を打ちます。
 
 これは tag 作成・push・workflow dispatch の実行許可を与えるチェックリストではありません。

@@ -431,9 +431,16 @@ def publish_homebrew(directory: Path, tag: str, gh: GitHub) -> None:
     body = regular(directory / "homebrew" / "many-ai-cli.rb").read_bytes()
     endpoint = "repos/ishizakahiroshi/homebrew-tap/contents/Casks/many-ai-cli.rb"
     existing = gh.api(endpoint + "?ref=main")
-    if base64.b64decode(existing["content"]) == body:
+    current = base64.b64decode(existing["content"])
+    if current == body:
         print("Homebrew already matches canonical release")
         return
+    # A stable tag older than the published cask (a hotfix on an older line,
+    # or a channel rerun of an earlier tag) must not move Homebrew backwards.
+    published = re.search(rb'^\s*version "([0-9]+)\.([0-9]+)\.([0-9]+)"\s*$', current, re.M)
+    requested = TAG.fullmatch(tag)
+    if published and tuple(map(int, published.groups())) > tuple(map(int, requested.groups()[:3])):
+        raise ValueError("Homebrew already points at a newer version; refusing to move it back")
     gh.api(endpoint, "PUT", {"message": f"Update many-ai-cli to {tag}", "branch": "main",
                             "sha": existing["sha"], "content": base64.b64encode(body).decode("ascii")})
 
