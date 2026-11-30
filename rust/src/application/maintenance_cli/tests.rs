@@ -49,6 +49,44 @@ fn log_clean_real_private_files_preserve_short_answers_and_skip_crash_tail_noise
     assert!(!outside.exists());
 }
 #[test]
+fn log_clean_refuses_an_output_that_is_the_input_file_and_keeps_the_input() {
+    let f = fixture();
+    let record = "{\"type\":\"pty_output\",\"text\":\"synthetic line\\n\"}\n";
+    // A .txt input: the default output name is the input itself.
+    let txt = f.paths.root().join("session.txt");
+    std::fs::write(&txt, record).unwrap();
+    let error = log_clean(&f.paths, &txt, None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&txt).unwrap(), record);
+    // An explicit -o that names the input.
+    let jsonl = f.paths.root().join("session.jsonl");
+    std::fs::write(&jsonl, record).unwrap();
+    let error = log_clean(&f.paths, &jsonl, Some(&jsonl)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&jsonl).unwrap(), record);
+    // A second name for the same file.
+    let linked = f.paths.root().join("linked.txt");
+    std::fs::hard_link(&jsonl, &linked).unwrap();
+    let error = log_clean(&f.paths, &jsonl, Some(&linked)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read_to_string(&jsonl).unwrap(), record);
+    #[cfg(windows)]
+    {
+        // A name that differs only in case.
+        let upper = f.paths.root().join("SESSION.JSONL");
+        let error = log_clean(&f.paths, &jsonl, Some(&upper)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read_to_string(&jsonl).unwrap(), record);
+    }
+    // A different output still works.
+    let other = f.paths.root().join("clean.txt");
+    assert_eq!(log_clean(&f.paths, &jsonl, Some(&other)).unwrap(), other);
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "\n[output]\nsynthetic line\n"
+    );
+}
+#[test]
 fn converter_go_wire_duplicate_casefold_and_corrupt_records_do_not_discard_valid_output() {
     let input=b"{\"TYPE\":\"pty_output\",\"TEXT\":\"first\\n\",\"text\":null}\nnot-json\n{\"type\":\"pty_output\",\"text\":\"first\\nsecond\"}";
     let mut output = vec![];
