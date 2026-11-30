@@ -67,12 +67,15 @@ const GIT_PIPE_DRAIN: Duration = Duration::from_millis(250);
 pub(super) struct Git<'a> {
     service: &'a FilesService,
     until: Instant,
+    /// A turn's private object store (`Git::for_turn`); empty otherwise.
+    objects: BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>>,
 }
 impl<'a> Git<'a> {
     fn new(service: &'a FilesService, seconds: u64) -> Self {
         Self {
             service,
             until: service.git_now() + Duration::from_secs(seconds),
+            objects: BTreeMap::new(),
         }
     }
     /// What is left of this operation's own budget.
@@ -144,6 +147,7 @@ impl<'a> Git<'a> {
         ];
         all.extend(args.iter().map(std::ffi::OsString::from));
         let mut command_env = self.service.git_environment.clone();
+        command_env.extend(self.objects.clone());
         command_env.extend(env);
         let plan = GitCommand {
             executable: self.service.git_executable.clone(),
@@ -395,12 +399,14 @@ impl FilesService {
                     .filter(|n| *n > 0)
                     .ok_or_else(|| err(400, "bad_request", "turn must be a positive integer"))?;
                 let selected = self.select_turn(core, q.session, turn)?;
-                git.diff(
-                    &root,
-                    &root,
-                    Some((&selected.start_tree, &selected.end_tree)),
-                )
-                .await?
+                git.for_turn(&root, &selected.objects, false)
+                    .await?
+                    .diff(
+                        &root,
+                        &root,
+                        Some((&selected.start_tree, &selected.end_tree)),
+                    )
+                    .await?
             }
             "/api/git-fetch" | "/api/git-pull" | "/api/git-push" => {
                 let command = r.path.strip_prefix("/api/git-").unwrap();

@@ -9,17 +9,39 @@ pub struct GitTurnSnapshot {
     pub start_tree: String,
     #[serde(skip)]
     pub end_tree: String,
+    /// The turn's private object store (`TURN_OBJECTS`), never the repository's.
+    #[serde(skip)]
+    pub objects: String,
     #[serde(rename = "files_changed")]
     pub files: i64,
     pub added: i64,
     pub removed: i64,
 }
+/// A captured turn start: its tree, when it started, and its object store.
+type TurnStart = (String, String, String);
 struct SessionTurns {
     binding: SessionBinding,
     gate: Arc<tokio::sync::Mutex<()>>,
-    start: Option<(String, String)>,
+    start: Option<TurnStart>,
     turns: Vec<GitTurnSnapshot>,
 }
+impl SessionTurns {
+    /// Every object store this entry still names, for removal with it.
+    fn object_stores(&self) -> Vec<String> {
+        self.start
+            .iter()
+            .map(|(_, _, objects)| objects.clone())
+            .chain(self.turns.iter().map(|turn| turn.objects.clone()))
+            .collect()
+    }
+}
+/// Audit U4-S2: a turn snapshot writes every file Git does not ignore,
+/// untracked ones (.env and the like) included, as objects. They go to a
+/// per-turn store under the Hub's runtime root, with the repository's own
+/// objects only read as an alternate, so nothing is added to the user's .git.
+/// A store goes with its turn: when the turn is dropped past the last 100, when
+/// its start is abandoned, when the session ends, and at the next Hub start.
+pub(super) const TURN_OBJECTS: &str = "git-turn-objects";
 struct AwaitCommit {
     binding: SessionBinding,
     deadline: Timestamp,
@@ -98,7 +120,7 @@ impl FilesService {
         if !core.is_current(binding) {
             return Err(err(409, "stale_binding", "session binding changed"));
         }
-        let gate = {
+        let (gate, dropped) = {
             let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
             let entry = state
                 .sessions
@@ -109,7 +131,9 @@ impl FilesService {
                     start: None,
                     turns: Vec::new(),
                 });
+            let mut dropped = vec![];
             if entry.binding.incarnation != binding.incarnation {
+                dropped = entry.object_stores();
                 *entry = SessionTurns {
                     binding,
                     gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -118,8 +142,9 @@ impl FilesService {
                 };
             }
             entry.binding = binding;
-            entry.gate.clone()
+            (entry.gate.clone(), dropped)
         };
+        self.remove_turn_objects(dropped);
         let _gate = gate.lock_owned().await;
         self.capture_git_turn(core, binding, started_at, ended_at, _gate)
             .await
@@ -148,6 +173,14 @@ impl FilesService {
         if ended_at.is_some() && start.is_none() {
             return Ok(None);
         }
+        // A start opens a new store; the end writes into its start's store,
+        // so one turn's two trees and their diff need only that store.
+        let objects = match &start {
+            Some((_, _, objects)) => objects.clone(),
+            None => crate::process::random_token()
+                .map_err(|e| super::super::io_error(e, "snapshot_failed"))?,
+        };
+        let opening = start.is_none();
         let git = Git::new(self, 5);
         let capture = async {
             let (root, _) = git.resolve(core, binding.session.0).await?;
@@ -156,7 +189,11 @@ impl FilesService {
             #[cfg(test)]
             git.expire_completed_resolution_for_test();
             // Fixed Go gives resolution and materialization separate five-second budgets.
-            let tree = Git::new(self, 5).worktree_tree(&root).await?;
+            let tree = Git::new(self, 5)
+                .for_turn(&root, &objects, opening)
+                .await?
+                .worktree_tree(&root)
+                .await?;
             Ok::<_, Response>((root, tree))
         }
         .await;
@@ -165,6 +202,8 @@ impl FilesService {
             Err(error) => {
                 if ended_at.is_some() {
                     self.clear_turn_start(binding);
+                } else {
+                    self.remove_turn_objects([objects]);
                 }
                 return Err(error);
             }
@@ -173,6 +212,9 @@ impl FilesService {
             .details(binding.session)
             .is_none_or(|current| current.binding.incarnation != binding.incarnation)
         {
+            if opening {
+                self.remove_turn_objects([objects]);
+            }
             return Err(err(
                 409,
                 "stale_binding",
@@ -180,17 +222,28 @@ impl FilesService {
             ));
         }
         if ended_at.is_none() {
-            let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = state.sessions.get_mut(&binding.session.0) {
-                s.start = Some((tree, started_at.into()));
-            }
+            let unused = {
+                let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+                match state.sessions.get_mut(&binding.session.0) {
+                    Some(s) => s
+                        .start
+                        .replace((tree, started_at.into(), objects))
+                        .map(|(_, _, previous)| previous),
+                    None => Some(objects),
+                }
+            };
+            self.remove_turn_objects(unused);
             return Ok(None);
         }
-        let (start_tree, started) = start.unwrap();
+        let (start_tree, started, objects) = start.unwrap();
         let git = Git::new(self, 5);
         // Source git_turns.go records the immutable trees even if summary
         // extraction fails, with zero counts and a logged diagnostic.
-        let (diff, diff_error) = match git.diff(&root, &root, Some((&start_tree, &tree))).await {
+        let summary = match git.for_turn(&root, &objects, false).await {
+            Ok(git) => git.diff(&root, &root, Some((&start_tree, &tree))).await,
+            Err(error) => Err(error),
+        };
+        let (diff, diff_error) = match summary {
             Ok(diff) => (diff, None),
             Err(error) => {
                 let detail = serde_json::from_slice::<Value>(&error.body)
@@ -205,6 +258,7 @@ impl FilesService {
         };
         let summary = &diff["summary"];
         let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        // Whoever removed or replaced this entry also removed its stores.
         let s = state
             .sessions
             .get_mut(&binding.session.0)
@@ -227,15 +281,19 @@ impl FilesService {
             ended_at: ended.clone(),
             start_tree,
             end_tree: tree,
+            objects,
             files: summary["files_changed"].as_i64().unwrap_or(0),
             added: summary["added"].as_i64().unwrap_or(0),
             removed: summary["removed"].as_i64().unwrap_or(0),
         };
         s.turns.push(snapshot.clone());
+        let mut dropped = vec![];
         if s.turns.len() > 100 {
-            s.turns.remove(0);
+            dropped.push(s.turns.remove(0).objects);
         }
         s.start = None;
+        drop(state);
+        self.remove_turn_objects(dropped);
         let websocket = json!({"type":"git_turn","session_id":binding.session.0,"turn":turn,"started_at":started,"ended_at":ended,"files_changed":snapshot.files,"added":snapshot.added,"removed":snapshot.removed});
         Ok(Some(GitTurnCompleted {
             snapshot,
@@ -247,30 +305,62 @@ impl FilesService {
         }))
     }
     fn clear_turn_start(&self, binding: SessionBinding) {
-        let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = state
-            .sessions
-            .get_mut(&binding.session.0)
-            .filter(|s| s.binding.incarnation == binding.incarnation)
-        {
-            s.start = None;
-        }
+        let abandoned = {
+            let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .sessions
+                .get_mut(&binding.session.0)
+                .filter(|s| s.binding.incarnation == binding.incarnation)
+                .and_then(|s| s.start.take())
+                .map(|(_, _, objects)| objects)
+        };
+        self.remove_turn_objects(abandoned);
     }
     pub fn forget_git_session(&self, binding: SessionBinding) {
-        let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-        if state
-            .sessions
-            .get(&binding.session.0)
-            .is_some_and(|s| s.binding.incarnation == binding.incarnation)
+        let mut dropped = vec![];
         {
-            state.sessions.remove(&binding.session.0);
+            let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .sessions
+                .get(&binding.session.0)
+                .is_some_and(|s| s.binding.incarnation == binding.incarnation)
+                && let Some(s) = state.sessions.remove(&binding.session.0)
+            {
+                dropped = s.object_stores();
+            }
+            if state
+                .awaiting
+                .get(&binding.session.0)
+                .is_some_and(|s| s.binding.incarnation == binding.incarnation)
+            {
+                state.awaiting.remove(&binding.session.0);
+            }
         }
-        if state
-            .awaiting
-            .get(&binding.session.0)
-            .is_some_and(|s| s.binding.incarnation == binding.incarnation)
+        self.remove_turn_objects(dropped);
+    }
+    /// Removes the named turn stores. Best effort: a store that cannot be
+    /// removed now is removed with the rest at the next Hub start.
+    fn remove_turn_objects(&self, names: impl IntoIterator<Item = String>) {
+        let mut names = names.into_iter().filter(|name| !name.is_empty()).peekable();
+        if names.peek().is_none() {
+            return;
+        }
+        let Ok(base) = super::super::safe_fs::Dir::open(self.paths.root())
+            .and_then(|root| root.child_dir(TURN_OBJECTS, false))
+        else {
+            return;
+        };
+        for name in names {
+            let _ = base.remove_tree(&name);
+        }
+    }
+    /// Turn snapshots live only in this Hub's memory, so a new Hub removes
+    /// every store a previous one left. Call once, before any session starts.
+    pub fn clear_git_turn_objects(&self) {
+        if let Ok(root) = super::super::safe_fs::Dir::open(self.paths.root())
+            && root.child_dir(TURN_OBJECTS, false).is_ok()
         {
-            state.awaiting.remove(&binding.session.0);
+            let _ = root.remove_tree(TURN_OBJECTS);
         }
     }
     pub(super) fn list_turns(
@@ -504,8 +594,91 @@ fn git_index_path(dir: &super::super::safe_fs::Dir, name: &str) -> std::io::Resu
     Ok(dir.path().join(name))
 }
 
-impl Git<'_> {
+/// One `GIT_ALTERNATE_OBJECT_DIRECTORIES` entry. Git splits the variable on
+/// the path separator and unquotes an entry that starts with a double quote,
+/// so only such a path is C-quoted.
+fn alternate_entry(path: &Path) -> std::ffi::OsString {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    match path.to_str() {
+        Some(text) if text.contains(separator) || text.starts_with('"') => {
+            let mut quoted = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '\\' => quoted.push_str("\\\\"),
+                    '"' => quoted.push_str("\\\""),
+                    c => quoted.push(c),
+                }
+            }
+            quoted.push('"');
+            quoted.into()
+        }
+        _ => path.as_os_str().into(),
+    }
+}
+
+impl<'a> Git<'a> {
+    /// The same operation budget, with Git writing new objects only to this
+    /// turn's private store (audit U4-S2). The repository's objects stay
+    /// readable as an alternate; nothing is written to them. `create` opens a
+    /// new store; otherwise the store must still exist.
+    pub(super) async fn for_turn(&self, root: &Path, name: &str, create: bool) -> Result<Git<'a>> {
+        let failed = |e| super::super::io_error(e, "snapshot_failed");
+        let base = super::super::safe_fs::Dir::open(self.service.paths.root())
+            .and_then(|root| root.child_dir(TURN_OBJECTS, create))
+            .map_err(failed)?;
+        let turn = base.child_dir(name, create).map_err(failed)?;
+        drop(turn.child_dir("objects", create).map_err(failed)?);
+        let objects = git_index_path(&turn, "objects").map_err(failed)?;
+        // Asked without any store override, so the answer is the repository's.
+        let plain = Git {
+            service: self.service,
+            until: self.until,
+            objects: BTreeMap::new(),
+        };
+        let repository = plain
+            .run(root, &["rev-parse", "--git-path", "objects"])
+            .await
+            .map_err(command_error)?;
+        let repository = PathBuf::from(repository.trim_end_matches(['\r', '\n']));
+        if repository.as_os_str().is_empty() {
+            return Err(command_error(
+                "git rev-parse returned no object directory".into(),
+            ));
+        }
+        // A relative answer is relative to the `-C` directory.
+        let repository = if repository.is_absolute() {
+            repository
+        } else {
+            root.join(repository)
+        };
+        Ok(Git {
+            service: self.service,
+            until: self.until,
+            objects: BTreeMap::from([
+                (
+                    "GIT_OBJECT_DIRECTORY".into(),
+                    Some(objects.into_os_string()),
+                ),
+                (
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
+                    Some(alternate_entry(&repository)),
+                ),
+            ]),
+        })
+    }
     pub(super) async fn worktree_tree(&self, root: &Path) -> Result<String> {
+        // `git add -A` writes every file it does not ignore as an object; only
+        // a turn's private store (`for_turn`) may receive them.
+        if !self
+            .objects
+            .contains_key(std::ffi::OsStr::new("GIT_OBJECT_DIRECTORY"))
+        {
+            return Err(err(
+                500,
+                "snapshot_failed",
+                "turn snapshot has no private object store",
+            ));
+        }
         let base = super::super::safe_fs::Dir::open(self.service.paths.root())
             .map_err(|e| super::super::io_error(e, "snapshot_failed"))?;
         let temporary = base

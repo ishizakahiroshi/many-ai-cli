@@ -566,7 +566,13 @@ async fn turn_snapshot_uses_private_temporary_index_and_preserves_real_index() {
     .unwrap();
     let before = fs::read(root.join(".git/index")).unwrap();
     fs::write(root.join("a.md"), "two\n").unwrap();
-    let tree = git.worktree_tree(&root).await.unwrap();
+    let tree = git
+        .for_turn(&root, "synthetic-turn", true)
+        .await
+        .unwrap()
+        .worktree_tree(&root)
+        .await
+        .unwrap();
     assert!(valid_revision(&tree));
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
     let tmp = service.paths.root().join("tmp");
@@ -576,6 +582,72 @@ async fn turn_snapshot_uses_private_temporary_index_and_preserves_real_index() {
         .await
         .unwrap();
     assert!(current.is_empty());
+}
+fn loose_objects(objects: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut pending = vec![objects.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.insert(path);
+            }
+        }
+    }
+    found
+}
+#[tokio::test]
+async fn audit_u4_s2_turn_snapshots_write_no_object_into_the_repository() {
+    // An untracked, unignored secret is part of the turn, but its bytes go to
+    // the turn's own store under the Hub root, never into the user's .git.
+    let (_dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("a.md"), "one\n").unwrap();
+    git.commit(
+        &root,
+        &root,
+        &GitRequest {
+            subject: "initial".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let repository = loose_objects(&root.join(".git/objects"));
+    fs::write(root.join("a.md"), "two\n").unwrap();
+    fs::write(root.join(".env"), "SYNTHETIC_TOKEN=not-a-secret\n").unwrap();
+    // Without a private store the snapshot is refused, not sent to .git.
+    assert!(git.worktree_tree(&root).await.is_err());
+    let turn = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    let start = turn.worktree_tree(&root).await.unwrap();
+    fs::write(root.join(".env"), "SYNTHETIC_TOKEN=changed\n").unwrap();
+    let end = turn.worktree_tree(&root).await.unwrap();
+    assert_eq!(loose_objects(&root.join(".git/objects")), repository);
+    let store = service
+        .paths
+        .root()
+        .join(super::turns::TURN_OBJECTS)
+        .join("synthetic-turn");
+    assert!(!loose_objects(&store.join("objects")).is_empty());
+    // The turn diff reads both trees through the same store.
+    let diff = git
+        .for_turn(&root, "synthetic-turn", false)
+        .await
+        .unwrap()
+        .diff(&root, &root, Some((&start, &end)))
+        .await
+        .unwrap();
+    let text = diff["files"][0]["diff"].as_str().unwrap();
+    assert!(text.contains("+SYNTHETIC_TOKEN=changed"), "{text}");
+    // Plain Git in the repository cannot see the snapshot.
+    assert!(git.run(&root, &["cat-file", "-e", &end]).await.is_err());
+    // A store that is gone is not recreated by a later read.
+    service.clear_git_turn_objects();
+    assert!(!store.exists());
+    assert!(git.for_turn(&root, "synthetic-turn", false).await.is_err());
+    assert!(!store.exists());
 }
 #[cfg(unix)]
 #[tokio::test]
@@ -734,10 +806,14 @@ async fn hub_git_runs_no_program_the_repository_config_names() {
     fs::write(root.join("a.txt"), "two\n").unwrap();
     git.status(&root, &root).await.unwrap();
     git.diff(&root, &root, None).await.unwrap();
-    let tree = git.worktree_tree(&root).await.unwrap();
+    let turn_git = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    let tree = turn_git.worktree_tree(&root).await.unwrap();
     let head = git.head(&root).await;
     git.show(&head, &root, &root).await.unwrap();
-    let turn = git.diff(&root, &root, Some(("HEAD", &tree))).await.unwrap();
+    let turn = turn_git
+        .diff(&root, &root, Some(("HEAD", &tree)))
+        .await
+        .unwrap();
     assert!(turn["files"][0]["diff"].as_str().unwrap().contains("+two"));
     for name in ["fsmonitor", "diff", "hook"] {
         assert!(
@@ -803,8 +879,12 @@ async fn hub_git_runs_no_hook_or_filter_the_repository_names_by_a_name_of_its_ow
     fs::write(root.join("a.txt"), "two\n").unwrap();
     git.status(&root, &root).await.unwrap();
     git.diff(&root, &root, None).await.unwrap();
-    let tree = git.worktree_tree(&root).await.unwrap();
-    let turn = git.diff(&root, &root, Some(("HEAD", &tree))).await.unwrap();
+    let turn_git = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    let tree = turn_git.worktree_tree(&root).await.unwrap();
+    let turn = turn_git
+        .diff(&root, &root, Some(("HEAD", &tree)))
+        .await
+        .unwrap();
     assert!(turn["files"][0]["diff"].as_str().unwrap().contains("+two"));
     for name in ["hook", "filter"] {
         assert!(

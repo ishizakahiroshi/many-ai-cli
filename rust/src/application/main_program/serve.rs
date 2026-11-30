@@ -265,6 +265,9 @@ impl HubComposition {
         let files = Arc::new(
             FilesService::new(context.cwd.clone(), paths.clone()).with_history(journal.clone()),
         );
+        // This process owns the runtime root; turn stores a previous Hub left
+        // belong to snapshots that ended with it (audit U4-S2).
+        files.clear_git_turn_objects();
         let registry = Arc::new(
             ProviderRegistryStore::new(&paths, context.config.clone()).map_err(io::Error::other)?,
         );
