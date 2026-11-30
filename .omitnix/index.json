@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "f4458a41fc44746cda20406c238fe62b1d3300c7",
+    "commit": "cd5822e20410cc52695b2591d34aa5e5941dcd5f",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2169,
-    "analyzed": 1707,
+    "discovered": 2170,
+    "analyzed": 1708,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -41355,6 +41355,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/tests/git_turn_store_contracts.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Audit U4-S2: a turn snapshot writes every file Git does not ignore, untracked"
         },
         "authentication": {
           "state": "not_configured"

@@ -9,7 +9,7 @@ pub struct GitTurnSnapshot {
     pub start_tree: String,
     #[serde(skip)]
     pub end_tree: String,
-    /// The turn's private object store (`TURN_OBJECTS`), never the repository's.
+    /// The session's private object store (`TURN_OBJECTS`), never the repository's.
     #[serde(skip)]
     pub objects: String,
     #[serde(rename = "files_changed")]
@@ -17,30 +17,24 @@ pub struct GitTurnSnapshot {
     pub added: i64,
     pub removed: i64,
 }
-/// A captured turn start: its tree, when it started, and its object store.
-type TurnStart = (String, String, String);
+/// A captured turn start: its tree and when it started.
+type TurnStart = (String, String);
 struct SessionTurns {
     binding: SessionBinding,
     gate: Arc<tokio::sync::Mutex<()>>,
+    /// This session incarnation's one object store, shared by all its turns.
+    objects: String,
     start: Option<TurnStart>,
     turns: Vec<GitTurnSnapshot>,
 }
-impl SessionTurns {
-    /// Every object store this entry still names, for removal with it.
-    fn object_stores(&self) -> Vec<String> {
-        self.start
-            .iter()
-            .map(|(_, _, objects)| objects.clone())
-            .chain(self.turns.iter().map(|turn| turn.objects.clone()))
-            .collect()
-    }
-}
 /// Audit U4-S2: a turn snapshot writes every file Git does not ignore,
-/// untracked ones (.env and the like) included, as objects. They go to a
-/// per-turn store under the Hub's runtime root, with the repository's own
-/// objects only read as an alternate, so nothing is added to the user's .git.
-/// A store goes with its turn: when the turn is dropped past the last 100, when
-/// its start is abandoned, when the session ends, and at the next Hub start.
+/// untracked ones (.env and the like) included, as objects. They go to one
+/// store per session incarnation under the Hub's runtime root, with the
+/// repository's own objects only read as an alternate, so nothing is added to
+/// the user's .git. Every turn of the session writes to the same store, so
+/// content an earlier turn wrote is not compressed and written again. The store
+/// goes with the session: when its incarnation is replaced, when the session is
+/// forgotten, and at the next Hub start.
 pub(super) const TURN_OBJECTS: &str = "git-turn-objects";
 struct AwaitCommit {
     binding: SessionBinding,
@@ -120,6 +114,9 @@ impl FilesService {
         if !core.is_current(binding) {
             return Err(err(409, "stale_binding", "session binding changed"));
         }
+        // The name of the store a new entry would own; unused otherwise.
+        let fresh = crate::process::random_token()
+            .map_err(|e| super::super::io_error(e, "snapshot_failed"))?;
         let (gate, dropped) = {
             let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
             let entry = state
@@ -128,18 +125,23 @@ impl FilesService {
                 .or_insert_with(|| SessionTurns {
                     binding,
                     gate: Arc::new(tokio::sync::Mutex::new(())),
+                    objects: fresh.clone(),
                     start: None,
                     turns: Vec::new(),
                 });
-            let mut dropped = vec![];
+            let mut dropped = None;
             if entry.binding.incarnation != binding.incarnation {
-                dropped = entry.object_stores();
-                *entry = SessionTurns {
-                    binding,
-                    gate: Arc::new(tokio::sync::Mutex::new(())),
-                    start: None,
-                    turns: vec![],
-                };
+                let previous = std::mem::replace(
+                    entry,
+                    SessionTurns {
+                        binding,
+                        gate: Arc::new(tokio::sync::Mutex::new(())),
+                        objects: fresh,
+                        start: None,
+                        turns: vec![],
+                    },
+                );
+                dropped = Some(previous.objects);
             }
             entry.binding = binding;
             (entry.gate.clone(), dropped)
@@ -160,12 +162,17 @@ impl FilesService {
         if !core.is_current(binding) {
             return Err(err(409, "stale_binding", "session binding changed"));
         }
-        let start = {
+        let (start, objects) = {
             let state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-            state
+            match state
                 .sessions
                 .get(&binding.session.0)
-                .and_then(|s| s.start.clone())
+                .filter(|s| s.binding.incarnation == binding.incarnation)
+            {
+                Some(s) => (s.start.clone(), s.objects.clone()),
+                // Whoever removed or replaced the entry also removed its store.
+                None => return Ok(None),
+            }
         };
         if ended_at.is_none() && start.is_some() {
             return Ok(None);
@@ -173,13 +180,28 @@ impl FilesService {
         if ended_at.is_some() && start.is_none() {
             return Ok(None);
         }
-        // A start opens a new store; the end writes into its start's store,
-        // so one turn's two trees and their diff need only that store.
-        let objects = match &start {
-            Some((_, _, objects)) => objects.clone(),
-            None => crate::process::random_token()
-                .map_err(|e| super::super::io_error(e, "snapshot_failed"))?,
-        };
+        let result = self
+            .capture_into(core, binding, started_at, ended_at, start, &objects, _gate)
+            .await;
+        if result.is_err() {
+            // Git creates missing object directories, so a capture that ran
+            // while its entry was removed may have recreated the store.
+            self.remove_unowned_turn_objects(objects);
+        }
+        result
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn capture_into(
+        &self,
+        core: &dyn SessionCore,
+        binding: SessionBinding,
+        started_at: &str,
+        ended_at: Option<&str>,
+        start: Option<TurnStart>,
+        objects: &str,
+        _gate: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<Option<GitTurnCompleted>> {
+        // A start may create the session's store; an end only writes to it.
         let opening = start.is_none();
         let git = Git::new(self, 5);
         let capture = async {
@@ -202,8 +224,6 @@ impl FilesService {
             Err(error) => {
                 if ended_at.is_some() {
                     self.clear_turn_start(binding);
-                } else {
-                    self.remove_turn_objects([objects]);
                 }
                 return Err(error);
             }
@@ -212,9 +232,6 @@ impl FilesService {
             .details(binding.session)
             .is_none_or(|current| current.binding.incarnation != binding.incarnation)
         {
-            if opening {
-                self.remove_turn_objects([objects]);
-            }
             return Err(err(
                 409,
                 "stale_binding",
@@ -222,20 +239,25 @@ impl FilesService {
             ));
         }
         if ended_at.is_none() {
-            let unused = {
+            let recorded = {
                 let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-                match state.sessions.get_mut(&binding.session.0) {
-                    Some(s) => s
-                        .start
-                        .replace((tree, started_at.into(), objects))
-                        .map(|(_, _, previous)| previous),
-                    None => Some(objects),
+                match state.sessions.get_mut(&binding.session.0).filter(|s| {
+                    s.binding.incarnation == binding.incarnation && s.objects == objects
+                }) {
+                    Some(s) => {
+                        s.start = Some((tree, started_at.into()));
+                        true
+                    }
+                    None => false,
                 }
             };
-            self.remove_turn_objects(unused);
+            if !recorded {
+                self.remove_unowned_turn_objects(objects.to_owned());
+            }
             return Ok(None);
         }
-        let (start_tree, started, objects) = start.unwrap();
+        let (start_tree, started) = start.unwrap();
+        let objects = objects.to_owned();
         let git = Git::new(self, 5);
         // Source git_turns.go records the immutable trees even if summary
         // extraction fails, with zero counts and a logged diagnostic.
@@ -258,7 +280,7 @@ impl FilesService {
         };
         let summary = &diff["summary"];
         let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-        // Whoever removed or replaced this entry also removed its stores.
+        // Whoever removed or replaced this entry also removed its store.
         let s = state
             .sessions
             .get_mut(&binding.session.0)
@@ -287,13 +309,13 @@ impl FilesService {
             removed: summary["removed"].as_i64().unwrap_or(0),
         };
         s.turns.push(snapshot.clone());
-        let mut dropped = vec![];
+        // The dropped turn's objects stay in the shared store, which later
+        // turns may still name; the store goes with the session.
         if s.turns.len() > 100 {
-            dropped.push(s.turns.remove(0).objects);
+            s.turns.remove(0);
         }
         s.start = None;
         drop(state);
-        self.remove_turn_objects(dropped);
         let websocket = json!({"type":"git_turn","session_id":binding.session.0,"turn":turn,"started_at":started,"ended_at":ended,"files_changed":snapshot.files,"added":snapshot.added,"removed":snapshot.removed});
         Ok(Some(GitTurnCompleted {
             snapshot,
@@ -305,19 +327,18 @@ impl FilesService {
         }))
     }
     fn clear_turn_start(&self, binding: SessionBinding) {
-        let abandoned = {
-            let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-            state
-                .sessions
-                .get_mut(&binding.session.0)
-                .filter(|s| s.binding.incarnation == binding.incarnation)
-                .and_then(|s| s.start.take())
-                .map(|(_, _, objects)| objects)
-        };
-        self.remove_turn_objects(abandoned);
+        // The start's objects stay in the session's store with the rest.
+        let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = state
+            .sessions
+            .get_mut(&binding.session.0)
+            .filter(|s| s.binding.incarnation == binding.incarnation)
+        {
+            s.start = None;
+        }
     }
     pub fn forget_git_session(&self, binding: SessionBinding) {
-        let mut dropped = vec![];
+        let mut dropped = None;
         {
             let mut state = self.turns.lock().unwrap_or_else(|e| e.into_inner());
             if state
@@ -326,7 +347,7 @@ impl FilesService {
                 .is_some_and(|s| s.binding.incarnation == binding.incarnation)
                 && let Some(s) = state.sessions.remove(&binding.session.0)
             {
-                dropped = s.object_stores();
+                dropped = Some(s.objects);
             }
             if state
                 .awaiting
@@ -352,6 +373,20 @@ impl FilesService {
         };
         for name in names {
             let _ = base.remove_tree(&name);
+        }
+    }
+    /// Removes a store no session entry names any more. Store names are fresh
+    /// random tokens, so no later entry can come to name this one.
+    fn remove_unowned_turn_objects(&self, name: String) {
+        let owned = self
+            .turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .values()
+            .any(|s| s.objects == name);
+        if !owned {
+            self.remove_turn_objects([name]);
         }
     }
     /// Turn snapshots live only in this Hub's memory, so a new Hub removes
