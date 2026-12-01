@@ -165,8 +165,12 @@
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "rust/src/config/model.rs": {
-      "count": 133,
+      "count": 126,
       "reason": "migration: 旧 Go 版と同じ形で保存する設定の型・値（項目名が provider の id）。外だしの対象でない（plan C2 の記録 4）"
+    },
+    "rust/src/core_provider_contract.rs": {
+      "count": 7,
+      "reason": "identity: Core 固定版から取り込む同梱 7 件の列挙。設定とプロトコルが持っていた識別子と登録順をここで共用する。"
     },
     "rust/src/orchestration/child_options.rs": {
       "count": 7,
@@ -183,10 +187,6 @@
     "rust/src/profile/subscriptions/seed.rs": {
       "count": 8,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
-    },
-    "rust/src/proto/provider.rs": {
-      "count": 7,
-      "reason": "identity: 同梱 7 本そのものの一覧・予約 id・画面や設定の固定項目（宣言の置き場に当たる。登録した CLI の分岐ではない）"
     },
     "rust/src/storage/history.rs": {
       "count": 2,
