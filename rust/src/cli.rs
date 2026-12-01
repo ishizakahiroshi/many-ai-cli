@@ -83,6 +83,8 @@ pub enum Command {
     /// launcher to fetch over SSH (U09). Not shown in the help.
     LocalProof,
     Orchestrate(Vec<String>),
+    /// Which AI session wrote each uncommitted hunk (reads only).
+    Owners(Vec<String>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrialOptions {
@@ -171,6 +173,7 @@ pub fn parse(args: &[String], custom_providers: &[String]) -> Result<Invocation,
         "uninstall" => Command::Uninstall(rest),
         "usage-relay" => Command::UsageRelay(rest),
         "local-proof" => Command::LocalProof,
+        "owners" => Command::Owners(rest),
         "orchestrate" if rest.is_empty() => return Err("orchestrate <spawn|send>".into()),
         "orchestrate" => Command::Orchestrate(rest),
         "wrap" if rest.is_empty() => return Err("wrap <provider>".into()),
@@ -249,6 +252,10 @@ mod tests {
             ));
         }
         assert!(parse(&args(&["gemini"]), &[]).is_err());
+        assert_eq!(
+            parse(&args(&["owners", "--json"]), &[]).unwrap().command,
+            Command::Owners(args(&["--json"]))
+        );
     }
     #[test]
     fn tray_flags_parse_open_replace_home_port_and_help() {

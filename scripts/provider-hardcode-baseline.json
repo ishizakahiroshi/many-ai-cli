@@ -68,6 +68,10 @@
       "count": 8,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
+    "rust/src/application/owners/transcripts.rs": {
+      "count": 2,
+      "reason": "vendor: owners が読む会話ログの保存形式（Claude Code の toolUseResult、Codex の FileChange）に結びつく読み手。形を知っている 2 社だけを読み、登録した CLI の記録は読まない"
+    },
     "rust/src/application/push/workflow.rs": {
       "count": 1,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"

@@ -34,6 +34,7 @@ pub mod maintenance_entry;
 pub mod orchestration_program;
 pub mod ordinary_spawn;
 pub mod output_model;
+pub mod owners;
 pub mod platform_cli;
 pub mod profile_export;
 pub mod provider_assets;

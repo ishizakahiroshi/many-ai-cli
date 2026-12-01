@@ -12,6 +12,17 @@ Release artifacts are published at
 
 ### Added
 
+- **`many-ai-cli owners [--session <id>] [--json]`** shows which AI session
+  wrote each uncommitted hunk of the current Git work tree. It reads the edit
+  records Claude Code and Codex already keep in their transcripts (no hook is
+  installed) and matches them to the work tree's diff by line content. Hunks
+  it cannot tell are listed first as unknown, each with its reason (no record,
+  partly recorded, lines too large to be hand-written, a record that could not
+  be read, older than the transcripts' retention period, only short lines,
+  binary); hunks two sessions wrote are shown as mixed. `--session` marks your
+  own hunks and your sub-agents'. `--json` adds a fingerprint of the diff and
+  the index blob id of each file. It only reads: the index and the work tree
+  are left untouched, and the Hub is not asked.
 - On desktop, use **Position** next to the sidebar's add-tab button to move the whole tab bar above, below, or to either side of the session cards. Settings → Layout offers the same choice.
 - **`many-ai-cli orchestrate close --role <role> [--id <child session id>]`**
   lets a conductor close its own child, even while it is working (the newest

@@ -168,7 +168,8 @@ impl FilesService {
         Some(result.unwrap_or_else(|e| e))
     }
 }
-fn resolve_git() -> PathBuf {
+/// The Git on PATH (the bare name when none is found).
+pub fn resolve_git() -> PathBuf {
     let name = if cfg!(windows) { "git.exe" } else { "git" };
     std::env::var_os("PATH")
         .into_iter()

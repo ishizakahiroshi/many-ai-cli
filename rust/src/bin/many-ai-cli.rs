@@ -101,6 +101,7 @@ async fn run() -> Result<(), String> {
                     | "usage-relay"
                     | "local-proof"
                     | "orchestrate"
+                    | "owners"
             )
     }) {
         Some(main_program::MainContext::load(trial.as_ref()).map_err(|error| error.to_string())?)
@@ -358,6 +359,32 @@ async fn run() -> Result<(), String> {
             print!(
                 "{}",
                 owner.run(&args, &cancel).await.map_err(|e| e.to_string())?
+            );
+        }
+        Command::Owners(args) => {
+            use many_ai_cli::application::owners;
+            if owners::parse(&args)?.is_none() {
+                println!("{}", owners::USAGE);
+                return Ok(());
+            }
+            let context = main_program::MainContext::load(invocation.trial.as_ref())
+                .map_err(|e| e.to_string())?;
+            let config = context.config.snapshot().map_err(|e| e.to_string())?.config;
+            let cancel = Cancellation::default();
+            let _signals = runtime_context::ShutdownSignals::install(cancel.clone())
+                .map_err(|e| e.to_string())?;
+            print!(
+                "{}",
+                owners::run(
+                    &args,
+                    &context.paths,
+                    &config,
+                    &context.vendor_home,
+                    &context.cwd,
+                    &context.environment,
+                    &cancel,
+                )
+                .await?
             );
         }
         Command::Stop => {
