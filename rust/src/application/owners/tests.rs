@@ -1061,3 +1061,10 @@ async fn untracked_files_are_read_within_a_total_budget_and_links_are_not_follow
     assert!(link[0].untracked);
     assert_eq!(reason(link[0]), Some(Reason::NoRecord));
 }
+
+#[test]
+fn the_text_table_escapes_control_characters_in_values() {
+    assert_eq!(safe("a\u{1b}[31mb"), "a\\u{1b}[31mb");
+    assert_eq!(safe("x\ny\rz\u{7f}\u{9b}"), "x\\ny\\rz\\u{7f}\\u{9b}");
+    assert_eq!(safe("日本語/ok.md"), "日本語/ok.md");
+}

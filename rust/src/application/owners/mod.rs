@@ -587,13 +587,28 @@ fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
 
+/// A value for the text table with control characters (C0, DEL, C1) escaped,
+/// so a path, id or folder name cannot move the cursor, recolour the terminal
+/// or start a new table line. The JSON output keeps the values as they are.
+fn safe(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn owner_text(owner: &OwnerView) -> String {
-    let mut text = format!("{}:{}", owner.provider, short(&owner.session));
+    let mut text = format!("{}:{}", safe(&owner.provider), safe(short(&owner.session)));
     if let Some(agent) = &owner.agent {
-        text.push_str(&format!("/agent:{}", short(agent)));
+        text.push_str(&format!("/agent:{}", safe(short(agent))));
     }
     if !owner.home.is_empty() {
-        text.push_str(&format!(" home={}", owner.home));
+        text.push_str(&format!(" home={}", safe(&owner.home)));
     }
     if owner.child {
         text.push_str(" [child]");
@@ -608,7 +623,7 @@ fn owner_text(owner: &OwnerView) -> String {
         None => {}
     }
     if !owner.last_edit.is_empty() {
-        text.push_str(&format!(" last {}", owner.last_edit));
+        text.push_str(&format!(" last {}", safe(&owner.last_edit)));
     }
     text
 }
@@ -627,7 +642,7 @@ fn range_text(hunk: &HunkView) -> String {
 pub fn render(report: &Report) -> String {
     let s = &report.summary;
     let mut out = String::new();
-    out.push_str(&format!("owners: {}\n", report.root));
+    out.push_str(&format!("owners: {}\n", safe(&report.root)));
     // Without --session no hunk is the caller's, so every staged one counts.
     let staged = if report.session.is_some() {
         "staged by others"
@@ -641,7 +656,7 @@ pub fn render(report: &Report) -> String {
     if let Some(me) = &report.session {
         out.push_str(&format!(
             "session {}: mine {} | my children {} | others {}\n",
-            short(me),
+            safe(short(me)),
             s.mine,
             s.my_children,
             s.others
@@ -696,10 +711,10 @@ pub fn render(report: &Report) -> String {
         for live in &report.live {
             out.push_str(&format!(
                 "  {}:{} home={} last write {}\n",
-                live.provider,
-                short(&live.session),
-                live.home,
-                live.last_write
+                safe(&live.provider),
+                safe(short(&live.session)),
+                safe(&live.home),
+                safe(&live.last_write)
             ));
         }
     }
@@ -720,15 +735,15 @@ pub fn render(report: &Report) -> String {
                 "mixed: {}",
                 sessions
                     .iter()
-                    .map(|o| format!("{}:{}", o.provider, short(&o.session)))
+                    .map(|o| format!("{}:{}", safe(&o.provider), safe(short(&o.session))))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            LabelView::Unknown { description, .. } => format!("unknown: {description}"),
+            LabelView::Unknown { description, .. } => format!("unknown: {}", safe(description)),
         };
         out.push_str(&format!(
             "  {} ({}){area}  {who}\n",
-            hunk.path,
+            safe(&hunk.path),
             range_text(hunk)
         ));
     }
