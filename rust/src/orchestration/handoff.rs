@@ -541,9 +541,54 @@ impl HandoffStore {
         Ok(status)
     }
 }
+fn read_number_marker(parent: &Path, name: &str) -> io::Result<Option<(String, i64)>> {
+    let data = match Dir::open(parent).and_then(|dir| dir.read(name, 64)) {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (day, number): (String, i64) = serde_json::from_slice(&data)?;
+    if data.len() == 64 || !is_record_day(&day) || number <= 0 {
+        return Err(io::Error::other("invalid daily session number"));
+    }
+    Ok(Some((day, number)))
+}
 impl crate::terminal::session::SessionRecordIndex for HandoffStore {
-    fn highest_number_on(&self, day: &str) -> i64 {
-        HandoffStore::highest_number_on(self, day)
+    fn highest_number_on(&self, day: &str) -> io::Result<i64> {
+        if !is_record_day(day) {
+            return Err(io::Error::other("invalid numbering day"));
+        }
+        let recorded = HandoffStore::highest_number_on(self, day);
+        if let Some((saved_day, number)) = read_number_marker(
+            &self.paths.root().join("session-numbers"),
+            &format!("{day}.json"),
+        )? {
+            if saved_day != day {
+                return Err(io::Error::other("daily session marker date mismatch"));
+            }
+            return Ok(recorded.max(number));
+        }
+        // Keep the previous version's last saved day as a migration floor,
+        // even if the first registration after the upgrade is on another day.
+        let legacy = read_number_marker(self.paths.root(), "session-number.json")?;
+        Ok(legacy
+            .filter(|(saved_day, _)| saved_day == day)
+            .map_or(recorded, |(_, number)| recorded.max(number)))
+    }
+    fn save_number(&self, day: &str, number: i64) -> io::Result<()> {
+        if !is_record_day(day) || number <= 0 {
+            return Err(io::Error::other("invalid daily session number"));
+        }
+        // The runtime lease excludes other Hubs. Registration serializes this
+        // write with numbering and reattachment; recording can be disabled.
+        private_io::write_atomic(
+            &self
+                .paths
+                .root()
+                .join("session-numbers")
+                .join(format!("{day}.json")),
+            &serde_json::to_vec(&(day, number))?,
+        )
     }
     fn continues_legacy_launch(
         &self,
