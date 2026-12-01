@@ -35,7 +35,7 @@ pub fn outcome<'a>(stream: &'a str, expected_id: &str) -> Result<&'a str, &'stat
         return Err("invalid_request");
     }
     let mut terminal = None;
-    let mut denied = false;
+    let mut permission_blocks_success = false;
     for (i, line) in stream.lines().enumerate() {
         let row: Event = serde_json::from_str(line).map_err(|_| "invalid_output")?;
         if terminal.is_some()
@@ -49,7 +49,7 @@ pub fn outcome<'a>(stream: &'a str, expected_id: &str) -> Result<&'a str, &'stat
         if row.event == spec.terminal_event {
             let status = row.outcome.ok_or("invalid_output")?;
             if !spec.outcomes.iter().any(|name| name == status)
-                || (status == "success" && (denied || row.error.is_some()))
+                || (status == "success" && (permission_blocks_success || row.error.is_some()))
             {
                 return Err("invalid_output");
             }
@@ -60,7 +60,9 @@ pub fn outcome<'a>(stream: &'a str, expected_id: &str) -> Result<&'a str, &'stat
         {
             return Err("invalid_output");
         }
-        denied |= row.event == "permission_denied";
+        // Protocol v1 has no event that confirms an outstanding request was granted.
+        permission_blocks_success |=
+            matches!(row.event, "permission_requested" | "permission_denied");
     }
     terminal.ok_or("output_lost")
 }
