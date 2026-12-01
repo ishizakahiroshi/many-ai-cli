@@ -89,8 +89,8 @@
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "rust/src/application/session_workers/pending_shell.rs": {
-      "count": 1,
-      "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
+      "count": 2,
+      "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す。pending の読み取りは Claude の会話ログと sub-agent ログの形にだけ対応するので、読む前に提供元を確かめる 1 件を足した"
     },
     "rust/src/application/session_workers/subagent_activity.rs": {
       "count": 1,
