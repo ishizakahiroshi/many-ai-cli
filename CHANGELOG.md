@@ -25,6 +25,24 @@ Release artifacts are published at
   off when no dashboard is open for 1 minute (one left open elsewhere keeps
   it on). A banner shows while it is on, and the approval
   history marks answers it gave on this page. ACP providers are excluded.
+- **`many-ai-cli owners [--session <id>] [--json]`** shows which AI session
+  wrote each uncommitted hunk of the current Git work tree. It reads the edit
+  records Claude Code and Codex already keep in their transcripts (no hook is
+  installed) and matches them to the work tree's diff by line content. Hunks
+  it cannot tell are listed first as unknown, each with its reason (no record,
+  partly recorded, lines too large to be hand-written, a record that could not
+  be read, older than the transcripts' retention period, only short lines,
+  binary); hunks two sessions wrote are shown as mixed. A hunk is owned by the
+  one session common to all its recorded lines, so a line another session
+  also happened to write elsewhere in the file does not make it mixed. Sub-agent
+  and workflow-agent transcripts count as children of their session; an edit
+  call whose transcript keeps no edit record (as workflow agents' do) leaves
+  that file unknown. The table warns when transcripts were left unread.
+  `--session` marks your own hunks and your sub-agents'. `--json` adds a
+  fingerprint of the diff and the index blob id of each file. It only reads:
+  the index and the work tree are left untouched, untracked files are read
+  within a total size limit without following links, and the Hub is not
+  asked.
 - On desktop, use **Position** next to the sidebar's add-tab button to move the whole tab bar above, below, or to either side of the session cards. Settings → Layout offers the same choice.
 - **`many-ai-cli orchestrate close --role <role> [--id <child session id>]`**
   lets a conductor close its own child, even while it is working (the newest

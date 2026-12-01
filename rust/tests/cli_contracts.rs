@@ -45,6 +45,7 @@ fn route(command: Command) -> (&'static str, String, Vec<String>) {
         Command::UsageRelay(args) => delegated("usage-relay", args),
         Command::Orchestrate(args) => delegated("orchestrate", args),
         Command::LocalProof => no_args("local-proof"),
+        Command::Owners(args) => delegated("owners", args),
     }
 }
 
