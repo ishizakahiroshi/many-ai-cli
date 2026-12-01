@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "1a34560704ff00329f5f06c4e66feaa0fe2a5ef1",
+    "commit": "59071f96678c965f71c8f1289b36f11011c015d6",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -54925,6 +54925,7 @@
       "rust/tests/storage_contracts.rs"
     ],
     "unresolved_count": 52,
+    "unknown_count": 0,
     "note": "52 statements in 12 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
   }
 }
