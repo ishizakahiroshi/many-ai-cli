@@ -340,14 +340,16 @@ fn diff_parser_reads_hunks_binary_files_and_quoted_paths() {
     assert!(diff::parse(long.as_bytes(), Area::Index, 1024)[0].oversized);
 }
 
-struct Repo {
-    _temp: tempfile::TempDir,
+// Not `Repo`: `process::test_temp_order` matches structs by name, so the name
+// would mark other `Repo` structs as owners of a temporary folder too.
+struct SyntheticRepo {
     root: PathBuf,
     logs: PathBuf,
     env: BTreeMap<OsString, Option<OsString>>,
+    _temp: tempfile::TempDir,
 }
 
-impl Repo {
+impl SyntheticRepo {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("work tree");
@@ -491,7 +493,7 @@ fn owner(hunk: &HunkView) -> &OwnerView {
 
 #[tokio::test]
 async fn hunks_get_single_child_mixed_and_unknown_labels_without_touching_the_index() {
-    let repo = Repo::new();
+    let repo = SyntheticRepo::new();
     repo.put("a.md", "alpha line one\nalpha line two\nalpha line three\n");
     repo.put("b.md", "bravo line one\nbravo line two\n");
     repo.put("c.md", "charlie one\ncharlie two\ncharlie three\n");
@@ -736,7 +738,7 @@ async fn hunks_get_single_child_mixed_and_unknown_labels_without_touching_the_in
 
 #[tokio::test]
 async fn fingerprint_follows_the_diff_and_blob_ids_follow_the_index() {
-    let repo = Repo::new();
+    let repo = SyntheticRepo::new();
     repo.put("note.md", "first\n");
     repo.git(&["add", "."]);
     repo.git(&["commit", "-q", "-m", "synthetic base"]);
@@ -755,7 +757,7 @@ async fn fingerprint_follows_the_diff_and_blob_ids_follow_the_index() {
 
 #[tokio::test]
 async fn an_unknown_session_and_a_repository_without_commits_are_handled() {
-    let repo = Repo::new();
+    let repo = SyntheticRepo::new();
     repo.put("first.md", "the very first file\n");
     let paths = RuntimePaths::production(repo._temp.path()).unwrap();
     let error = collect(
@@ -968,7 +970,7 @@ fn codex_file_change_items_under_unknown_records_are_unreadable() {
 
 #[tokio::test]
 async fn a_codex_child_is_my_child_and_both_live_sessions_show() {
-    let repo = Repo::new();
+    let repo = SyntheticRepo::new();
     repo.put("x.md", "xray one\n");
     repo.git(&["add", "."]);
     repo.git(&["commit", "-q", "-m", "synthetic base"]);
@@ -1022,7 +1024,7 @@ async fn a_codex_child_is_my_child_and_both_live_sessions_show() {
 
 #[tokio::test]
 async fn untracked_files_are_read_within_a_total_budget_and_links_are_not_followed() {
-    let repo = Repo::new();
+    let repo = SyntheticRepo::new();
     repo.put("base.md", "base\n");
     repo.git(&["add", "."]);
     repo.git(&["commit", "-q", "-m", "synthetic base"]);

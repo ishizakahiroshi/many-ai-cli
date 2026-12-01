@@ -276,8 +276,12 @@ impl HubComposition {
         {
             // Code that reads a provider's declarations without holding a registry
             // (routine validation, slash commands, handoff) asks this one.
-            let store = registry.clone();
+            // Weak: the source is process-wide, so a strong reference would keep
+            // the config store, and the folder it holds open, after this
+            // composition is gone. The services below own the registry.
+            let store = Arc::downgrade(&registry);
             crate::profile::declared::install_registry_source(Arc::new(move || {
+                let store = store.upgrade()?;
                 store.snapshot().ok().map(|snapshot| snapshot.registry)
             }));
         }

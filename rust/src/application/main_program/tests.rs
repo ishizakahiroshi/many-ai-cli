@@ -181,7 +181,6 @@ async fn provider_bootstrap_reuses_authenticated_owned_hub_without_spawning_or_p
     let shutdown = Cancellation::default();
     let stopped = shutdown.clone();
     let serve = tokio::spawn(async move { composition.run(&stopped).await });
-    let revision = context.config.snapshot().unwrap().revision;
     // Observe the actual existing owner ready before testing discovery reuse.
     // A newly scheduled run has not yet published its runtime ledger.
     let mut info = url::Url::parse(&format!(
@@ -219,10 +218,15 @@ async fn provider_bootstrap_reuses_authenticated_owned_hub_without_spawning_or_p
         Some(context.paths.port()),
         "actual authenticated discovery must find the existing owner before autostart"
     );
+    // The owner has saved its auth cookie secret by now, so the file exists.
+    // Discovery keeps the port in memory only; the revision of the reused
+    // context cannot show that, because discovery gives it a fresh store.
+    let saved = context.paths.root().join("config.yaml");
+    let before = std::fs::read(&saved).unwrap();
     ensure_hub(&mut context, &Cancellation::default())
         .await
         .unwrap();
-    assert_eq!(context.config.snapshot().unwrap().revision, revision);
+    assert_eq!(std::fs::read(&saved).unwrap(), before);
     assert!(
         RuntimeLedger::open(&context.paths)
             .unwrap()
