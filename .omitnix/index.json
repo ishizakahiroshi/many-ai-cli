@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "9ffaa297ba9cf5dd8176280de19ceeb6d8ffc14c",
-    "dirty": true,
+    "commit": "195f01df0a50c70c0fd22a1dfebabbe6950c403e",
+    "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2183,
-    "analyzed": 1720,
+    "discovered": 2185,
+    "analyzed": 1721,
     "unresolved": 17,
     "unknown": 0,
-    "unclaimed": 446,
+    "unclaimed": 447,
     "skipped_by_config": 0
   },
   "files": [
@@ -21399,6 +21399,14 @@
       ]
     },
     {
+      "path": "rust/assets/provider/core-contract.rev",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.rev'"
+    },
+    {
       "path": "rust/assets/provider/declarations.json",
       "adapter": null,
       "status": "unclaimed",
@@ -29849,6 +29857,35 @@
         "summary": {
           "state": "value",
           "value": "Schema-directed YAML bridge for the frozen gopkg.in/yaml.v3 config reader."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/core_provider_contract.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Shared built-in catalog and definition overlay rules. The consuming crate"
         },
         "authentication": {
           "state": "not_configured"
