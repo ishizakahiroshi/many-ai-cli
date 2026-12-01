@@ -23,6 +23,21 @@ function initialState(): HubMarkerFilterState {
   };
 }
 
+test('DONE tags are hidden after cursor moves to the beginning of a line', () => {
+  for (const move of ['\x1b[1E', '\x1b[1F', '\x1b[1B\x1b[1G', '\x1b[G', '\x1b[01`']) {
+    const input = bytes(`前の行${move}[MANY-AI-CLI-DONE]完了サマリー[/MANY-AI-CLI-DONE]`);
+    const expected = bytes(`前の行${move}完了サマリー`);
+    for (let split = 0; split <= input.length; split++) {
+      const first = filterHubMarkersPure(input.slice(0, split), initialState());
+      const second = filterHubMarkersPure(input.slice(split), first.state);
+      assert.deepEqual(new Uint8Array([...first.out, ...second.out]), expected);
+    }
+  }
+
+  const inline = bytes('本文\x1b[12G[MANY-AI-CLI-DONE] を引用');
+  assert.deepEqual(filterHubMarkersPure(inline, initialState()).out, inline);
+});
+
 test('DONE redraw fragments are hidden at every transport split without losing the next line', () => {
   for (const fragment of ['[MANY-AI-CLI-D', '[MANY-AI-CLI-DON', '[/MANY-AI-CLI-DON']) {
     const input = bytes(`\x1b[2;1H${fragment}\x1b[3;1H次の行`);

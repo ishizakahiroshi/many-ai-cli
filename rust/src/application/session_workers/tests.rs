@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::agent_history::claude_project_name;
 use std::fs;
 
 #[test]
@@ -21,7 +22,7 @@ fn transcript_resolution_uses_registered_home_uuid_and_refuses_equal_time_tie() 
     };
     let dir = vendor
         .join("projects")
-        .join(identity.cwd.replace(['\\', '/', ':'], "-"));
+        .join(claude_project_name(&identity.cwd));
     fs::create_dir_all(&dir).unwrap();
     let id = "12345678-1234-1234-1234-123456789abc";
     let first = dir.join(format!("{id}.jsonl"));
@@ -85,7 +86,7 @@ fn trial_discovery_thread_follow_and_parser_refuse_outside_directory_alias() {
     let id = "12345678-1234-1234-1234-123456789abc";
     let project = outside
         .join("projects")
-        .join(cwd.to_string_lossy().replace(['\\', '/', ':'], "-"));
+        .join(claude_project_name(&cwd.to_string_lossy()));
     fs::create_dir_all(&project).unwrap();
     let file = project.join(format!("{id}.jsonl"));
     let content =
@@ -122,7 +123,7 @@ fn trial_discovery_thread_follow_and_parser_refuse_outside_directory_alias() {
     };
     let linked = alias
         .join("projects")
-        .join(cwd.to_string_lossy().replace(['\\', '/', ':'], "-"))
+        .join(claude_project_name(&cwd.to_string_lossy()))
         .join(format!("{id}.jsonl"));
     assert!(transcript_path::resolve(&paths, &identity).is_none());
     assert!(open_artifact(&paths, &linked).is_err());

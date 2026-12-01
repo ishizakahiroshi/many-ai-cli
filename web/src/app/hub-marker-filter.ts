@@ -261,6 +261,8 @@ export type HubMarkerFilterState = {
   lineStart?: boolean;
   // lineStart 判定用の ESC シーケンス解析フェーズ（0=通常 / 1=ESC 直後 / 2=CSI 中 / 3=OSC 中）
   escPhase?: number;
+  // CSI の数値引数。0 は省略も含み、2 は 2 以上、-1 は数値以外を表す。
+  csiColumn?: number;
 };
 
 export function filterHubMarkersPure(bytes: Uint8Array, state: HubMarkerFilterState): {
@@ -280,22 +282,30 @@ export function filterHubMarkersPure(bytes: Uint8Array, state: HubMarkerFilterSt
   let doneSeen = state.doneSeen ?? 0;
   let lineStart = state.lineStart ?? true;
   let escPhase = state.escPhase ?? 0;
+  let csiColumn = state.csiColumn ?? 0;
 
-  // 行頭ゲート用の per-byte 状態機械。\r・\n・CUP/HVP（CSI ... H / f）で行頭に復帰し、
+  // 改行や端末がカーソルを行頭へ移す制御シーケンスで行頭に復帰し、
   // 空白・制御文字・ESC シーケンスは中立、印字文字（マルチバイト含む）で行頭を解除する。
   // Ink はインデントを空白または CUP の列指定で描くため、これで
   // 「行境界＋空白のみ先行」= 正規マーカー位置 と「文中」= prose リテラル を区別できる。
   const trackByte = (b: number): void => {
     switch (escPhase) {
       case 1: // ESC 直後
-        if (b === 0x5b) escPhase = 2;        // CSI
+        if (b === 0x5b) { escPhase = 2; csiColumn = 0; } // CSI
         else if (b === 0x5d) escPhase = 3;   // OSC
         else escPhase = 0;                    // ESC+単一バイト（中立）
         return;
       case 2: // CSI 中
         if (b >= 0x40 && b <= 0x7e) {
           escPhase = 0;
-          if (b === 0x48 || b === 0x66) lineStart = true; // CUP 'H' / HVP 'f'
+          const absolutePosition = b === 0x48 || b === 0x66; // CUP / HVP
+          const adjacentLineStart = csiColumn >= 0 && (b === 0x45 || b === 0x46); // CNL / CPL
+          const firstColumn = csiColumn >= 0 && csiColumn <= 1 && (b === 0x47 || b === 0x60); // CHA / HPA
+          if (absolutePosition || adjacentLineStart || firstColumn) lineStart = true;
+        } else if (b >= 0x30 && b <= 0x39 && csiColumn >= 0) {
+          csiColumn = Math.min(2, csiColumn * 10 + b - 0x30);
+        } else {
+          csiColumn = -1;
         }
         return;
       case 3: // OSC 中
@@ -419,6 +429,7 @@ export function filterHubMarkersPure(bytes: Uint8Array, state: HubMarkerFilterSt
       doneSeen,
       lineStart,
       escPhase,
+      csiColumn,
     },
   };
 }

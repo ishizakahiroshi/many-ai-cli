@@ -1616,6 +1616,7 @@ export function filterHubMarkersForDisplay(id, bytes) {
     doneSeen: t.doneSeen || 0,
     lineStart: t.markerLineStart ?? true,
     escPhase: t.markerEscPhase ?? 0,
+    csiColumn: t.markerCsiColumn ?? 0,
   });
   t.markerFilterCarry = state.carry;
   t.inDoneBlock = state.inDone;
@@ -1624,6 +1625,7 @@ export function filterHubMarkersForDisplay(id, bytes) {
   t.doneSeen = state.doneSeen;
   t.markerLineStart = state.lineStart;
   t.markerEscPhase = state.escPhase;
+  t.markerCsiColumn = state.csiColumn;
   return out;
 }
 

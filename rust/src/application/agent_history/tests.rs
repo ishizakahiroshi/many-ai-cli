@@ -130,6 +130,10 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 const UUID: &str = "11111111-1111-4111-8111-111111111111";
+/// The folder named after the working directory as registered.
+fn claude_dir(root: &Path, cwd: &str) -> std::path::PathBuf {
+    discovery::claude_dirs(root, cwd).pop().unwrap()
+}
 #[tokio::test]
 async fn actual_session_chat_keeps_source_validation_order_and_never_reads_unsupported_provider() {
     let f = fixture();
@@ -161,7 +165,7 @@ async fn actual_session_chat_keeps_source_validation_order_and_never_reads_unsup
         true
     );
     let identity = f.core.details(claude.session).unwrap().transcript;
-    let path = discovery::claude_dir(
+    let path = claude_dir(
         &Path::new(&identity.home_dir).join(".claude"),
         &identity.cwd,
     )
@@ -191,7 +195,7 @@ async fn claude_resume_moves_the_log_from_the_missing_launch_id_to_the_resumed_c
     let f = fixture();
     let claude = register(&f, "claude", 1303, UUID).await;
     let identity = f.core.details(claude.session).unwrap().transcript;
-    let dir = discovery::claude_dir(
+    let dir = claude_dir(
         &Path::new(&identity.home_dir).join(".claude"),
         &identity.cwd,
     );
@@ -227,7 +231,7 @@ fn claude_conversation_id_requires_this_identitys_project_directory_and_a_uuid_s
         claude_dir: root.into(),
         ..Default::default()
     };
-    let dir = discovery::claude_dir(Path::new(root), cwd);
+    let dir = claude_dir(Path::new(root), cwd);
     let good = dir.join(format!("{UUID}.jsonl"));
     let id = |raw: &str| discovery::claude_conversation_id(&identity, raw);
     assert_eq!(id(&good.to_string_lossy()).as_deref(), Some(UUID));
@@ -309,7 +313,7 @@ fn metadata_nearest_ignores_bad_candidates_and_refuses_claude_tie_codex_subsecon
         started_at: "2026-10-05T00:00:00Z".into(),
         ..Default::default()
     };
-    let dir = discovery::claude_dir(
+    let dir = claude_dir(
         &Path::new(&identity.home_dir).join(".claude"),
         &identity.cwd,
     );
@@ -769,4 +773,91 @@ fn the_declared_pattern_needs_every_part_and_never_escapes_its_root() {
     assert!(crate::profile::validation::transcript_pattern_ok(
         "{home}/a/{cwd_slug:path}"
     ));
+}
+
+#[test]
+fn claude_project_name_follows_claude_code() {
+    // Expected values come from the same expression as Claude Code 2.1.332.
+    let name = discovery::claude_project_name;
+    assert_eq!(
+        name(r"C:\work\app\.git-worktrees\worktree-1"),
+        "C--work-app--git-worktrees-worktree-1"
+    );
+    assert_eq!(name("C:\\作業 場\\my_app.v2"), "C-------my-app-v2");
+    assert_eq!(name("C:\\a\u{1F600}b"), "C--a--b");
+    let long = format!("C:\\work\\{}end.v2", "segment_".repeat(30));
+    let cut = name(&long);
+    assert_eq!(cut.len(), 207);
+    assert!(cut.ends_with("ment--4g3jzx"), "{cut}");
+}
+#[test]
+fn claude_log_of_a_session_opened_through_a_link_is_found_under_the_real_path() {
+    let f = fixture();
+    let real = f.paths.root().join("work/real.repo");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = f.paths.root().join("work-link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "synthetic fixture junction creation failed"
+        );
+    }
+    // What a process started in the link sees as its real working directory.
+    let resolved = std::fs::canonicalize(&link).unwrap();
+    let resolved = resolved.to_str().unwrap();
+    let resolved = resolved.strip_prefix(r"\\?\").unwrap_or(resolved);
+    let claude = f.paths.root().join("claude-home");
+    let mut identity = TranscriptSessionIdentity {
+        provider: "claude".into(),
+        cwd: link.to_string_lossy().into_owned(),
+        claude_dir: claude.to_string_lossy().into_owned(),
+        started_at: "2026-10-05T00:00:00Z".into(),
+        agent_session_id: UUID.into(),
+        ..Default::default()
+    };
+    let projects = claude.join("projects");
+    let dir = projects.join(discovery::claude_project_name(resolved));
+    // The folder named after the link exists too, without this conversation.
+    let linked = claude_dir(&claude, &identity.cwd);
+    assert_ne!(linked, dir);
+    std::fs::create_dir_all(&linked).unwrap();
+    assert!(discovery::structured_path(&f.paths, &identity).is_none());
+    let file = dir.join(format!("{UUID}.jsonl"));
+    write(
+        &file,
+        &(serde_json::json!({"cwd":resolved,"timestamp":identity.started_at}).to_string() + "\n"),
+    );
+    assert_eq!(
+        discovery::structured_path(&f.paths, &identity),
+        Some(file.clone())
+    );
+    assert_eq!(
+        PathBuf::from(discovery::location(&f.paths, &identity).path),
+        file
+    );
+    assert_eq!(
+        discovery::claude_project_dir(&f.paths, &claude, &identity.cwd),
+        Some(dir)
+    );
+    assert_eq!(
+        discovery::claude_conversation_id(&identity, &file.to_string_lossy()).as_deref(),
+        Some(UUID)
+    );
+    // Without a conversation id the record's real working directory matches too.
+    identity.agent_session_id.clear();
+    assert_eq!(discovery::structured_path(&f.paths, &identity), Some(file));
 }

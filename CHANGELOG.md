@@ -202,6 +202,11 @@ Release artifacts are published at
 
 ### Fixed
 
+- A Claude Code session opened through a linked folder (a junction or symlink),
+  or in a folder whose path has a dot, underscore, space or non-ASCII character,
+  showed "Not progressing" on every turn longer than 10 minutes. The Hub looked
+  for the conversation log under the wrong folder name; it now names the folder
+  the way Claude Code does and also follows the link to the real folder.
 - After a Hub restart, a session that printed a lot while disconnected could
   keep reconnecting and dropping every few seconds until its output stopped.
   The reconnected session now continues from the output the reconnect already

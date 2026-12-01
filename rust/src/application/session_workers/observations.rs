@@ -67,7 +67,6 @@ impl TaskDetail {
     fn poll(
         &mut self,
         worker: &SessionWorkers,
-        cwd: &str,
         journal_settled: bool,
         now: Timestamp,
     ) -> Result<bool, SessionError> {
@@ -100,12 +99,17 @@ impl TaskDetail {
         let temporary = worker.observation_temporary.get().ok_or_else(|| {
             SessionError::InvalidRequest("observation temporary root is not bound".into())
         })?;
-        let Some(session) = directory.file_name() else {
+        // Claude names its temporary folder like the transcript folder, which
+        // holds this session directory.
+        let (Some(project), Some(session)) = (
+            directory.parent().and_then(Path::file_name),
+            directory.file_name(),
+        ) else {
             return Ok(false);
         };
         let output = temporary
             .join("claude")
-            .join(project_name(cwd))
+            .join(project)
             .join(session)
             .join("tasks")
             .join(format!("{}.output", self.task.as_deref().unwrap()));
@@ -123,27 +127,7 @@ impl TaskDetail {
         Ok(true)
     }
 }
-fn project_name(cwd: &str) -> String {
-    let mut clean = PathBuf::new();
-    for component in Path::new(cwd).components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if clean.file_name().is_some_and(|name| name != "..") {
-                    clean.pop();
-                } else if !clean.has_root() {
-                    clean.push("..");
-                }
-            }
-            other => clean.push(other.as_os_str()),
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        clean.push(".");
-    }
-    clean.to_string_lossy().replace(['\\', '/', ':'], "-")
-}
-fn project(identity: &TranscriptSessionIdentity) -> Option<PathBuf> {
+fn project(paths: &RuntimePaths, identity: &TranscriptSessionIdentity) -> Option<PathBuf> {
     if identity.cwd.trim().is_empty() {
         return None;
     }
@@ -154,7 +138,7 @@ fn project(identity: &TranscriptSessionIdentity) -> Option<PathBuf> {
     } else {
         return None;
     };
-    Some(root.join("projects").join(project_name(&identity.cwd)))
+    crate::application::agent_history::claude_project_dir(paths, &root, &identity.cwd)
 }
 #[derive(Default)]
 pub(super) struct Collector {
@@ -300,7 +284,7 @@ impl Collector {
             }
             if !config.workflow.journal_enabled {
                 state.journal.disable();
-            } else if let Some(project) = project(&snapshot.details.transcript) {
+            } else if let Some(project) = project(&worker.paths, &snapshot.details.transcript) {
                 state
                     .journal
                     .poll(
@@ -337,7 +321,6 @@ impl Collector {
             } else {
                 state.detail.poll(
                     worker,
-                    &snapshot.details.snapshot.cwd,
                     state.journal.progress.as_ref().is_some_and(|p| p.settled),
                     now,
                 )?;

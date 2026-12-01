@@ -320,9 +320,9 @@ fn claude_project_dir(
 ) -> std::path::PathBuf {
     let cwd = core.details(b.session).unwrap().transcript.cwd;
     root.path().join("trial/claude-config/projects").join(
-        crate::files::scope::clean(std::path::Path::new(&cwd))
-            .to_string_lossy()
-            .replace(['\\', '/', ':'], "-"),
+        crate::application::agent_history::claude_project_name(
+            &crate::files::scope::clean(std::path::Path::new(&cwd)).to_string_lossy(),
+        ),
     )
 }
 fn agent_id(core: &SessionEngine, b: SessionBinding) -> String {

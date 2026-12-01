@@ -179,14 +179,88 @@ pub(super) fn uuid(value: &str) -> bool {
             }
         })
 }
-pub(super) fn claude_dir(root: &Path, cwd: &str) -> PathBuf {
-    root.join("projects").join(
-        crate::files::scope::clean(Path::new(cwd))
-            .to_string_lossy()
-            .replace(['\\', '/', ':'], "-"),
-    )
+/// Longest folder name Claude Code uses before it cuts the name and adds a hash.
+const CLAUDE_NAME_MAX: usize = 200;
+/// The folder name Claude Code (read from 2.1.332) gives a working directory:
+/// every UTF-16 unit that is not an ASCII letter or digit becomes `-`. A longer
+/// name is cut at `CLAUDE_NAME_MAX` and a hash of the whole path follows.
+pub(crate) fn claude_project_name(cwd: &str) -> String {
+    let mut name: String = cwd
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect();
+    if name.len() > CLAUDE_NAME_MAX {
+        let hash = cwd.encode_utf16().fold(0i32, |hash, unit| {
+            hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+        });
+        let mut rest = hash.unsigned_abs();
+        let mut digits = Vec::new();
+        loop {
+            digits.extend(char::from_digit(rest % 36, 36));
+            rest /= 36;
+            if rest == 0 {
+                break;
+            }
+        }
+        name.truncate(CLAUDE_NAME_MAX);
+        name.push('-');
+        name.extend(digits.iter().rev());
+    }
+    name
 }
-/// Lexical admission of the `transcript_path` Claude hands to its statusLine.
+/// The path a link leads to, written the way a process sees its working
+/// directory (without the Windows `\\?\` prefix).
+fn real_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let real = std::fs::canonicalize(path)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    if !cfg!(windows) {
+        return Some(real);
+    }
+    Some(if let Some(share) = real.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        real.strip_prefix(r"\\?\").unwrap_or(&real).to_owned()
+    })
+}
+/// The spellings of a Claude session's working directory. When it was opened
+/// through a link (a junction or symlink), Claude Code records the real path, so
+/// that one comes first; the registered one is always last.
+fn claude_cwds(cwd: &str) -> Vec<String> {
+    let registered = crate::files::scope::clean(Path::new(cwd))
+        .to_string_lossy()
+        .into_owned();
+    let real = real_path(Path::new(&registered)).filter(|real| !same_path(real, &registered));
+    real.into_iter().chain([registered]).collect()
+}
+/// Every folder this session's conversations can be in, in `claude_cwds` order.
+pub(super) fn claude_dirs(root: &Path, cwd: &str) -> Vec<PathBuf> {
+    let projects = root.join("projects");
+    let mut dirs: Vec<_> = claude_cwds(cwd)
+        .iter()
+        .map(|cwd| projects.join(claude_project_name(cwd)))
+        .collect();
+    dirs.dedup();
+    dirs
+}
+/// The one folder to watch: the first of `claude_dirs` that exists, otherwise
+/// the registered one.
+pub(crate) fn claude_project_dir(paths: &RuntimePaths, root: &Path, cwd: &str) -> Option<PathBuf> {
+    let mut dirs = claude_dirs(root, cwd);
+    match dirs.iter().position(|dir| existing_dir(paths, dir)) {
+        Some(found) => Some(dirs.swap_remove(found)),
+        None => dirs.pop(),
+    }
+}
+/// Admission of the `transcript_path` Claude hands to its statusLine.
 /// Yields the conversation id only for `<claude dir>/projects/<cwd name>/<UUID>.jsonl`
 /// of this very identity, so a forged path cannot point `exact` at another directory.
 /// The file itself is not opened or required to exist.
@@ -195,7 +269,6 @@ pub fn claude_conversation_id(identity: &TranscriptSessionIdentity, raw: &str) -
         return None;
     }
     let root = home(&identity.claude_dir, &identity.home_dir, ".claude")?;
-    let dir = claude_dir(&root, &identity.cwd);
     let path = crate::files::scope::clean(Path::new(raw.trim()));
     if !path.is_absolute()
         || !path
@@ -206,7 +279,12 @@ pub fn claude_conversation_id(identity: &TranscriptSessionIdentity, raw: &str) -
         return None;
     }
     let id = path.file_stem()?.to_str()?;
-    if !uuid(id) || !same_path(&path.parent()?.to_string_lossy(), &dir.to_string_lossy()) {
+    let parent = path.parent()?.to_string_lossy();
+    if !uuid(id)
+        || !claude_dirs(&root, &identity.cwd)
+            .iter()
+            .any(|dir| same_path(&parent, &dir.to_string_lossy()))
+    {
         return None;
     }
     Some(id.to_owned())
@@ -252,6 +330,11 @@ fn nearest(
     kind: &str,
 ) -> Option<PathBuf> {
     let started = parse_rfc3339(&identity.started_at).ok()?;
+    let cwds = if kind == "HistoryClaudeMeta" {
+        claude_cwds(&identity.cwd)
+    } else {
+        vec![identity.cwd.clone()]
+    };
     let mut best: Option<(PathBuf, Duration)> = None;
     let mut second = None;
     for dir in dirs {
@@ -276,7 +359,7 @@ fn nearest(
                 }
                 (meta.cwd, meta.timestamp)
             };
-            if !same_path(&cwd, &identity.cwd) {
+            if !cwds.iter().any(|own| same_path(&cwd, own)) {
                 continue;
             }
             let Some(delta) = parse_rfc3339(&stamp)
@@ -324,11 +407,12 @@ pub fn structured_path(
     match identity.provider.as_str() {
         "claude" => {
             let root = home(&identity.claude_dir, &identity.home_dir, ".claude")?;
-            let dir = claude_dir(&root, &identity.cwd);
+            let dirs = claude_dirs(&root, &identity.cwd);
             if !identity.agent_session_id.is_empty() {
-                exact(paths, &dir, &identity.agent_session_id)
+                dirs.iter()
+                    .find_map(|dir| exact(paths, dir, &identity.agent_session_id))
             } else {
-                nearest(paths, &[dir], identity, "HistoryClaudeMeta")
+                nearest(paths, &dirs, identity, "HistoryClaudeMeta")
             }
         }
         "codex" => {
@@ -372,17 +456,18 @@ pub fn location(paths: &RuntimePaths, identity: &TranscriptSessionIdentity) -> L
             if identity.cwd.is_empty() {
                 return missing("Claude project directory is unavailable");
             }
-            let dir = claude_dir(&root, &identity.cwd);
+            let dirs = claude_dirs(&root, &identity.cwd);
             if !identity.agent_session_id.is_empty() {
-                return exact(paths, &dir, &identity.agent_session_id)
+                return dirs
+                    .iter()
+                    .find_map(|dir| exact(paths, dir, &identity.agent_session_id))
                     .map(|v| Location::found(v, "Claude Code transcript"))
                     .unwrap_or_else(|| missing("Claude Code transcript file not found yet"));
             }
-            if existing_dir(paths, &dir) {
-                Location::found(dir, "Claude Code project transcripts")
-            } else {
-                missing("Claude Code transcript directory not found yet")
-            }
+            dirs.into_iter()
+                .find(|dir| existing_dir(paths, dir))
+                .map(|dir| Location::found(dir, "Claude Code project transcripts"))
+                .unwrap_or_else(|| missing("Claude Code transcript directory not found yet"))
         }
         "codex" => {
             if identity.cwd.is_empty()
