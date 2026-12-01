@@ -212,7 +212,7 @@ impl FilesService {
             git.expire_completed_resolution_for_test();
             // Fixed Go gives resolution and materialization separate five-second budgets.
             let tree = Git::new(self, 5)
-                .for_turn(&root, &objects, opening)
+                .for_turn(&root, objects, opening)
                 .await?
                 .worktree_tree(&root)
                 .await?;
