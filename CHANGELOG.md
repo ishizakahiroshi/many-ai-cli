@@ -252,7 +252,11 @@ Release artifacts are published at
   `GitHubの設定`), whichever recognition path Chrome used. Spaces between
   words that are not Japanese (`Visual Studio Code`), full-width spaces and
   line breaks stay, and other languages are unchanged. The fix comes from the
-  bundled `vtype-core` engine, which now does this by default.
+  bundled `vtype-core` engine, which now does this by default. Voice input
+  also no longer adds a half-width space after each result and before the
+  next recording: a space goes in only between two English words or numbers
+  (`hello` `world`), so two Japanese utterances join as one sentence, as in
+  the vtype browser extension.
 
 ### Security
 

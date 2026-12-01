@@ -4,11 +4,12 @@ import { t } from '../i18n.js';
 import { showToast } from './util.js';
 import { STORAGE_VOICE_INPUT_DISABLED_KEY, getVoiceEngine } from './user-prefs.js';
 import { activeSessionId, terminals } from './state.js';
-import { autoExpand, buildSendText, captureComposerOwner, doSend, inputEl, isComposerOwnerLive, replaceComposerDraftInput, set_voiceActive, set_voiceAudioActive, updateInputClearButton, updateSlashMenu, voiceAudioActive, type ComposerOwner } from '../app.js';
+import { autoExpand, buildSendText, captureComposerOwner, doSend, inputEl, isComposerOwnerLive, replaceComposerDraftInput, set_voiceActive, set_voiceAudioActive, updateSlashMenu, voiceAudioActive, type ComposerOwner } from '../app.js';
 import { isTerminalAtBottom, refitActiveTerminalAfterLayout } from './terminal.js';
 import { getActiveTriggerPhrase, textEndsWithTriggerPhrase } from './settings.js';
 import { diagnosticSeverity, normalizeVoiceErrorCode, shouldShowRecoveryGuide } from '../vendor/vtype-core/index.js';
 import { voiceInput } from './voice-engine.js';
+import { voiceJoinSeparator } from './voice-join.js';
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.
 
@@ -336,7 +337,10 @@ import { voiceInput } from './voice-engine.js';
         voiceIntensityTarget = Math.max(voiceIntensityTarget, 0.85);
       }
       lastInterimLen = isFinal ? 0 : transcript.length;
-      const next = expectedVoiceText.slice(0, interimStart) + transcript + (isFinal ? ' ' : '');
+      // 前の文字との区切りは前後を見て決める（英数字どうしだけ半角空白、日本語には入れない）。
+      // 確定のあとに空白を足しておくことはしない（voice-join.ts）。
+      const base = expectedVoiceText.slice(0, interimStart);
+      const next = base + voiceJoinSeparator(base, transcript) + transcript;
       if (!replaceComposerDraftInput(voiceOwner, expectedVoiceText, next)) return;
       expectedVoiceText = next;
       if (isFinal) {
@@ -367,13 +371,10 @@ import { voiceInput } from './voice-engine.js';
     if (localStorage.getItem(STORAGE_VOICE_INPUT_DISABLED_KEY) === '1') return;
     voiceOwner = captureComposerOwner();
     if (!voiceOwner) return;
+    // 入力欄の文字との区切りは、認識結果が来たときに voiceJoinSeparator が決める。
     preVoiceText = inputEl.value;
-    if (preVoiceText.length > 0 && !/\s$/.test(preVoiceText)) {
-      inputEl.value = preVoiceText + ' ';
-      updateInputClearButton();
-    }
-    interimStart = inputEl.value.length;
-    expectedVoiceText = inputEl.value;
+    interimStart = preVoiceText.length;
+    expectedVoiceText = preVoiceText;
     // start() の例外は core が error イベント（notify=true）で返す。
     rec.start();
     recordingId = rec.getRecognitionId();
