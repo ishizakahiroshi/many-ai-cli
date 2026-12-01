@@ -1052,7 +1052,7 @@ async fn transient_ready_or_blocked_screen_does_not_end_stability_wait() {
     let (ready, ()) = tokio::join!(ready, redraw);
     assert!(matches!(
         ready.unwrap(),
-        ComposerReady::Blocked("Trustthisfolder?Codexcanread")
+        ComposerReady::Blocked(signal) if signal == "Trustthisfolder?Codexcanread"
     ));
 }
 
