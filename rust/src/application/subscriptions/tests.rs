@@ -384,6 +384,81 @@ async fn add_save_failure_rolls_back_reserved_profile_but_update_keeps_memory() 
         "retained"
     );
 }
+#[tokio::test]
+async fn audit_u7_b2_removing_a_profile_keeps_a_folder_another_profile_shares() {
+    let f = fixture();
+    f.service
+        .add("codex", "first", "first")
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    let snapshot = f.service.config.snapshot().unwrap();
+    let mut changed = snapshot.config.clone();
+    let dir = changed.subscriptions["codex"][0].dir.clone();
+    changed
+        .subscriptions
+        .get_mut("codex")
+        .unwrap()
+        .push(SubscriptionProfile {
+            id: "second".into(),
+            dir: dir.clone(),
+            ..Default::default()
+        });
+    f.service
+        .config
+        .publish_then_persist_legacy(snapshot.revision, changed)
+        .unwrap();
+    let folder = f
+        .service
+        .resolve("codex", "second")
+        .unwrap_or_else(|e| panic!("{}", e.detail))
+        .unwrap()
+        .path;
+    std::fs::write(folder.join("auth.json"), b"synthetic second login").unwrap();
+    let removed = f
+        .service
+        .remove("codex", "first", true)
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(removed["credentials_deleted"], false);
+    assert_eq!(
+        std::fs::read(folder.join("auth.json")).unwrap(),
+        b"synthetic second login"
+    );
+    // The last profile on the folder still deletes it.
+    let removed = f
+        .service
+        .remove("codex", "second", true)
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(removed["credentials_deleted"], true);
+    assert!(!folder.exists());
+}
+#[tokio::test]
+async fn audit_u7_b3_a_second_profile_from_a_long_name_still_gets_a_valid_id() {
+    let f = fixture();
+    for length in [63, 64] {
+        let name = "a".repeat(length);
+        for _ in 0..2 {
+            f.service
+                .add("claude", "", &name)
+                .unwrap_or_else(|e| panic!("{length}: {}", e.detail));
+        }
+    }
+    let ids: Vec<String> = f.service.config.snapshot().unwrap().config.subscriptions["claude"]
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "a".repeat(63),
+            format!("{}-2", "a".repeat(62)),
+            "a".repeat(64),
+            format!("{}-3", "a".repeat(62)),
+        ]
+    );
+    let existing = BTreeSet::from(["x-y".to_owned(), format!("{}-y", "x".repeat(61))]);
+    let base = format!("{}-y", "x".repeat(61));
+    // A cut that ends on a separator drops it before the suffix.
+    assert_eq!(unique_id(&base, &existing), format!("{}-2", "x".repeat(61)));
+}
 #[test]
 fn subscription_ids_use_pinned_go_simple_lower_without_expansion() {
     assert_eq!(config::normalize_subscription_id(" İ "), "i");

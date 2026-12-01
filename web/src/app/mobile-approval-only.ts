@@ -2,7 +2,8 @@
 // possible surface. It deliberately reuses sendChoice and P-09's guard.
 
 import { approvalQuestionContext, pendingSessionIds, sessionTitle } from './approval-queue-tab.js';
-import { bindHighRiskApproval, pendingApprovalOptions, sendChoice } from './approval.js';
+import { pickApprovalButtons } from './approval-option-intent.js';
+import { bindHighRiskApproval, isHighRiskApprovalSelection, pendingApprovalOptions, sendChoice } from './approval.js';
 import { sessions } from './state.js';
 import { escapeHtml } from './util.js';
 
@@ -13,8 +14,6 @@ const ROUTE = '/mobile/approvals';
 // 利用者のブラウザに残り続けて PC でもフル Hub を開けなくする。読まなくするだけでは
 // 残骸が消えないので、初期化のたびに 1 度消して回収する。
 const LEGACY_MODE_KEY = 'many-ai-cli.mobile.approval-only';
-const approveRe = /\b(yes|approve|allow|continue|proceed|confirm|accept|run|execute)\b/i;
-const rejectRe = /\b(no|deny|reject|skip|cancel|abort|decline)\b|don't\s+allow/i;
 
 function isApprovalRoute(): boolean {
   return window.location.pathname.replace(/\/+$/, '') === ROUTE;
@@ -28,17 +27,19 @@ function fullHubUrl(): string {
   return `${window.location.origin}/${window.location.search}${window.location.hash}`;
 }
 
+// Audit U9-S1: the buttons send only an option whose first word approves once or
+// rejects, each found exactly once; anything else is answered in the full Hub.
 function selectOptions(id: number): { approve: any | null; reject: any | null } {
   const options = pendingApprovalOptions(id);
   if (!Array.isArray(options) || !(options as any[]).length || (options as any[]).some((option: any) => Array.isArray(option?.options))) {
     return { approve: null, reject: null };
   }
-  const usable = (options as any[]).filter((option: any) => option && typeof option.num === 'number');
-  const reject = usable.find((option: any) => rejectRe.test(String(option.label || ''))) || null;
-  const approve = usable.find((option: any) => approveRe.test(String(option.label || '')) && option !== reject)
-    || usable.find((option: any) => option !== reject)
-    || null;
-  return { approve, reject };
+  return pickApprovalButtons(options as any[]);
+}
+
+// The button names the option it sends, so what is sent can be seen.
+function choiceText(action: string, option: any): string {
+  return `${action}: ${option.num}. ${String(option.label || '').trim()}`;
 }
 
 function optionButton(text: string, className: string, onClick: () => void): HTMLButtonElement {
@@ -92,16 +93,15 @@ function renderApprovalOnly(): void {
     const selected = selectOptions(id);
     const actions = document.createElement('div');
     actions.className = 'mao-actions';
-    if (selected.approve) {
-      const approve = optionButton('Approve', 'mao-approve', () => sendChoice(id, selected.approve.num));
-      // P-09: high-risk positive actions must be held or confirmed.
-      if (summary?.risk === 'high' && !rejectRe.test(String(selected.approve.label || ''))) {
+    if (selected.approve && selected.reject) {
+      const approve = optionButton(choiceText('Approve', selected.approve), 'mao-approve', () => sendChoice(id, selected.approve.num));
+      // P-09: high-risk positive actions must be held or confirmed (same check as the full Hub).
+      if (isHighRiskApprovalSelection(id, selected.approve.num)) {
         bindHighRiskApproval(approve, id, selected.approve.num);
       }
       actions.appendChild(approve);
-    }
-    if (selected.reject) actions.appendChild(optionButton('Reject', 'mao-reject', () => sendChoice(id, selected.reject.num)));
-    if (!selected.approve && !selected.reject) {
+      actions.appendChild(optionButton(choiceText('Reject', selected.reject), 'mao-reject', () => sendChoice(id, selected.reject.num)));
+    } else {
       const fallback = optionButton('フル Hub で回答', 'mao-full-hub', () => window.location.assign(fullHubUrl()));
       actions.appendChild(fallback);
     }

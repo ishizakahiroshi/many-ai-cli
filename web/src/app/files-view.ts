@@ -2412,8 +2412,9 @@ export const FilesPreview = (function () {
       ALLOW_DATA_ATTR: false,
       ADD_ATTR: ['target', MD_SELF_LINK_ATTR],
       // map / area / usemap: 画像の上に、bindUrlLinksIn の外で押せる行き先を置けるので通さない。
-      FORBID_TAGS: ['form', 'button', 'input', 'select', 'option', 'textarea', 'fieldset', 'style', 'link', 'base', 'map', 'area'],
-      FORBID_ATTR: ['action', 'method', 'form', 'formaction', 'formmethod', 'formenctype', 'formtarget', 'style', 'usemap'],
+      // label / output / for: 同じ文書にある Hub の部品（id で名指し）へクリックを送れるので通さない（監査 U9-S2）。
+      FORBID_TAGS: ['form', 'button', 'input', 'select', 'option', 'textarea', 'fieldset', 'style', 'link', 'base', 'map', 'area', 'label', 'output'],
+      FORBID_ATTR: ['action', 'method', 'form', 'formaction', 'formmethod', 'formenctype', 'formtarget', 'style', 'usemap', 'for'],
     };
     if (remote) {
       // Markdown の中に直接書かれた HTML（<a href="/…"> <img src="/…"> <video src> など）も同じ扱いにする。
@@ -2833,6 +2834,24 @@ export const FilesPreview = (function () {
       searchBtn.disabled = !currentAbsPath || isMediaPath(currentAbsPath);
     }
 
+    /** 編集中で、保存していない変更があるか。 */
+    function isDirty() {
+      return !!(editMode && editTextarea && editTextarea.value !== editBaseContent);
+    }
+
+    /**
+     * 保存していない変更を捨ててよいかを確かめる（破棄ボタンと同じ文言）。変更が無ければ聞かずに true。
+     * 捨ててよいときは編集を終えてから true を返すので、続けて呼ばれても二度は聞かない。
+     */
+    function confirmDiscard() {
+      if (isDirty()) {
+        const msg = t('files_preview_edit_discard_confirm') || 'Discard changes?';
+        if (!window.confirm(msg)) return false;
+      }
+      if (editMode) exitEditMode();
+      return true;
+    }
+
     function normalizeEditLineEndings(value) {
       return String(value ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     }
@@ -3012,10 +3031,11 @@ export const FilesPreview = (function () {
     // ──── ファイルロード ────
     async function loadFile(absPath, relPath) {
       if (disposed) return;
+      // 保存していない編集があれば、捨ててよいかを先に聞く（別ファイルを選んだ場合等）。
+      // 断られたら今の編集をそのまま残し、何も読まない。
+      if (!confirmDiscard()) return;
       const generation = ++loadGeneration;
       const isCurrentLoad = () => !disposed && generation === loadGeneration && currentAbsPath === absPath;
-      // 編集モード中なら先にリセット（別ファイルを選んだ場合等）
-      if (editMode) exitEditMode();
       currentAbsPath = absPath;
       currentRelPath = relPath;
       setBreadcrumb(relPath || absPath, absPath);
@@ -3100,8 +3120,10 @@ export const FilesPreview = (function () {
         const content = data.content || '';
         const isMd = /\.md$/i.test(absPath);
 
-        // 編集ボタンの表示制御: truncated ファイル・readOnly（スコープ外の読み取り専用許可）は編集不可
-        const canEdit = !data.truncated && !data.readOnly;
+        // 編集ボタンの表示制御: truncated ファイル・readOnly（スコープ外の読み取り専用許可）は編集不可。
+        // UTF-8 でない文字のファイル（Shift_JIS の CSV など）も編集不可。表示は読めない字を U+FFFD に
+        // 置き換えているので、保存すると元の字が戻らなくなる（Hub の保存も同じ理由で断る）。
+        const canEdit = !data.truncated && !data.readOnly && data.editable === true;
         editBtn.hidden = !canEdit;
         editBtn.disabled = !canEdit;
         // content と mtime を保持（編集モード開始時・doSave の baseMtime に使う）
@@ -3183,8 +3205,8 @@ export const FilesPreview = (function () {
       if (currentAbsPath) loadFile(currentAbsPath, currentRelPath);
     });
     closeBtn.addEventListener('click', () => {
+      if (!confirmDiscard()) return;
       ++loadGeneration;
-      if (editMode) exitEditMode();
       currentAbsPath = null;
       currentRelPath = null;
       setBreadcrumb('');
@@ -3209,6 +3231,9 @@ export const FilesPreview = (function () {
       // 別窓へ移す・別窓の中身を差し替えるときに見る（path-links.ts / detached-view.ts）。
       // 表示中のパスは、Markdown のリンクで移っていると開いたときのパスと違う。
       isEditing: () => editMode,
+      // 保存していない変更があるか／捨ててよいか（モーダルを閉じる・別のファイルを開く前に見る。path-links.ts）。
+      isDirty,
+      confirmDiscard,
       currentPath: () => currentAbsPath,
     };
   }
@@ -3267,6 +3292,8 @@ export const FilesPreview = (function () {
           return;
         }
         if (!previewPaneEl._filesPreview) return;
+        // 保存していない編集を捨てないと決めたら、最後に開いたファイルの記録も変えない
+        if (!previewPaneEl._filesPreview.confirmDiscard()) return;
         const relPath = node.relPath;
         previewPaneEl._filesPreview.loadFile(node.absPath, relPath);
         // localStorage 更新

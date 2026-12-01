@@ -147,6 +147,8 @@ pub struct Limiter {
     ips: BTreeMap<String, Attempt>,
     global_fails: u32,
     global_level: usize,
+    /// The level before the last global lock started, to take it back.
+    global_level_before: usize,
     global_until: Option<i128>,
     global_seen: Option<i128>,
     started: Vec<Lockout>,
@@ -209,8 +211,9 @@ impl Limiter {
         }
         self.global_seen = Some(now);
         self.global_fails += 1;
-        if self.global_fails >= 30 {
+        if self.global_fails >= GLOBAL_ATTEMPTS {
             let seconds = LOCK_SECONDS[self.global_level];
+            self.global_level_before = self.global_level;
             self.global_until = Some(now + seconds * SECOND_NANOS);
             self.global_level = (self.global_level + 1).min(2);
             self.global_fails = 0;
@@ -230,12 +233,26 @@ impl Limiter {
     pub fn take_started(&mut self) -> Vec<Lockout> {
         std::mem::take(&mut self.started)
     }
-    pub fn success(&mut self, key: &str) {
+    /// A right PIN. `started_global` says this attempt's `begin` started the
+    /// lock that covers every client. A right PIN is no failed attempt (audit
+    /// U1-B2): it comes off the global count, and a global lock it started is
+    /// taken back. Without the PIN nobody makes a success, so the limit for
+    /// guesses stays the same.
+    pub fn success(&mut self, key: &str, started_global: bool) {
         if !key.is_empty() {
             self.ips.remove(key);
         }
+        if started_global {
+            self.global_until = None;
+            self.global_level = self.global_level_before;
+            self.global_fails = GLOBAL_ATTEMPTS - 1;
+        } else {
+            self.global_fails = self.global_fails.saturating_sub(1);
+        }
     }
 }
+/// Failed attempts from all clients within an hour that start the global lock.
+const GLOBAL_ATTEMPTS: u32 = 30;
 /// A PIN lock to report to the owner, with where the attempts came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockoutAlert {
@@ -607,8 +624,9 @@ impl AuthService {
                     Response::error(401, "bad_pin", "incorrect pin")
                 };
             }
+            let started_global = started.iter().any(|lock| lock.global);
             if let Ok(mut s) = self.state.lock() {
-                s.limiter.success(&key);
+                s.limiter.success(&key, started_global);
             }
             let value = match self.issue(
                 request,
@@ -625,10 +643,10 @@ impl AuthService {
                 .push(cookie(PIN_COOKIE, &value, true, PIN_TTL, request));
             response
         })();
-        // A right PIN on the attempt that reached the limit clears that key's
-        // lock again, so only a lock that still stands is reported.
+        // A right PIN on the attempt that reached a limit takes that lock back
+        // (the key's, and the global one since audit U1-B2), so none is reported.
         if result.status == 200 {
-            started.retain(|lock| lock.global);
+            started.clear();
         }
         if !started.is_empty()
             && let Ok(mut s) = self.state.lock()

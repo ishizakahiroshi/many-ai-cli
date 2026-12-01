@@ -56,6 +56,35 @@ function registry(run, cwd, pkg, version) {
   }
   return integrity;
 }
+// SemVer precedence of two release versions (core numbers, then a version
+// without a prerelease above one with it, then the prerelease identifiers).
+export function compareVersions(a, b) {
+  const parse = v => { const [core, pre] = releaseVersion(v).split(/-(.*)/s); return [core.split('.').map(Number), pre ? pre.split('.') : []]; };
+  const [ca, pa] = parse(a), [cb, pb] = parse(b);
+  for (let i = 0; i < 3; i++) if (ca[i] !== cb[i]) return ca[i] < cb[i] ? -1 : 1;
+  if (!pa.length || !pb.length) return pa.length === pb.length ? 0 : pa.length ? -1 : 1;
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    const x = pa[i], y = pb[i], nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (x === y) continue;
+    if (nx && ny) return Number(x) < Number(y) ? -1 : 1;
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return Math.sign(pa.length - pb.length);
+}
+// The version npm's `latest` points at now, or null for a package never published.
+function latestVersion(run, cwd) {
+  const result = run(['view', 'many-ai-cli', 'dist-tags.latest', '--json'], cwd);
+  if (!success(result)) {
+    if (/\bE404\b/.test(output(result))) return null;
+    throw new Error('Cannot read the current npm latest version');
+  }
+  if (!result.stdout.trim()) return null;
+  const latest = json(result, 'npm latest query');
+  if (typeof latest !== 'string') throw new Error('Unsupported npm latest version');
+  releaseVersion(latest);
+  return latest;
+}
 
 export async function publishPackages(tag, { root = repoRoot, run = npmCommand, sleep = delay } = {}) {
   const version = releaseVersion(tag);
@@ -96,6 +125,14 @@ export async function publishPackages(tag, { root = repoRoot, run = npmCommand, 
     // channel again after approval verifies the live bytes through the
     // byte-identical skip above.
     const distTag = version.includes('-') ? 'next' : 'latest';
+    // Staging a stable version moves `latest` once approved, so an older tag
+    // (a hotfix on an older line, or a rerun of an earlier tag) stops here.
+    if (distTag === 'latest' && packed.some(item => !item.existing)) {
+      const latest = latestVersion(run, root);
+      if (latest && compareVersions(version, latest) < 0) {
+        throw new Error(`npm latest is already ${latest}; refusing to stage the older ${version} with tag latest`);
+      }
+    }
     const staged = [];
     for (const item of packed) {
       if (item.existing) { console.log(`SKIP ${item.pkg}: exact tarball integrity verified`); continue; }

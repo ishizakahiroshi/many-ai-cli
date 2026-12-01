@@ -356,3 +356,33 @@ opencode/last
     );
     assert!(parsers::defaults(br#"{"anthropic":[{"id":7}]}"#).is_err());
 }
+#[test]
+fn audit_u7_b1_the_shown_list_command_is_the_one_the_hub_runs() {
+    use crate::profile::{declared, registry};
+    let shipped = native_command_text("grok");
+    assert!(shipped.starts_with("grok "), "{shipped}");
+    // An override of the built-in's executable does not change what the Hub
+    // runs to read the list (the provider id on PATH), so the text keeps it.
+    let mut overridden = registry::embedded_definitions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == "grok")
+        .unwrap();
+    overridden.launch.as_mut().unwrap().executable = "synthetic-grok-override".into();
+    let _registry = declared::install_test_registry(registry::Registry::build(
+        crate::proto::provider::Layers {
+            embedded: Some(registry::embedded_definitions().unwrap()),
+            overrides: Some(vec![overridden]),
+            ..Default::default()
+        },
+        &registry::default_adapters(),
+    ));
+    assert_eq!(
+        declared::declared("grok")
+            .and_then(|d| d.launch)
+            .map(|l| l.executable)
+            .as_deref(),
+        Some("synthetic-grok-override")
+    );
+    assert_eq!(native_command_text("grok"), shipped);
+}

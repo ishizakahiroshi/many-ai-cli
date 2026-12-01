@@ -83,11 +83,19 @@ jobs:
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
           python3 -c 'import json,os; pages=json.load(open(os.environ["RUNNER_TEMP"]+"/releases.json")); assert not any(x["tag_name"]==os.environ["RELEASE_TAG"] for page in pages for x in page), "release exists; select npm/homebrew/winget instead of rebuilding"'
+      # A stable release also needs the heading date that the package and
+      # pointer jobs read; check it here rather than after the native builds.
       - name: Refuse empty or missing release notes before compiling
         if: steps.target.outputs.mode == 'full'
         env:
           RELEASE_TAG: ${{ steps.target.outputs.tag }}
-        run: python3 scripts/rust-release-workflow.py notes --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release-notes.md"
+          PRERELEASE: ${{ steps.target.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 scripts/rust-release-workflow.py notes --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release-notes.md"
+          if [ "$PRERELEASE" = false ]; then
+            python3 scripts/rust-release-workflow.py release-date --tag "$RELEASE_TAG" > /dev/null
+          fi
       # Only push runs on this repository's release branches or the tag count;
       # a pull request anyone opens at the tag commit neither blocks nor masks.
       - name: Require green source validation and identity/secret scans

@@ -262,6 +262,55 @@ fn kept_mode(dir: &Dir, name: &str) -> u32 {
     let _ = (dir, name);
     0o644
 }
+/// How many names (hard links) the open file has.
+#[cfg(unix)]
+fn link_count(file: &std::fs::File) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink())
+}
+#[cfg(windows)]
+fn link_count(file: &std::fs::File) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: all-zero is a valid integer-only structure; the borrowed File
+    // keeps the handle open while the API fills exactly this structure.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(info.nNumberOfLinks))
+}
+#[cfg(not(any(unix, windows)))]
+fn link_count(_file: &std::fs::File) -> io::Result<u64> {
+    Ok(1)
+}
+/// Writes `body` over the open file from its start. When the write is cut
+/// short, the bytes read first are put back, so the file is not left half old
+/// and half new.
+fn overwrite_in_place(file: &mut std::fs::File, body: &[u8]) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut before = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    Read::take(&mut *file, CAP as u64 + 1).read_to_end(&mut before)?;
+    if before.len() > CAP {
+        return Err(io::Error::other(
+            "instruction file exceeds safe mutation limit",
+        ));
+    }
+    let put = |file: &mut std::fs::File, bytes: &[u8]| -> io::Result<()> {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(error) = put(file, body) {
+        let _ = put(file, &before);
+        return Err(error);
+    }
+    Ok(())
+}
 pub struct InstructionFiles {
     paths: RuntimePaths,
     home: PathBuf,
@@ -385,10 +434,30 @@ impl InstructionFiles {
         Ok(bytes)
     }
     pub fn write(&self, path: &Path, body: &[u8], private: bool) -> io::Result<()> {
+        self.put(path, body, private, false)
+    }
+    /// The write behind inject / delegation / remove. Only the user's own
+    /// instruction file (`Origin::User`) keeps its hard links: a project's
+    /// `AGENTS.md` sits in a folder someone else may have prepared, and is
+    /// always replaced so a write never travels through it to another name.
+    fn write_target(&self, path: &Path, body: &[u8], origin: Origin) -> io::Result<()> {
+        self.put(path, body, false, origin == Origin::User)
+    }
+    fn put(&self, path: &Path, body: &[u8], private: bool, keep_links: bool) -> io::Result<()> {
         let (dir, name) = self.selected(path, true)?;
         if private {
             dir.restrict_private()?;
             return dir.replace(&name, body, 0o600);
+        }
+        // A file with more than one name (a dotfiles copy hard linked as the
+        // CLI's CLAUDE.md / AGENTS.md) is written where it is, as the Go
+        // version did: replacing it would leave the other name on the old
+        // file. A file with one name keeps the atomic replacement.
+        if keep_links
+            && let Ok(mut file) = dir.open_file(&name, true)
+            && link_count(&file).is_ok_and(|links| links > 1)
+        {
+            return overwrite_in_place(&mut file, body);
         }
         dir.replace(&name, body, kept_mode(&dir, &name))
     }
@@ -437,7 +506,7 @@ impl InstructionFiles {
             inject_short_content(provider, &content, short_rules(&central_path).as_bytes())?
         };
         if content != updated {
-            self.write(path, &updated, false)?;
+            self.write_target(path, &updated, origin)?;
         }
         Ok(())
     }
@@ -471,7 +540,7 @@ impl InstructionFiles {
             remove_delegation_content(&content)
         };
         if content != body {
-            self.write(path, &body, false)?;
+            self.write_target(path, &body, origin)?;
         }
         Ok(())
     }
@@ -500,7 +569,7 @@ impl InstructionFiles {
             body = remove_delegation_content(&body);
         }
         if body != content {
-            self.write(path, &body, false)?;
+            self.write_target(path, &body, origin)?;
         }
         Ok(())
     }

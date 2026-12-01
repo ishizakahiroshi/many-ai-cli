@@ -142,6 +142,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(tag=tag):
                 MODULE.extract_release_date(changelog, tag)
 
+    def test_audit_u10_b3_plan_checks_the_stable_heading_date_before_any_build(self):
+        # The package and pointer jobs read the heading date only after the
+        # native builds; a stable tag without it must stop in the plan job.
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"^  ([a-z]+):\n(.*?)(?=^  [a-z]+:|\Z)", text.split("jobs:\n", 1)[1], re.M | re.S))
+        steps = [step for step in jobs["plan"].split("      - ")[1:]
+                 if 'release-date --tag "$RELEASE_TAG"' in step]
+        self.assertEqual(len(steps), 1)
+        step = steps[0]
+        self.assertIn("if: steps.target.outputs.mode == 'full'", step)
+        self.assertIn("PRERELEASE: ${{ steps.target.outputs.prerelease }}", step)
+        self.assertIn("set -euo pipefail", step)
+        self.assertRegex(step, r'if \[ "\$PRERELEASE" = false \]; then\n\s+python3 scripts/rust-release-workflow\.py release-date')
+        self.assertIn("needs: plan", jobs["native"])
+
     def test_real_archive_verification_caller(self):
         archives = self.archives()
         self.cli("verify-archives", "--directory", archives, "--tag", "v1.0.0")
@@ -516,6 +531,26 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(calls[-1][1], "PUT")
         self.assertEqual(calls[-1][2]["sha"], SOURCE)
         self.assertEqual(base64.b64decode(calls[-1][2]["content"]), b"new synthetic cask\n")
+
+    def test_audit_u10_b1_homebrew_never_moves_back_to_an_older_tag(self):
+        (self.root / "homebrew").mkdir()
+        (self.root / "homebrew" / "many-ai-cli.rb").write_bytes(b'cask "many-ai-cli" do\n  version "1.0.0"\nend\n')
+        for published, allowed in (("1.0.1", False), ("1.1.0", False), ("2.0.0", False),
+                                   ("0.9.9", True), ("0.10.0", True)):
+            calls = []
+            class FakeAPI:
+                def api(self, endpoint, method="GET", payload=None):
+                    calls.append((endpoint, method, payload))
+                    return {"sha": SOURCE, "content": base64.b64encode(
+                        f'cask "many-ai-cli" do\n  version "{published}"\nend\n'.encode()).decode()}
+            with self.subTest(published=published):
+                if allowed:
+                    MODULE.publish_homebrew(self.root, "v1.0.0", FakeAPI())
+                    self.assertEqual(calls[-1][1], "PUT")
+                else:
+                    with self.assertRaisesRegex(ValueError, "newer version"):
+                        MODULE.publish_homebrew(self.root, "v1.0.0", FakeAPI())
+                    self.assertEqual([c[1] for c in calls], ["GET"])
 
     def test_winget_update_is_scoped_and_never_force_pushes(self):
         (self.root / "winget").mkdir()

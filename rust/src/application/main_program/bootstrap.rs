@@ -29,6 +29,27 @@ fn set_port(context: &mut MainContext, port: u16) -> io::Result<()> {
         Arc::new(ConfigStore::new(context.paths.clone(), config).map_err(io::Error::other)?);
     Ok(())
 }
+/// Audit U1-B1: a Hub this wrapper has just started saves the auth cookie
+/// secret when it starts, after this wrapper loaded its config. The wrapper's
+/// CLI-local proof is made from that secret, so read config.yaml again, keeping
+/// this run's port. Only reads: nothing is written. If the file cannot be read
+/// or parsed, the config loaded before stays, as it did before this change.
+fn reload_saved_config(context: &mut MainContext, port: u16) {
+    const CAP: usize = 8 * 1024 * 1024;
+    let saved = crate::files::safe_fs::Dir::open(context.paths.root())
+        .and_then(|root| root.read("config.yaml", CAP + 1))
+        .ok()
+        .filter(|bytes| bytes.len() <= CAP)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| crate::config::Config::from_yaml(&text, &context.paths).ok());
+    let Some(mut config) = saved else {
+        return;
+    };
+    config.hub.port = i64::from(port);
+    if let Ok(store) = ConfigStore::new(context.paths.clone(), config) {
+        context.config = Arc::new(store);
+    }
+}
 struct PendingHub(Option<Child>);
 impl Drop for PendingHub {
     fn drop(&mut self) {
@@ -156,6 +177,7 @@ pub async fn ensure_hub(context: &mut MainContext, cancel: &Cancellation) -> io:
         )
         .await
         {
+            reload_saved_config(context, port);
             return startup.release();
         }
         if startup.0.as_mut().unwrap().try_wait()?.is_some() {

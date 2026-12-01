@@ -1110,6 +1110,78 @@ async fn audit_u26_timeout_respawn_keeps_the_depth_of_the_child_it_replaces() {
     assert_eq!(snapshot.depth, 2);
     assert_eq!(snapshot.parent_session_id, middle.session);
 }
+/// Audit U5-B1: a child waiting on an approval is not stuck. The wait counts
+/// toward no timeout, so the same role is never started a second time beside it.
+#[tokio::test]
+async fn audit_u5_b1_a_child_waiting_on_an_approval_never_times_out() {
+    let f = fixture().await;
+    configure(&f, |cfg| {
+        cfg.orchestration.child_startup_fail = Some(false);
+        cfg.orchestration.child_timeout_seconds = 10;
+        cfg.orchestration.idle_done_threshold_sec = 0;
+        cfg.orchestration.timeout_respawn = true;
+        cfg.orchestration.max_timeout_respawns = 1;
+    });
+    let at = Timestamp::now();
+    let binding = child_under(&f, f.binding, 1, "impl", at, "headless").await;
+    let marker =
+        crate::approval::marker::extract("[MANY-AI-CLI]\ncontinue? (Y:1/N:0)\n[/MANY-AI-CLI]")
+            .unwrap();
+    f.core
+        .observe_transcript_marker(binding, Some(marker), at)
+        .unwrap();
+    let starts = || f.io.starts.load(std::sync::atomic::Ordering::SeqCst);
+    let before = starts();
+    lifecycle::poll(&f.owner, at + Duration::from_secs(30))
+        .await
+        .unwrap();
+    lifecycle::poll(&f.owner, at + Duration::from_secs(60))
+        .await
+        .unwrap();
+    {
+        let state = lock(&f.owner.state);
+        let child = &state.boards[&f.id].children[&binding.session];
+        assert!(!child.timed_out, "an approval wait is not a timeout");
+        assert_eq!(child.retries, 0);
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(starts(), before, "no second child for the same role");
+    assert!(lock(&f.io.stopped).is_empty());
+}
+/// Audit U5-B1: a replacement takes the timed-out child's place, so the
+/// original is stopped first instead of editing the same worktree beside it.
+#[tokio::test]
+async fn audit_u5_b1_timeout_respawn_stops_the_child_it_replaces() {
+    let f = fixture().await;
+    configure(&f, |cfg| {
+        cfg.orchestration.child_startup_fail = Some(false);
+        cfg.orchestration.child_timeout_seconds = 10;
+        cfg.orchestration.idle_done_threshold_sec = 0;
+        cfg.orchestration.timeout_respawn = true;
+        cfg.orchestration.max_timeout_respawns = 1;
+    });
+    let at = Timestamp::now();
+    let original = child_under(&f, f.binding, 1, "impl", at, "headless").await;
+    lifecycle::poll(&f.owner, at + Duration::from_secs(30))
+        .await
+        .unwrap();
+    let mut replaced = false;
+    for _ in 0..300 {
+        replaced = lock(&f.owner.state).boards[&f.id]
+            .children
+            .iter()
+            .any(|(id, child)| *id != original.session && child.registration.role == "impl");
+        if replaced {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(replaced, "the timed-out child starts again");
+    assert!(
+        lock(&f.io.stopped).contains(&original.session),
+        "the original child is stopped before its replacement starts"
+    );
+}
 /// Issue #14: an API key run is a charge a person approved once. A timeout
 /// never starts it again on its own; a plan login child beside it still does.
 #[tokio::test]

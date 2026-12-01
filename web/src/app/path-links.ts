@@ -228,7 +228,14 @@ export let fileModalEl = null;
 let fileModalKeyHandler = null;
 let fileModalOnClose: (() => void) | null = null;
 
-export function closeFileModal() {
+/**
+ * 開いているファイルのモーダルを閉じる。閉じたら（または開いていなければ）true。
+ * 中のプレビューに保存していない編集があり、捨てないと選ばれたときは閉じずに false。
+ */
+export function closeFileModal(): boolean {
+  // _filesPreview は FilesPreview.bind が付ける外部 API（files-view.ts）。ssh 先のモーダルには無い。
+  const preview = (fileModalEl?.querySelector('.aac-file-modal-body') as any)?._filesPreview;
+  if (preview?.confirmDiscard && !preview.confirmDiscard()) return false;
   if (fileModalKeyHandler) {
     document.removeEventListener('keydown', fileModalKeyHandler, true);
     fileModalKeyHandler = null;
@@ -240,6 +247,7 @@ export function closeFileModal() {
   const onClose = fileModalOnClose;
   fileModalOnClose = null;
   if (onClose) onClose();
+  return true;
 }
 
 /**
@@ -247,9 +255,10 @@ export function closeFileModal() {
  * 開いている枠は常に 1 枚で、先に開いていたものはここで閉じる。openFileModal と ssh 先のファイルの
  * モーダル（remote-file-view.ts）が同じ枠を使うので、どちらを後から開いても 2 枚は重ならない。
  * onClose は閉じるときに 1 回だけ呼ばれる（通信の中止・Blob URL の解放などの後始末用）。
+ * 先に開いていたモーダルの保存していない編集を捨てないと選ばれたときは、新しい枠を作らずに null を返す。
  */
-export function openFileModalShell(onClose?: () => void) {
-  closeFileModal(); // 二重起動防止
+export function openFileModalShell(onClose?: () => void): { dialogEl: HTMLElement; body: HTMLElement } | null {
+  if (!closeFileModal()) return null; // 二重起動防止
 
   const overlay = document.createElement('div');
   overlay.className = 'aac-file-modal-overlay aac-wheel-overlay';
@@ -318,7 +327,9 @@ export function openFileInWindow(filePath, sessionId, cwd, size: DetachedWindowS
 export function openFileModal(filePath, sessionId, cwdOverride = '') {
   const cwd = resolveFilePreviewCwd(filePath, sessionId, cwdOverride);
   if (!cwd) { showToast(t('link_open_error')); return; }
-  const { dialogEl, body } = openFileModalShell(); // 先に開いていたモーダルはここで閉じる（二重起動防止）
+  const shell = openFileModalShell(); // 先に開いていたモーダルはここで閉じる（二重起動防止）
+  if (!shell) return; // 先のモーダルの編集を残すと選ばれた
+  const { dialogEl, body } = shell;
 
   // モーダルなので filesRoot/gitRoot は cwd 起点。内蔵の ✕ の代わりに、モーダル全体を閉じる専用ボタンを置く。
   const toolbar = mountSingleFilePreview(body, filePath, sessionId, cwd);

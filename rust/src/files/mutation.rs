@@ -134,6 +134,35 @@ fn overwrite(file: &mut std::fs::File, content: &[u8]) -> std::io::Result<()> {
     file.set_len(content.len() as u64)?;
     file.sync_all()
 }
+const fn existing_is_utf8_chunk() -> usize {
+    64 * 1024
+}
+/// Whether the whole file, from its start, is UTF-8. The editor sends UTF-8
+/// text, and the preview turned every other byte into U+FFFD, so saving over
+/// a file in another encoding (Shift_JIS, UTF-16, Latin-1) would replace its
+/// characters for good. Reads in chunks, so a large file is not held at once.
+fn existing_is_utf8(file: &mut std::fs::File) -> std::io::Result<bool> {
+    use std::io::Read;
+    file.seek(SeekFrom::Start(0))?;
+    let mut chunk = vec![0u8; existing_is_utf8_chunk()];
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            // Bytes left over here are a character cut short at the end.
+            return Ok(pending.is_empty());
+        }
+        pending.extend_from_slice(&chunk[..read]);
+        match std::str::from_utf8(&pending) {
+            Ok(_) => pending.clear(),
+            Err(error) if error.error_len().is_some() => return Ok(false),
+            Err(error) => {
+                let valid = error.valid_up_to();
+                pending.drain(..valid);
+            }
+        }
+    }
+}
 pub(super) fn lock_for_save(file: &std::fs::File) -> Result<()> {
     const TRIES: u32 = 5;
     for attempt in 1..=TRIES {
@@ -212,6 +241,15 @@ fn save_file_with(
         ));
     }
     after_check();
+    // The editor only ever holds UTF-8 text. Saving it over a file in another
+    // encoding would turn the file's characters into U+FFFD for good.
+    if !existing_is_utf8(&mut file).map_err(|e| super::io_error(e, "read_failed"))? {
+        return Err(err(
+            415,
+            "unsupported_encoding",
+            "file is not UTF-8 text; saving would replace its characters",
+        ));
+    }
     // A write cut short (a full disk, an I/O error) must not leave the file
     // half old and half new: the earlier bytes are put back from the copy.
     let mut backup =
@@ -634,5 +672,71 @@ mod save_audit_tests {
         assert_eq!(saved.status, 200);
         assert_eq!(std::fs::read(&path).unwrap(), b"saved synthetic content");
         assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
+    }
+    #[test]
+    fn audit_u4_b1_a_file_that_is_not_utf8_is_never_overwritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let runtime = temp.path().join("runtime");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&runtime).unwrap();
+        let paths = crate::config::paths::RuntimePaths::trial(
+            &runtime,
+            49123,
+            &temp.path().join("installed"),
+        )
+        .unwrap();
+        let scope = Scope::new(project.clone(), paths);
+        let change = |path: &Path| Mutation {
+            path: path.to_string_lossy().into_owned(),
+            base_mtime: "0001-01-01T00:00:00Z".into(),
+            content: "synthetic,replacement\n".into(),
+            ..Default::default()
+        };
+        // Synthetic Shift_JIS ("あ,い") and UTF-16LE text: neither is UTF-8.
+        for (name, original) in [
+            ("sjis.csv", &[0x82, 0xA0, b',', 0x82, 0xA2, b'\n'][..]),
+            ("utf16.txt", &[0xFF, 0xFE, b'a', 0x00, b'b', 0x00][..]),
+        ] {
+            let path = project.join(name);
+            std::fs::write(&path, original).unwrap();
+            let refused = save_file(change(&path), &scope).unwrap_err();
+            assert_eq!(refused.status, 415, "{name} was overwritten");
+            assert_eq!(std::fs::read(&path).unwrap(), original, "{name}");
+        }
+        // UTF-8, with or without a BOM, and an empty file still save.
+        for (name, original) in [
+            ("plain.csv", "あ,い\n".as_bytes()),
+            ("bom.txt", b"\xEF\xBB\xBFsynthetic\n".as_slice()),
+            ("empty.txt", b"".as_slice()),
+        ] {
+            let path = project.join(name);
+            std::fs::write(&path, original).unwrap();
+            assert_eq!(
+                save_file(change(&path), &scope).unwrap().status,
+                200,
+                "{name}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"synthetic,replacement\n");
+        }
+    }
+    #[test]
+    fn audit_u4_b1_utf8_check_reads_across_chunk_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("long.txt");
+        // A three-byte character straddles the 64 KiB read boundary.
+        let mut bytes = vec![b'a'; existing_is_utf8_chunk() - 1];
+        bytes.extend_from_slice("あ".as_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        assert!(existing_is_utf8(&mut file).unwrap());
+        bytes.push(0xFF);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        assert!(!existing_is_utf8(&mut file).unwrap());
+        // A file cut in the middle of a character is not UTF-8 either.
+        std::fs::write(&path, &"あ".as_bytes()[..2]).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        assert!(!existing_is_utf8(&mut file).unwrap());
     }
 }

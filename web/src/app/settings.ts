@@ -143,23 +143,33 @@ export function updateTokenStatusbarToggle(enabled: boolean): void {
   setStatusbarEnabled(enabled);
 }
 
-// token_statusbar 設定を read-modify-write で保存する。
+// 設定パネルのトグル 1 つ分を read-modify-write で保存する。
 // PUT /api/user-prefs は UserPrefs を全置換するため、partial を送ると他フィールド
-// （enabled / segments / 他の prefs）を消してしまう。必ず現在値を GET → マージ → full PUT。
-async function saveTokenStatusbarPrefs(patch: { enabled?: boolean; segments?: Record<string, boolean> }): Promise<void> {
+// （templates / session_order / cwd_history など）を消してしまう。必ず現在値を GET → マージ → full PUT。
+// 現在値を読めなかったら送らない（空の値を元にすると、ほかの設定を全部消す）。
+// トグルはテンプレートを変えないので、X-Template-Write: preserve で Hub 側のテンプレートを必ず残す。
+async function saveUserPrefsField(apply: (cur: any) => any): Promise<void> {
   try {
     const res = await apiFetch('/api/user-prefs');
-    const cur = res.ok ? await res.json() : {};
+    if (!res.ok) return;
+    const cur = await res.json();
+    if (!cur || typeof cur !== 'object') return;
+    await apiFetch('/api/user-prefs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Template-Write': 'preserve' },
+      body: JSON.stringify(apply(cur)),
+    });
+  } catch (_) {}
+}
+
+// token_statusbar 設定を保存する（enabled / segments は既存値へ重ねる）。
+async function saveTokenStatusbarPrefs(patch: { enabled?: boolean; segments?: Record<string, boolean> }): Promise<void> {
+  await saveUserPrefsField((cur) => {
     const tsb = { ...(cur.token_statusbar || {}) };
     if (patch.enabled !== undefined) tsb.enabled = patch.enabled;
     if (patch.segments !== undefined) tsb.segments = { ...(tsb.segments || {}), ...patch.segments };
-    const next = { ...cur, token_statusbar: tsb };
-    await apiFetch('/api/user-prefs', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(next),
-    });
-  } catch (_) {}
+    return { ...cur, token_statusbar: tsb };
+  });
 }
 
 // 設定パネルのトグルが DOM に存在する時点（パネル open 時）に一度だけ配線する。
@@ -290,19 +300,8 @@ export function attachDoneSummaryNotifyToggle(): void {
   })();
   toggle.addEventListener('change', async () => {
     const enabled = toggle.checked;
-    // PUT /api/user-prefs は UserPrefs を全置換する。partial を送ると
-    // templates / session_order / cwd_history など他の全設定が消えるので、
-    // saveTokenStatusbarPrefs と同じ read-modify-write にする。
-    try {
-      const res = await apiFetch('/api/user-prefs');
-      const cur = res.ok ? await res.json() : {};
-      const next = { ...cur, done_summary_notify: { ...(cur.done_summary_notify || {}), enabled } };
-      await apiFetch('/api/user-prefs', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(next),
-      });
-    } catch (_) {}
+    // PUT /api/user-prefs は UserPrefs を全置換するので、saveUserPrefsField の read-modify-write で保存する。
+    await saveUserPrefsField((cur) => ({ ...cur, done_summary_notify: { ...(cur.done_summary_notify || {}), enabled } }));
   });
 }
 

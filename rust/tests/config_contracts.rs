@@ -419,6 +419,55 @@ fn loading_tolerated_sections_never_regenerates_or_rewrites_the_file() {
 }
 
 #[test]
+fn hub_start_creates_a_missing_auth_cookie_secret_once_and_saves_it() {
+    // Audit U1-B1: the secret must exist before the first PIN, so wrappers
+    // started after Hub start carry a local proof that survives a restart.
+    // Loading alone still never writes (see the test above); only the Hub's
+    // explicit start step does, and only while the secret is empty.
+    let (_root, _installed, paths) = trial();
+    let path = paths.resource(Resource::Config);
+    let original = "token: synthetic-stable-token\n";
+    std::fs::write(&path, original).unwrap();
+    let store =
+        ConfigStore::load_or_create(paths.clone(), || panic!("existing token must survive"))
+            .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(
+        store
+            .ensure_auth_cookie_secret(|| Ok("synthetic-generated-secret".into()))
+            .unwrap()
+    );
+    assert_eq!(
+        store.snapshot().unwrap().config.auth_cookie_secret,
+        "synthetic-generated-secret"
+    );
+    let reloaded = Config::from_yaml(&std::fs::read_to_string(&path).unwrap(), &paths).unwrap();
+    assert_eq!(reloaded.auth_cookie_secret, "synthetic-generated-secret");
+    assert_eq!(reloaded.token, "synthetic-stable-token");
+    let written = std::fs::read(&path).unwrap();
+    assert!(
+        !store
+            .ensure_auth_cookie_secret(|| panic!("an existing secret must not be regenerated"))
+            .unwrap()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    let empty = ConfigStore::new(paths.clone(), Config::defaults(&paths)).unwrap();
+    assert!(
+        empty
+            .ensure_auth_cookie_secret(|| Ok(String::new()))
+            .is_err()
+    );
+    assert!(
+        empty
+            .snapshot()
+            .unwrap()
+            .config
+            .auth_cookie_secret
+            .is_empty()
+    );
+}
+
+#[test]
 fn concurrent_writers_cannot_publish_a_stale_snapshot() {
     let (_root, _installed, paths) = trial();
     let store = ConfigStore::load_or_create(paths, || Ok("synthetic-token".into())).unwrap();

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "2d9e61c1f2c37db4cf4ad8e9908b0bc2dd0aa453",
-    "dirty": false,
+    "commit": "8e9375661cc9eca7b6058cd98ceda79f9582e98e",
+    "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2167,
-    "analyzed": 1705,
+    "discovered": 2173,
+    "analyzed": 1711,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -41435,6 +41435,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/tests/git_turn_store_contracts.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Audit U4-S2: a turn snapshot writes every file Git does not ignore, untracked"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/tests/handoff_contracts.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -41500,6 +41529,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/tests/hub_auth_secret_contracts.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Audit U1-B1: a wrapper computes its CLI-local proof from config once, when"
         },
         "authentication": {
           "state": "not_configured"
@@ -44796,6 +44854,36 @@
         "summary": {
           "state": "value",
           "value": "承認タブの「これまでの承認」の行を押したときの行き先を決める（DOM に触らないので単体で試せる）。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/approval-option-intent.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "承認の選択肢の文が「拒否」か「一度だけの承認」かを決める唯一の場所（監査 U9-S1 / U9-S3）。"
         },
         "authentication": {
           "state": "not_configured"
@@ -52532,6 +52620,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/approval-option-intent.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/attachments-paste-target.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -52713,6 +52831,36 @@
     },
     {
       "path": "web/tests/derive-dialog-store.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/files-edit-discard.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -53643,6 +53791,36 @@
     },
     {
       "path": "web/tests/session-view-preferences.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/settings-toggle-prefs.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

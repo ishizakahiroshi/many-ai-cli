@@ -4102,6 +4102,31 @@ impl ConfigStore {
     pub fn recovered_from_invalid_yaml(&self) -> bool {
         self.recovered_from_invalid_yaml
     }
+    /// Creates the auth cookie secret when it is still empty and saves it once
+    /// (audit U1-B1). Only the Hub calls this, when it starts: a wrapper
+    /// computes its local proof from config once at its own start, so a secret
+    /// first created by the first PIN would leave every wrapper already running
+    /// without a proof after the next Hub restart. Loading never calls this, so
+    /// read-only commands still never rewrite config.yaml. Returns whether it
+    /// wrote; an existing secret is never replaced.
+    pub fn ensure_auth_cookie_secret<F>(&self, secret_factory: F) -> Result<bool, ConfigError>
+    where
+        F: FnOnce() -> Result<String, ConfigError>,
+    {
+        let snapshot = self.snapshot()?;
+        if !snapshot.config.auth_cookie_secret.is_empty() {
+            return Ok(false);
+        }
+        let mut next = snapshot.config;
+        next.auth_cookie_secret = secret_factory()?;
+        if next.auth_cookie_secret.is_empty() {
+            return Err(ConfigError::invalid(
+                "secret generator returned an empty secret",
+            ));
+        }
+        self.persist(snapshot.revision, next)?;
+        Ok(true)
+    }
 }
 // Pure launch/config helpers ported from internal/config/{effort,headless,
 // child_permission,launch_prompt,custom_provider_command}.go.

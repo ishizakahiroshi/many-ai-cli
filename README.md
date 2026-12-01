@@ -388,9 +388,18 @@ Once installed → [Getting started](#getting-started-right-after-install).
 
 **Linux — Debian / Ubuntu (.deb) and RHEL-family (.rpm):**
 
-Download the package from [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest), then:
+Download the package from [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest), together with `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and `SHA256SUMS.txt.pem` from the same release. The package is installed as root, so verify it first ([Verify Release Artifacts](#verify-release-artifacts-checksum--signature)) and install only if both checks succeed:
 
 ```bash
+# <version> is the release you downloaded, without the leading "v" (for example 1.2.3)
+cosign verify-blob \
+  --certificate SHA256SUMS.txt.pem \
+  --signature SHA256SUMS.txt.sig \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
 sudo dpkg -i many-ai-cli-<version>-linux-x64.deb && many-ai-cli setup   # Debian / Ubuntu
 sudo rpm -i many-ai-cli-<version>-1.x86_64.rpm && many-ai-cli setup   # RHEL family
 ```
@@ -408,7 +417,7 @@ Get the latest release from [GitHub Releases](https://github.com/ishizakahiroshi
 | macOS (Apple Silicon) | `many-ai-cli-<version>-macos-apple-silicon.zip` |
 | Linux (x64) | `many-ai-cli-<version>-linux-x64.zip` |
 
-Extract the zip. It contains `many-ai-cli` and `many-ai-cli-launcher`; place them somewhere on your `PATH`.
+Before extracting, verify the zip against the signed checksums ([Verify Release Artifacts](#verify-release-artifacts-checksum--signature)). Then extract the zip. It contains `many-ai-cli` and `many-ai-cli-launcher`; place them somewhere on your `PATH`.
 
 > Settings and logs are stored in `~/.many-ai-cli/` (created on first run).
 > Session logs contain user input and AI output. Treat them as sensitive data.
@@ -442,7 +451,7 @@ opening the server to the LAN or adding a public Windows Firewall exception.
 Recommended Windows zip flow:
 
 1. Download `many-ai-cli-<version>-windows-x64.zip` from GitHub Releases
-2. Verify `SHA256SUMS.txt` / cosign signature if required
+2. Verify the zip with `SHA256SUMS.txt` and its cosign signature ([Verify Release Artifacts](#verify-release-artifacts-checksum--signature))
 3. Extract the zip
 4. Run `unblock-windows.cmd`
 5. Start `many-ai-cli.exe` or `many-ai-cli-launcher.exe` manually
@@ -468,22 +477,27 @@ If you still want to use the exe straight from the extracted zip, the previous f
 - `SHA256SUMS.txt.sig`
 - `SHA256SUMS.txt.pem`
 
-1. Verify the signature on `SHA256SUMS.txt`:
+Do this before installing or running anything you downloaded from GitHub Releases (`.deb`, `.rpm` or zip). Package managers (Homebrew, winget) already check the sha256 of the release they install.
+
+1. Verify the signature on `SHA256SUMS.txt`. Name the exact release in the identity, so a signature made for another release does not pass:
 
 ```bash
+# <version> is the release you downloaded, without the leading "v" (for example 1.2.3)
 cosign verify-blob \
   --certificate SHA256SUMS.txt.pem \
   --signature SHA256SUMS.txt.sig \
-  --certificate-identity-regexp "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v.*" \
+  --certificate-identity "https://github.com/ishizakahiroshi/many-ai-cli/.github/workflows/release.yml@refs/tags/v<version>" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 ```
 
-2. Verify your downloaded binary against the checksums:
+2. Verify your downloaded files against the checksums (`--ignore-missing` skips the files you did not download; every file you did download must show `OK`):
 
 ```bash
-sha256sum -c SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
+
+If either step fails, do not install or run the files.
 
 ---
 

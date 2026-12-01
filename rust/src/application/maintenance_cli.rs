@@ -93,9 +93,41 @@ pub fn log_clean(paths: &RuntimePaths, input: &Path, output: Option<&Path>) -> i
     let input = input_dir.open_file(&input_name, false)?;
     let (output_dir, output_name) = pinned_parent(paths, &output)?;
     let mut out = output_dir.open_write_or_create(&output_name, 0o600)?;
+    // Truncating the output would empty the input before it is read when both
+    // name the same file (a .txt input with no -o, -o naming the input, a hard
+    // link, or a name that differs only in case on Windows).
+    if file_identity(&input)? == file_identity(&out)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "log-clean output is the input file; pass -o with a different path",
+        ));
+    }
     out.set_len(0)?;
     transcript::write_transcript(&mut BufReader::new(input), &mut out)?;
     Ok(output)
+}
+#[cfg(unix)]
+fn file_identity(file: &std::fs::File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+#[cfg(windows)]
+fn file_identity(file: &std::fs::File) -> io::Result<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: file owns a live handle, and information is a writable output.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        information.dwVolumeSerialNumber,
+        information.nFileIndexHigh,
+        information.nFileIndexLow,
+    ))
 }
 #[cfg(test)]
 mod tests;

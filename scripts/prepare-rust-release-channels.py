@@ -38,6 +38,12 @@ ID = 'ishizakahiroshi.many-ai-cli'
 SCHEMA = '1.12.0'
 # Intentionally public project contact, already listed in doxguard.ci.json.
 MAINTAINER_EMAIL = 'ishizakahiroshi.dev@gmail.com'  # doxguard: allow ishizakahiroshi.dev@gmail.com
+# Lowest glibc the Linux binaries run on, declared so dpkg/rpm refuse older
+# systems at install time instead of failing at first launch. Measured with
+# `objdump -T` on the published v0.11.1 linux-x64 binaries (highest symbol
+# version: GLIBC_2.34). preflight() rejects binaries that need a newer one.
+MIN_GLIBC = (2, 34)
+MIN_GLIBC_TEXT = '.'.join(map(str, MIN_GLIBC))
 
 
 def sha(data):
@@ -72,6 +78,13 @@ def checked_release_date(value, prerelease):
         raise ValueError('release date must be YYYY-MM-DD')
     datetime.date.fromisoformat(value)  # rejects impossible dates such as 2026-02-30
     return value
+
+
+def required_glibc(data):
+    # Version-needed names live in .dynstr as NUL-terminated GLIBC_x.y[.z].
+    found = [tuple(int(p) for p in m[1].split(b'.'))
+             for m in re.finditer(rb'GLIBC_([0-9]+\.[0-9]+(?:\.[0-9]+)?)\x00', data)]
+    return max(found, default=None)
 
 
 def no_links(path):
@@ -149,6 +162,12 @@ def preflight(archives, version):
             # CRC-check all bytes, including safe but ignored documentation.
             if archive.testzip() is not None:
                 raise ValueError('ZIP CRC mismatch')
+        if suffix == 'linux-x64':
+            for binary in BINS:
+                needed = required_glibc(payload[binary])
+                if needed is not None and needed > MIN_GLIBC:
+                    raise ValueError(f'{binary} needs a newer glibc than the declared '
+                                     f'{MIN_GLIBC_TEXT}; re-measure and update MIN_GLIBC')
         verified.append({'suffix': suffix, 'name': name, 'sha256': sha(raw), 'bytes': len(raw)})
         payloads[suffix] = payload
     if len({payload[WEB_NOTICE_OUTPUT] for payload in payloads.values()}) != 1:
@@ -172,6 +191,7 @@ Version: {package_version}
 Section: utils
 Priority: optional
 Architecture: amd64
+Depends: libc6 (>= {MIN_GLIBC_TEXT})
 Maintainer: many-ai-cli maintainers <{MAINTAINER_EMAIL}>
 Homepage: https://github.com/{repo}
 License: MIT
@@ -192,6 +212,7 @@ License: MIT
 URL: https://github.com/{repo}
 BuildArch: x86_64
 AutoReqProv: no
+Requires: glibc >= {MIN_GLIBC_TEXT}
 
 %description
 Prebuilt release binaries. Build-input evidence is not distribution clearance.

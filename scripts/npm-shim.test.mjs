@@ -161,6 +161,22 @@ test('a pnpm link to a store outside the installation is followed', { skip }, ()
   assertStarted(run(shim), binary);
 });
 
+// audit U10-B4: a child ended by a signal reports 128+signal, not 1.
+// Windows has no POSIX signal exit for a child, so the case runs on Unix only.
+test('a signal that ends the executable becomes the 128+signal exit code', {
+  skip: skip || (process.platform === 'win32' && 'POSIX signals only'),
+}, () => {
+  const { packageDir, shim } = globalInstall(layout());
+  platformPackage(join(packageDir, 'node_modules', PKG));
+  const result = spawnSync(process.execPath, [shim, '-e', "process.kill(process.pid, 'SIGTERM')"], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: { ...process.env, NODE_PATH: '' },
+  });
+  assert.equal(result.signal, null, result.stderr);
+  assert.equal(result.status, 128 + 15, result.stderr);
+});
+
 test('a command link outside the installation runs the shim from its real place', { skip }, (t) => {
   const root = layout();
   const { packageDir, shim } = globalInstall(root);

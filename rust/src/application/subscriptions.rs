@@ -384,7 +384,7 @@ impl SubscriptionService {
                 "cannot delete credentials while the subscription profile is used by a live session",
             ));
         }
-        let removed = loop {
+        let (removed, shared) = loop {
             let mut snapshot = self.config.snapshot().map_err(save_error)?;
             let list = snapshot
                 .config
@@ -403,18 +403,49 @@ impl SubscriptionService {
             if list.is_empty() {
                 snapshot.config.subscriptions.remove(provider);
             }
+            // A hand-written config.yaml can point two profiles at one folder
+            // (config only warns about it). The folder then holds the other
+            // profile's login and history too, so it is never deleted here.
+            let shared = config::resolve_subscription_profile_dir(
+                &self.paths,
+                provider,
+                &removed,
+                Some(&self.home),
+            )
+            .is_ok_and(|path| {
+                snapshot
+                    .config
+                    .subscriptions
+                    .iter()
+                    .any(|(other, profiles)| {
+                        profiles.iter().any(|profile| {
+                            config::resolve_subscription_profile_dir(
+                                &self.paths,
+                                other,
+                                profile,
+                                Some(&self.home),
+                            )
+                            .is_ok_and(|kept| kept.starts_with(&path))
+                        })
+                    })
+            });
             match self
                 .config
                 .publish_legacy_without_persist(snapshot.revision, snapshot.config)
             {
-                Ok(_) => break removed,
+                Ok(_) => break (removed, shared),
                 Err(ConfigError::Conflict { .. }) => continue,
                 Err(error) => return Err(save_error(error)),
             }
         };
         self.persist_current()?;
         self.usage.set_account(provider, &id, None);
-        let deleted = if delete_credentials && removed.profile_dir.trim().is_empty() {
+        let deleted = if delete_credentials && removed.profile_dir.trim().is_empty() && shared {
+            (self.warning)(
+                "subscription profile directory not deleted: another profile uses the same folder",
+            );
+            false
+        } else if delete_credentials && removed.profile_dir.trim().is_empty() {
             match config::resolve_subscription_profile_dir(
                 &self.paths,
                 provider,
@@ -635,7 +666,11 @@ fn unique_id(base: &str, existing: &BTreeSet<String>) -> String {
         return base.into();
     }
     for i in 2..1000 {
-        let candidate = format!("{base}-{i}");
+        // An id is at most 64 bytes, so the base gives way to the suffix
+        // (`slug` keeps it ASCII, so any byte index is a char boundary).
+        let suffix = format!("-{i}");
+        let stem = base[..base.len().min(64 - suffix.len())].trim_end_matches(['-', '.', '_']);
+        let candidate = format!("{stem}{suffix}");
         if !existing.contains(&candidate) {
             return candidate;
         }

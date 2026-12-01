@@ -98,10 +98,51 @@ impl InstructionRootResolver for NativeInstructionRootResolver {
             {
                 let root = String::from_utf8_lossy(&output.stdout);
                 if !root.trim().is_empty() {
-                    return crate::files::scope::clean(Path::new(root.trim()));
+                    return reported_root_or(fallback, Path::new(root.trim()));
                 }
             }
             fallback
         })
+    }
+}
+/// The top level git reported, when it is the folder itself or one of the
+/// folders it sits in. A repository's own settings (`core.worktree`) can point
+/// git anywhere, and the project's `AGENTS.md` would then be written into a
+/// folder the user never opened; such an answer is not taken.
+fn reported_root_or(fallback: PathBuf, reported: &Path) -> PathBuf {
+    let root = crate::files::scope::clean(reported);
+    match (
+        crate::files::scope::canonical(&fallback),
+        crate::files::scope::canonical(&root),
+    ) {
+        (Ok(folder), Ok(top)) if folder.starts_with(&top) => root,
+        _ => fallback,
+    }
+}
+#[cfg(test)]
+mod audit_u4_s1_tests {
+    use super::reported_root_or;
+    #[test]
+    fn a_top_level_outside_the_folder_and_its_parents_is_not_taken() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let folder = repo.join("sub").join("deeper");
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // The folder itself and the folders it sits in are taken.
+        assert_eq!(reported_root_or(folder.clone(), &repo), repo);
+        assert_eq!(reported_root_or(folder.clone(), &folder), folder);
+        // A folder beside it, below it, or one that does not exist is not.
+        assert_eq!(reported_root_or(folder.clone(), &elsewhere), folder);
+        assert_eq!(
+            reported_root_or(repo.clone(), &repo.join("sub")),
+            repo,
+            "a folder below the opened one"
+        );
+        assert_eq!(
+            reported_root_or(folder.clone(), &temp.path().join("not-created")),
+            folder
+        );
     }
 }

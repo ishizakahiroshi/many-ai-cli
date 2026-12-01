@@ -1202,7 +1202,7 @@ fn service_pin_lockout_and_global_proxy_limit() {
     assert_eq!(limiter.retry_after("ip", 1000), 61);
     assert_eq!(limiter.begin("ip", 1000), 61);
     assert_eq!(limiter.begin("ip", 1060), 0);
-    limiter.success("ip");
+    limiter.success("ip", false);
     assert_eq!(limiter.retry_after("ip", 1060), 0);
     let mut limiter = super::pin::Limiter::default();
     for _ in 0..30 {
@@ -1520,6 +1520,45 @@ fn audit_u08_a_pin_lock_that_starts_is_reported_once() {
     right.body = br#"{"pin":"123456"}"#.to_vec();
     assert_eq!(fresh.login_at(&right, &cfg, at).status, 200);
     assert!(fresh.take_lockout_alerts().is_empty());
+}
+
+/// Audit U1-B2: a right PIN is not a failed attempt, so it does not count
+/// toward the lock that covers every client, nor start it.
+#[test]
+fn audit_u1_b2_right_pins_never_start_the_global_lock() {
+    use std::time::Duration;
+    let auth = super::pin::AuthService::default();
+    let mut cfg = config();
+    cfg.remote_pin_hash = bcrypt::hash("123456", 4).unwrap();
+    cfg.auth_cookie_secret = "synthetic-secret".into();
+    let at = UNIX_EPOCH + Duration::from_secs(1_000);
+    let from = |n: u32, pin: &str| {
+        let mut r = request();
+        r.remote_addr = format!("203.0.113.{n}:5000");
+        r.body = format!(r#"{{"pin":"{pin}"}}"#).into_bytes();
+        r
+    };
+    for n in 0..40 {
+        assert_eq!(
+            auth.login_at(&from(n, "123456"), &cfg, at).status,
+            200,
+            "login {n}"
+        );
+    }
+    assert!(auth.take_lockout_alerts().is_empty());
+    assert_eq!(auth.login_at(&from(100, "654321"), &cfg, at).status, 401);
+    // 28 more wrong attempts make 29 failures: the right PIN on what would be
+    // the 30th attempt does not start the lock either.
+    for n in 101..129 {
+        assert_eq!(auth.login_at(&from(n, "654321"), &cfg, at).status, 401);
+    }
+    assert_eq!(auth.login_at(&from(130, "123456"), &cfg, at).status, 200);
+    assert!(auth.take_lockout_alerts().is_empty());
+    // The next wrong attempt is the 30th failure, and that one does lock.
+    assert_eq!(auth.login_at(&from(131, "654321"), &cfg, at).status, 429);
+    let alerts = auth.take_lockout_alerts();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].global);
 }
 
 #[test]

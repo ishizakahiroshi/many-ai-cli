@@ -330,10 +330,20 @@ impl ApprovalRules {
                 Ok(actions) => actions,
                 Err(_) => {
                     core.release(release);
+                    // The answer already reached the CLI (audit U3-B2): it is
+                    // audited, and the warning does not call it skipped.
                     (self.warning)(
-                        "automatic approval skipped",
-                        &SessionError::InvalidRequest("approval changed after send".into()),
+                        "automatic approval sent",
+                        &SessionError::InvalidRequest(
+                            "approval changed after the answer was sent".into(),
+                        ),
                     );
+                    if (self.audit)(&audit_record).is_err() {
+                        (self.warning)(
+                            "automatic approval audit write",
+                            &SessionError::InvalidRequest("audit write unavailable".into()),
+                        );
+                    }
                     return Ok(false);
                 }
             };

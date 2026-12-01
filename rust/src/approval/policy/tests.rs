@@ -211,6 +211,18 @@ fn source_hard_blocks_are_checked_before_risk_and_matching() {
         "git difftool --extcmd=sh",
         "git difftool -x sh",
         "git difftool --tool=vimdiff",
+        // Audit U3-S1: the shell removes quotes and backslashes in option words.
+        r#"find . "-exec" ./synthetic.sh ";""#,
+        "find . -'exec' sh ./synthetic.sh ';'",
+        r"find . -ex\ec sh ./synthetic.sh \;",
+        "rg --p''re=./synthetic.sh needle",
+        r#"rg --hostname-b""in=./synthetic.sh needle"#,
+        // An expansion or a leading glob can make an option word, and a branch
+        // change can follow another command.
+        r"find . -e$@xec sh ./synthetic.sh \;",
+        "rg --p$@re=./synthetic.sh needle",
+        r"find . ?exec sh ./synthetic.sh \;",
+        "git status; git branch -D synthetic",
     ]) {
         for risk in ["low", "mid", "high", ""] {
             let decision = policy.evaluate(command, ".", risk);

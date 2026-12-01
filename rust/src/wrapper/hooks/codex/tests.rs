@@ -163,3 +163,42 @@ fn stricter_owner_mode_survives_atomic_replacement() {
         0o400
     );
 }
+#[test]
+fn audit_u2_b1_a_stop_hook_that_would_break_the_toml_is_not_written() {
+    // Synthetic configs whose own hooks.Stop cannot take another
+    // [[hooks.Stop]] entry: a static array, an array under [hooks], an inline
+    // table, a standard table and a scalar.
+    for original in [
+        "model = \"example\"\nhooks.Stop = [{ command = \"echo synthetic\" }]\n",
+        "[hooks]\nStop = [{ command = \"echo synthetic\" }]\n",
+        "hooks = { Stop = [] }\n",
+        "[hooks.Stop]\ncommand = \"echo synthetic\"\n",
+        "hooks = \"synthetic\"\n",
+    ] {
+        let (_root, owner) = fixture();
+        let dir = owner.directory().unwrap();
+        dir.create_new("config.toml", original.as_bytes(), 0o600)
+            .unwrap();
+        let error = owner.inject(&params()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{original}");
+        assert_eq!(read(&dir, "config.toml").unwrap(), original.as_bytes());
+        assert!(!owner.injected().unwrap(), "{original}");
+        assert!(dir.metadata("config.toml.many-ai-cli.lock").is_err());
+    }
+    // An array of tables already in the file still takes the block.
+    let (_root, owner) = fixture();
+    let dir = owner.directory().unwrap();
+    let original = "[[hooks.Stop]]\ncommand = \"echo synthetic\"\n";
+    dir.create_new("config.toml", original.as_bytes(), 0o600)
+        .unwrap();
+    owner.inject(&params()).unwrap();
+    let written = read(&dir, "config.toml").unwrap();
+    assert!(
+        std::str::from_utf8(&written)
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .is_ok()
+    );
+    owner.remove().unwrap();
+    assert_eq!(read(&dir, "config.toml").unwrap(), original.as_bytes());
+}

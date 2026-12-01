@@ -3,7 +3,9 @@
 //! Oracle: internal/autoapproval/policy.go and Hub startup/batch/policy callers
 //! at 21d0bc7935a2c4696fb89ccff2e324157a528c2d. All paths are supplied explicitly;
 //! no operation discovers a home or reads a provider configuration.
-use super::summary::{has_external_command_option, has_write_redirect, is_git_branch_mutation};
+use super::summary::{
+    has_external_command_option, has_write_redirect, mutates_branch_in_any_segment,
+};
 use crate::{
     config::{RuntimePaths, YamlField, YamlSchema, decode_yaml_schema, private_io},
     files::safe_fs::Dir,
@@ -517,10 +519,19 @@ static HARD_BLOCKS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 fn hard_blocked(value: &str) -> bool {
+    // Audit U3-S1: also read the words after the shell removes quotes and
+    // backslashes. Write redirection is only checked on the text as written. A
+    // word the text cannot tell (an expansion, a glob that can start an option)
+    // and a branch change in any command of the line are blocked too.
+    let words = super::summary::shell_words(value);
+    let text = words.text;
     has_write_redirect(value)
-        || is_git_branch_mutation(value)
-        || has_external_command_option(value)
-        || HARD_BLOCKS.iter().any(|pattern| pattern.is_match(value))
+        || words.unknown
+        || mutates_branch_in_any_segment(value)
+        || [value, text.as_str()].into_iter().any(|text| {
+            has_external_command_option(text)
+                || HARD_BLOCKS.iter().any(|pattern| pattern.is_match(text))
+        })
 }
 
 // Exact Unicode tables and Go dialect parsing stay in one authorization helper.

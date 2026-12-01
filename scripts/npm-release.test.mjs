@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { publishPackages, expectedFiles, npmCommand, releaseVersion } from './publish-npm.mjs';
+import { publishPackages, expectedFiles, npmCommand, releaseVersion, compareVersions } from './publish-npm.mjs';
 import { TARGETS, stagePayloads } from './stage-npm-binaries.mjs';
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -226,10 +226,14 @@ test('release tag parser accepts SemVer prereleases and rejects registry-ambiguo
   for (const tag of ['v01.0.0','v1.0.0+build','v1.0.0-01','v1.0.0-rc..1','v1.0.0-','vv1.0.0']) assert.throws(() => releaseVersion(tag));
 });
 
-function npmStub(root, { existing = 'absent', conflict = false, badPack = false, unavailable = false } = {}) {
+function npmStub(root, { existing = 'absent', conflict = false, badPack = false, unavailable = false, latest = null } = {}) {
   const calls = [], integrities = new Map(), visible = new Map();
   const run = args => {
     calls.push(args);
+    if (args[0] === 'view' && args[2] === 'dist-tags.latest') {
+      if (latest === 'unavailable') return { status: 1, stderr: 'synthetic E503' };
+      return latest ? { status: 0, stdout: JSON.stringify(latest) } : { status: 1, stderr: 'synthetic E404' };
+    }
     if (args[0] === 'pack') {
       const pkg = JSON.parse(readFileSync(join(args[1], 'package.json'))).name;
       const filename = `${pkg}-1.0.0.tgz`, data = Buffer.from(`synthetic packed ${pkg}`);
@@ -283,6 +287,25 @@ for (const options of [{ existing: 'different' }, { unavailable: true }, { badPa
     assert.equal(staging(stub.calls).length, 0);
   });
 }
+for (const [latest, allowed] of [['1.0.1', false], ['2.0.0', false], ['unavailable', false], ['1.0.0', true], ['0.9.9', true], ['1.0.0-rc.1', true]]) {
+  test(`audit U10-B1: a stable tag is staged as latest only when npm latest is not newer: ${latest}`, async t => {
+    const root = fixture(t), stub = npmStub(root, { latest });
+    const result = publishPackages('v1.0.0', { root, ...stub, sleep: async () => {} });
+    if (allowed) {
+      await result;
+      assert.equal(staging(stub.calls).length, 5);
+    } else {
+      await assert.rejects(result, latest === 'unavailable' ? /Cannot read the current npm latest/ : /refusing to stage the older 1\.0\.0/);
+      assert.equal(staging(stub.calls).length, 0);
+    }
+  });
+}
+test('audit U10-B1: SemVer precedence of release versions', () => {
+  const ordered = ['0.9.9', '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0', '1.0.1', '1.10.0', '2.0.0'];
+  for (let i = 0; i < ordered.length; i++) for (let j = 0; j < ordered.length; j++) {
+    assert.equal(compareVersions(ordered[i], ordered[j]), Math.sign(i - j), `${ordered[i]} vs ${ordered[j]}`);
+  }
+});
 for (const conflict of [true, 'different', 'pending']) test(`stage conflict requires exact live registry integrity: ${conflict}`, async t => {
   const root = fixture(t), stub = npmStub(root, { conflict });
   const result = publishPackages('v1.0.0', { root, ...stub, sleep: async () => {} });

@@ -193,7 +193,7 @@ impl OrchestrationProgram {
                 request.3.orchestration.clone(),
                 request.2.clone(),
             );
-            let result = owner.respawn(request, cancellation).await;
+            let result = owner.respawn(request, session, cancellation).await;
             if let Err(error) = result {
                 let text = format!("role={role} id={}: {}", session.0, error_detail(&error));
                 if let Err(error) = owner
@@ -239,11 +239,19 @@ impl OrchestrationProgram {
             String,
             i64,
         ),
+        replaced: LiveSessionId,
         cancel: TaskCancellation,
     ) -> Result<(), SessionError> {
         let (mut spec, parent, role, preparation, initial, retries) = request;
         let restart = spec.clone();
         let core = self.core()?;
+        // Audit U5-B1: the replacement starts in the same worktree and branch,
+        // so the timed-out child is stopped first. Two children of one role
+        // never edit the same tree side by side.
+        if core.details(replaced).is_some() {
+            self.apply_effects(core.stop(replaced, StopReason::Timeout, Timestamp::now())?)
+                .await?;
+        }
         // The replacement takes the timed-out child's place below the same
         // parent, so it keeps that child's depth and `max_depth` still limits
         // what it starts (U26).
@@ -489,12 +497,26 @@ pub(super) async fn poll(owner: &OrchestrationProgram, now: Timestamp) -> Result
             timers.push(event);
             continue;
         }
+        // Audit U5-B1 (the relay's U27 rule): a child waiting on an approval or
+        // on the user's answer is not stuck, so the wait counts toward no
+        // timeout. Once answered, inactivity counts from the end of the wait.
+        let awaiting = details.approval.record.is_some()
+            || details.prompt_visible
+            || details.snapshot.activity.awaiting_approval
+            || details.snapshot.activity.awaiting_user;
+        if awaiting {
+            child.approval_wait_at = Some(now);
+        }
         let mut activity = child.registration.spawned_at.max(child.last_board_write);
         if let Some(output) = details.last_output_at {
             activity = activity.max(output);
         }
+        if let Some(waited) = child.approval_wait_at {
+            activity = activity.max(waited);
+        }
         if cfg.child_timeout_seconds > 0
             && !waiting
+            && !awaiting
             && now
                 .duration_since(activity)
                 .is_ok_and(|age| age > Duration::from_secs(cfg.child_timeout_seconds as u64))
