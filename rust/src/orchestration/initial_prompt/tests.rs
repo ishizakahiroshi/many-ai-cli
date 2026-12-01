@@ -37,18 +37,18 @@ fn fixed_source_screen_predicates() {
     assert!(!screen::echo_visible("[Pastedtext#x]", "absent"));
     assert_eq!(
         screen_blocker("codex", &lines("Trust this folder?\nCodex can read")),
-        Some("Trustthisfolder?Codexcanread")
+        Some("Trustthisfolder?Codexcanread".to_owned())
     );
     assert_eq!(
         screen_blocker(
             "claude",
             &lines("Is this a project you created or one you trust?")
         ),
-        Some("Isthisaprojectyoucreatedoroneyoutrust?")
+        Some("Isthisaprojectyoucreatedoroneyoutrust?".to_owned())
     );
     assert_eq!(
         screen_blocker("claude", &lines("Allow external CLAUDE.md file imports?")),
-        Some("AllowexternalCLAUDE.mdfileimports?")
+        Some("AllowexternalCLAUDE.mdfileimports?".to_owned())
     );
     assert_eq!(
         screen_blocker("grok", &lines("Trust this folder? Codex can read")),
@@ -77,7 +77,7 @@ fn launch_argument_startup_wait_is_screen_state_not_quoted_words() {
     let trust = lines("Trust this folder? Codex can read");
     assert_eq!(
         launch_arg_startup_screen("codex", &trust, spawn, old_output, now),
-        Some("Trustthisfolder?Codexcanread")
+        Some("Trustthisfolder?Codexcanread".to_owned())
     );
     assert_eq!(
         launch_arg_startup_screen("codex", &trust, spawn, Some(now), now),
@@ -101,7 +101,7 @@ fn launch_argument_startup_wait_is_screen_state_not_quoted_words() {
             old_output,
             now
         ),
-        Some("")
+        Some(String::new())
     );
     assert_eq!(
         launch_arg_startup_screen(
@@ -1138,4 +1138,28 @@ footer"
     let text = screen::composer_text("claude", &sent).unwrap();
     assert!(!screen::has_paste_placeholder(&text));
     assert!(!screen::has_paste_placeholder("[Pastedtext#x]"));
+}
+
+#[test]
+fn text_between_the_last_two_rules_is_the_composer() {
+    let stuck = lines(&format!(
+        "old
+{RULE}
+> [Pasted text #1 +23 lines]
+{RULE}
+footer"
+    ));
+    let text = screen::text_between_last_rules(&stuck).unwrap();
+    assert!(screen::has_paste_placeholder(&text));
+    let sent = lines(&format!(
+        "old
+{RULE}
+>
+{RULE}
+footer"
+    ));
+    assert!(!screen::has_paste_placeholder(
+        &screen::text_between_last_rules(&sent).unwrap()
+    ));
+    assert_eq!(screen::text_between_last_rules(&lines("no rules")), None);
 }

@@ -709,6 +709,24 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
                 "too many composer end markers",
             ));
         }
+        if s.blockers.len() > 32 {
+            out.push(diag(
+                "invalid_declaration",
+                "error",
+                "screen.blockers",
+                "too many blockers",
+            ));
+        }
+        for (i, blocker) in s.blockers.iter().enumerate() {
+            if blocker.text.is_empty() || blocker.text.len() > 256 || control(&blocker.text) {
+                out.push(diag(
+                    "invalid_declaration",
+                    "error",
+                    &format!("screen.blockers[{i}].text"),
+                    "a blocker text is empty, too long, or contains a control character",
+                ));
+            }
+        }
         for (i, marker) in s.composer_end_markers.iter().enumerate() {
             if marker.is_empty() || marker.len() > 128 || control(marker) {
                 out.push(diag(

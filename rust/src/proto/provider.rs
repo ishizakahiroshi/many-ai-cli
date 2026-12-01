@@ -801,6 +801,39 @@ pub struct ScreenDefinition {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub composer_end_markers: Vec<String>,
+    /// The input area is whatever sits between the last two rule lines of
+    /// box-drawing characters. Use it when the input line has no stable prefix.
+    #[serde(
+        rename = "composer_between_rules",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_false"
+    )]
+    pub composer_between_rules: bool,
+    /// Screens the CLI shows before its input line that stop a launch-argument
+    /// or pasted prompt from being taken (a folder trust question, an update
+    /// notice, a modal). The prompt is not delivered while one is on screen.
+    #[serde(
+        rename = "blockers",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub blockers: Vec<ScreenBlocker>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenBlocker {
+    /// Text on the blocking screen (whitespace is ignored when comparing).
+    #[serde(rename = "text", deserialize_with = "null_default")]
+    pub text: String,
+    /// The screen asks whether to trust the working folder, so the failure
+    /// message tells the person to answer it in the child session.
+    #[serde(
+        rename = "folder_trust",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_false"
+    )]
+    pub folder_trust: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -23,7 +23,7 @@ pub use screen::{composer_signals, launch_arg_startup_screen};
 mod tests;
 
 /// Source provider startup blocker classifier. Pure, with no session ownership.
-pub(crate) fn screen_blocker(provider: &str, lines: &[String]) -> Option<&'static str> {
+pub(crate) fn screen_blocker(provider: &str, lines: &[String]) -> Option<String> {
     screen::blocker(provider, &screen::collapse_whitespace(&lines.concat()))
 }
 
@@ -367,11 +367,12 @@ impl InitialPromptDriver {
             request.prompt.trim_end_matches(['\r', '\n'])
         )
         .into_bytes();
+        let provider = observation(engine, binding, cancel)?.0.snapshot.provider;
         for attempt in 1..=MAX_ATTEMPTS {
             match self.wait_composer(engine, binding, cancel).await? {
                 ComposerReady::Blocked(signal) => {
                     return Ok(InitialPromptOutcome::Failed {
-                        detail: screen::blocked_detail(signal),
+                        detail: screen::blocked_detail(&provider, &signal),
                     });
                 }
                 ComposerReady::Ready => {}
@@ -441,7 +442,7 @@ impl InitialPromptDriver {
             let collapsed = screen::collapse_whitespace(&lines.concat());
             let blocked = screen_blocker(&details.snapshot.provider, &lines);
             if let Some(signal) = blocked {
-                last_blocker = Some(signal);
+                last_blocker = Some(signal.clone());
                 ready_since = None;
                 if blocked_since.get_or_insert_with(Instant::now).elapsed()
                     >= self.timing.composer_stable
@@ -615,7 +616,7 @@ async fn pause(duration: Duration, cancel: &TaskCancellation) -> Result<(), Sess
 }
 enum ComposerReady {
     Ready,
-    Blocked(&'static str),
+    Blocked(String),
     Unknown,
     NoSignal,
 }

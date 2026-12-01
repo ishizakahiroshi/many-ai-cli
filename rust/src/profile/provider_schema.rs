@@ -219,6 +219,27 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "composer_end_markers",
                 kind: "[]string",
             },
+            Field {
+                name: "composer_between_rules",
+                kind: "bool",
+            },
+            Field {
+                name: "blockers",
+                kind: "[]ScreenBlocker",
+            },
+        ],
+    },
+    Schema {
+        name: "ScreenBlocker",
+        fields: &[
+            Field {
+                name: "text",
+                kind: "string",
+            },
+            Field {
+                name: "folder_trust",
+                kind: "bool",
+            },
         ],
     },
     Schema {
@@ -870,6 +891,10 @@ impl GoWire for RoutinesDefinition {
 }
 impl GoWire for ScreenDefinition {
     const GO_TYPE: &'static str = "ScreenDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ScreenBlocker {
+    const GO_TYPE: &'static str = "ScreenBlocker";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for TranscriptDefinition {

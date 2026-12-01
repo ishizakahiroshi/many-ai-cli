@@ -25,35 +25,32 @@ pub fn composer_signals(provider: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub(super) fn blocker(provider: &str, collapsed: &str) -> Option<&'static str> {
-    let signals: &[&str] = match provider {
-        "codex" => &[
-            "Doyoutrustthecontentsofthisdirectory",
-            "Updateavailable!",
-            "Pressentertocontinue",
-            "Trustthisfolder?Codexcanread",
-        ],
-        "claude" => &[
-            "Isthisaprojectyoucreatedoroneyoutrust?",
-            "Yes,Itrustthisfolder",
-            "AllowexternalCLAUDE.mdfileimports?",
-        ],
-        _ => &[],
-    };
-    signals
-        .iter()
-        .copied()
-        .find(|signal| collapsed.contains(signal))
+/// The first declared blocker (`screen.blockers`) on the screen, as its
+/// whitespace-free text.
+pub(super) fn blocker(provider: &str, collapsed: &str) -> Option<String> {
+    crate::profile::declared::with_declared(provider, |def| {
+        def.screen.as_ref().and_then(|screen| {
+            screen
+                .blockers
+                .iter()
+                .map(|blocker| collapse_whitespace(&blocker.text))
+                .find(|text| !text.is_empty() && collapsed.contains(text.as_str()))
+        })
+    })
+    .flatten()
 }
 
-pub(super) fn folder_trust(signal: &str) -> bool {
-    matches!(
-        signal,
-        "Doyoutrustthecontentsofthisdirectory"
-            | "Trustthisfolder?Codexcanread"
-            | "Isthisaprojectyoucreatedoroneyoutrust?"
-            | "Yes,Itrustthisfolder"
-    )
+/// Whether the blocker `signal` of `provider` asks to trust the folder.
+pub(super) fn folder_trust(provider: &str, signal: &str) -> bool {
+    crate::profile::declared::with_declared(provider, |def| {
+        def.screen.as_ref().is_some_and(|screen| {
+            screen
+                .blockers
+                .iter()
+                .any(|b| b.folder_trust && collapse_whitespace(&b.text) == signal)
+        })
+    })
+    .unwrap_or(false)
 }
 
 pub(super) fn contains_composer(provider: &str, collapsed: &str) -> bool {
@@ -85,7 +82,7 @@ pub(super) fn echo_visible(collapsed: &str, marker: &str) -> bool {
 /// `screen.composer_prefix` / `screen.composer_end_markers`. `None` when the
 /// provider declares no prefix or the input line is not on the screen.
 pub(super) fn composer_text(provider: &str, lines: &[String]) -> Option<String> {
-    let (prefix, ends) = crate::profile::declared::with_declared(provider, |def| {
+    let (prefix, ends, between) = crate::profile::declared::with_declared(provider, |def| {
         def.screen.as_ref().map(|s| {
             (
                 s.composer_prefix.clone(),
@@ -93,13 +90,18 @@ pub(super) fn composer_text(provider: &str, lines: &[String]) -> Option<String> 
                     .iter()
                     .map(|m| collapse_whitespace(m))
                     .collect::<Vec<_>>(),
+                s.composer_between_rules,
             )
         })
     })
     .flatten()?;
     let prefix = prefix.trim();
     if prefix.is_empty() {
-        return None;
+        return if between {
+            text_between_last_rules(lines)
+        } else {
+            None
+        };
     }
     let start = lines
         .iter()
@@ -119,6 +121,19 @@ pub(super) fn composer_text(provider: &str, lines: &[String]) -> Option<String> 
     Some(collapse_whitespace(&text))
 }
 
+/// The input area of a CLI that frames it with two rule lines.
+pub(super) fn text_between_last_rules(lines: &[String]) -> Option<String> {
+    let mut rules = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, line)| rule_line(line.trim()))
+        .map(|(index, _)| index);
+    let below = rules.next()?;
+    let above = rules.next()?;
+    Some(collapse_whitespace(&lines[above + 1..below].concat()))
+}
+
 fn rule_line(line: &str) -> bool {
     line.chars().all(|c| matches!(c, '─' | '━' | '═' | ' '))
         && line.chars().filter(|c| *c != ' ').count() >= 8
@@ -136,7 +151,7 @@ pub fn launch_arg_startup_screen(
     spawned_at: Timestamp,
     last_output: Option<Timestamp>,
     now: Timestamp,
-) -> Option<&'static str> {
+) -> Option<String> {
     let screen = collapse_whitespace(&lines.concat());
     if composer_signals(provider).is_empty()
         || screen.is_empty()
@@ -150,11 +165,12 @@ pub fn launch_arg_startup_screen(
     if let Some(signal) = blocker(provider, &screen) {
         return Some(signal);
     }
-    (now.duration_since(spawned_at).unwrap_or_default() >= Duration::from_secs(45)).then_some("")
+    (now.duration_since(spawned_at).unwrap_or_default() >= Duration::from_secs(45))
+        .then(String::new)
 }
 
-pub(super) fn blocked_detail(signal: &str) -> String {
-    if folder_trust(signal) {
+pub(super) fn blocked_detail(provider: &str, signal: &str) -> String {
+    if folder_trust(provider, signal) {
         format!(
             "child TUI is asking whether to trust its working folder ({signal}); the initial prompt was NOT delivered. Ask the user to open the child session and choose Yes (Codex: Trust and continue), then send the instructions again with orchestrate send"
         )

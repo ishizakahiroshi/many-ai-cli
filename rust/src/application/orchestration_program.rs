@@ -295,8 +295,7 @@ impl OrchestrationProgram {
                 spawned,
                 details.last_output_at,
                 now,
-            )
-            .map(str::to_owned),
+            ),
         )
     }
     pub async fn notify_relay_parent(

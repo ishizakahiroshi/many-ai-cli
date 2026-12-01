@@ -415,8 +415,7 @@ pub(super) async fn poll(owner: &OrchestrationProgram, now: Timestamp) -> Result
                 &details.snapshot.provider,
                 &screen,
             )
-            .unwrap_or("")
-            .to_owned();
+            .unwrap_or_default();
             let event = timer("startup_wait", 0, blocker);
             child.startup_wait_notified = true;
             timers.push(event);
