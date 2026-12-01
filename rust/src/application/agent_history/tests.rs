@@ -354,6 +354,39 @@ fn metadata_nearest_ignores_bad_candidates_and_refuses_claude_tie_codex_subsecon
     }
     assert!(discovery::structured_path(&f.paths, &identity).is_none());
 }
+#[tokio::test]
+async fn codex_chat_waits_for_own_rollout_when_other_threads_share_the_workspace() {
+    let f = fixture();
+    let binding = register(&f, "codex", 1304, "").await;
+    let identity = f.owner.identity(binding.session).unwrap();
+    let date = crate::proto::time::utc(now())
+        .unwrap()
+        .with_timezone(&chrono::Local);
+    let dir = Path::new(&identity.home_dir)
+        .join(".codex/sessions")
+        .join(date.format("%Y/%m/%d").to_string());
+    let rollout = |name: &str, stamp: &str, source: &str, parent: &str| {
+        let meta = json!({"type":"session_meta","payload":{
+            "cwd":identity.cwd,"timestamp":stamp,"thread_source":source,"parent_thread_id":parent
+        }});
+        let message = json!({"timestamp":stamp,"type":"event_msg","payload":{
+            "type":"user_message","message":name
+        }});
+        write(
+            &dir.join(format!("{name}.jsonl")),
+            &format!("{meta}\n{message}\n"),
+        );
+    };
+    rollout("previous", "2026-10-04T23:57:00Z", "user", "");
+    rollout("child", "2026-10-05T00:00:00Z", "subagent", "");
+    rollout("fork", "2026-10-05T00:00:01Z", "", "previous");
+    let chat = || f.owner.chat(binding.session, "", "", "").unwrap();
+    assert_eq!(chat()["messages"], json!([]));
+    rollout("current", "2026-10-05T00:00:02Z", "user", "");
+    let page = chat();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["messages"][0]["text"], "current");
+}
 #[derive(Deserialize)]
 struct OracleCase {
     name: String,

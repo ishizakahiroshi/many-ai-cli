@@ -110,6 +110,8 @@ struct Meta {
 struct Payload {
     cwd: String,
     timestamp: String,
+    thread_source: String,
+    parent_thread_id: String,
 }
 macro_rules! fields {($($name:literal=>$kind:literal),*)=>{&[$(Field{name:$name,kind:$kind}),*]};}
 const SCHEMAS: &[Schema] = &[
@@ -352,6 +354,11 @@ fn nearest(
                 continue;
             };
             let (cwd, stamp) = if kind == "HistoryCodexMeta" {
+                if !meta.payload.parent_thread_id.is_empty()
+                    || !matches!(meta.payload.thread_source.as_str(), "" | "user")
+                {
+                    continue;
+                }
                 (meta.payload.cwd, meta.payload.timestamp)
             } else {
                 if kind == "HistoryCommandMeta" && meta.kind != "session" {
@@ -362,10 +369,17 @@ fn nearest(
             if !cwds.iter().any(|own| same_path(&cwd, own)) {
                 continue;
             }
-            let Some(delta) = parse_rfc3339(&stamp)
-                .ok()
-                .and_then(|v| distance(v, started))
-            else {
+            let Ok(stamp) = parse_rfc3339(&stamp) else {
+                continue;
+            };
+            // A new Codex rollout may appear only after the first input. Never
+            // bind an older conversation while waiting for this one to appear.
+            let delta = if kind == "HistoryCodexMeta" {
+                stamp.duration_since(started).ok()
+            } else {
+                distance(stamp, started)
+            };
+            let Some(delta) = delta else {
                 continue;
             };
             if delta > Duration::from_secs(600) {
