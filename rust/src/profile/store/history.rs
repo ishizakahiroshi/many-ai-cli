@@ -23,23 +23,13 @@ fn revision_component(revision: &str) -> Result<()> {
     crate::files::safe_fs::basename(revision)
         .map_err(|_| StoreError::Invalid("invalid revision".into()))
 }
-fn merge_object(mut base: Value, overlay: Value) -> Value {
-    // The same recursive object/source replacement rule as registry::merge.
-    for (key, value) in overlay.as_object().expect("typed definition object") {
-        let slot = &mut base[key];
-        if key != "source" && slot.is_object() && value.is_object() {
-            *slot = merge_object(slot.take(), value.clone());
-        } else {
-            *slot = value.clone();
-        }
-    }
-    base
-}
 fn merged(base: &Definition, overlay: &Definition) -> Result<Definition> {
-    Ok(serde_json::from_value(merge_object(
-        serde_json::to_value(base)?,
-        serde_json::to_value(overlay)?,
-    ))?)
+    Ok(serde_json::from_value(
+        crate::core_provider_contract::merge_definition(
+            serde_json::to_value(base)?,
+            serde_json::to_value(overlay)?,
+        ),
+    )?)
 }
 fn validate_against(payload: &Definition, baseline: &Definition) -> Result<()> {
     let raw = to_go_json(&merged(baseline, payload)?)?;

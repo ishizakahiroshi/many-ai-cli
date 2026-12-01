@@ -2579,15 +2579,7 @@ pub const DEFAULT_LM_STUDIO_BASE_URL: &str = "http://localhost:1234";
 pub const DEFAULT_MODELS_SOURCE: &str = "https://raw.githubusercontent.com/ishizakahiroshi/many-ai-cli/main/resources/models/defaults.json";
 pub const DEFAULT_USAGE_LINK_SOURCE: &str = "https://raw.githubusercontent.com/ishizakahiroshi/many-ai-cli/main/resources/usage-links/defaults.json";
 pub const DEFAULT_INSTALL_LINK_SOURCE: &str = "https://raw.githubusercontent.com/ishizakahiroshi/many-ai-cli/main/resources/install-links/defaults.json";
-pub const BUILTIN_PROVIDER_IDS: &[&str] = &[
-    "claude",
-    "codex",
-    "copilot",
-    "cursor-agent",
-    "opencode",
-    "grok",
-    "command-code",
-];
+pub use crate::core_provider_contract::BUILTIN_PROVIDER_IDS;
 
 pub fn valid_usage_probe_model(raw: &str) -> bool {
     let value = raw.trim();

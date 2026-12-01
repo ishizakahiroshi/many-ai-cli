@@ -7,21 +7,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn embedded_definitions() -> Result<Vec<Definition>, serde_json::Error> {
-    let mut definitions = vec![];
-    for bytes in [
-        include_bytes!("../../assets/provider/manifests/claude.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/codex.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/copilot.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/cursor-agent.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/opencode.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/grok.json").as_slice(),
-        include_bytes!("../../assets/provider/manifests/command-code.json").as_slice(),
-    ] {
+    crate::core_provider_contract::embedded(|bytes| {
         let mut def = crate::proto::decode_wire::<Definition>(bytes)?;
         def.source.origin = ORIGIN_EMBEDDED.into();
-        definitions.push(def);
-    }
-    Ok(definitions)
+        Ok(def)
+    })
 }
 pub fn default_adapters() -> AdapterCatalog {
     let keys = [
@@ -164,7 +154,7 @@ impl Registry {
                             "explicit user definition replaces the legacy definition",
                         ));
                     }
-                    value = merge(old.clone(), value);
+                    value = crate::core_provider_contract::merge_definition(old.clone(), value);
                 }
                 let mut source = if definition.source.origin.is_empty() {
                     SourceRef::default()
@@ -267,17 +257,6 @@ impl Registry {
         registry.diagnostics = diagnostics;
         registry
     }
-}
-fn merge(mut base: Value, overlay: Value) -> Value {
-    for (key, value) in overlay.as_object().expect("definition object") {
-        let slot = &mut base[key];
-        if key != "source" && slot.is_object() && value.is_object() {
-            *slot = merge(slot.take(), value.clone());
-        } else {
-            *slot = value.clone();
-        }
-    }
-    base
 }
 pub(super) fn diag(code: &str, severity: &str, field: &str, message: &str) -> Diagnostic {
     Diagnostic {

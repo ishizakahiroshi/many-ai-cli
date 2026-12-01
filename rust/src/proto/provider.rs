@@ -14,15 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
-pub const BUILTIN_PROVIDER_IDS: &[&str] = &[
-    "claude",
-    "codex",
-    "copilot",
-    "cursor-agent",
-    "opencode",
-    "grok",
-    "command-code",
-];
+pub use crate::core_provider_contract::BUILTIN_PROVIDER_IDS;
 
 macro_rules! open_string {
     ($name:ident) => {

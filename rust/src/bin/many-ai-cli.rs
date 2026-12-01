@@ -190,7 +190,10 @@ async fn run() -> Result<(), String> {
             }
         }
         Command::Version => println!("{}", env!("MANY_AI_BUILD_VERSION")),
-        Command::Help => println!("{}\n\n{}", cli::USAGE, cli::TRAY_USAGE),
+        Command::Help => println!(
+            "{}\n\n  many-ai-cli provider inspect-core-receipt <run-id>  Read v1 NDJSON from stdin. Exit 0 on success, 1 otherwise.\n\n{}",
+            cli::USAGE, cli::TRAY_USAGE
+        ),
         Command::Serve(args) => {
             let options = main_program::ServeOptions::parse(&args)?;
             let context = main_program::MainContext::load(invocation.trial.as_ref())

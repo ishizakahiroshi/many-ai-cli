@@ -3,6 +3,17 @@ pub mod acp;
 pub mod assets;
 pub mod cli;
 pub mod config;
+macro_rules! embedded_manifest {
+    ($id:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/provider/manifests/",
+            $id,
+            ".json"
+        ))
+    };
+}
+mod core_provider_contract;
 pub mod process;
 pub mod proto;
 

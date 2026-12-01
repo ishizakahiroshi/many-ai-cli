@@ -10,6 +10,7 @@ USAGE
   many-ai-cli provider add --id <id> --command <executable> [options]   register a new AI CLI
   many-ai-cli provider add --definition <file.json> [options]           register one from a definition file
   many-ai-cli provider list                                             list every AI CLI
+  many-ai-cli provider inspect-core-receipt <run-id>                    read v1 NDJSON from stdin. Exit 0 on success, 1 on any other outcome or invalid receipt
   many-ai-cli provider remove <id>                                      remove one you registered
   many-ai-cli provider test <id> [--prompt <text>] [--timeout <sec>]    run its headless mode once, then list what it can do
   many-ai-cli provider backup list|verify|restore <id> ...              revision backups
