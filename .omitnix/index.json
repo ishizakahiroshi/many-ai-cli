@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "71472693db9400a6c9e4df89494b45a3152b22a2",
-    "dirty": false,
+    "commit": "9ffaa297ba9cf5dd8176280de19ceeb6d8ffc14c",
+    "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2180,
-    "analyzed": 1718,
+    "discovered": 2183,
+    "analyzed": 1720,
     "unresolved": 17,
     "unknown": 0,
-    "unclaimed": 445,
+    "unclaimed": 446,
     "skipped_by_config": 0
   },
   "files": [
@@ -29486,6 +29486,43 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/bin/core_contract/core_receipt.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Check a complete v1 NDJSON stream against the run the caller expected."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/bin/core_contract/stream-v1.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
       "path": "rust/src/bin/many-ai-cli-launcher.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -34099,6 +34136,35 @@
         "summary": {
           "state": "value",
           "value": "Fixed-Go child_permission.go: the same permission table drives disclosure"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/orchestration/core_framing.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
         },
         "authentication": {
           "state": "not_configured"

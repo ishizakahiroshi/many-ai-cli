@@ -1,0 +1,1 @@
+{"protocol_version":1,"max_stream_bytes":1048576,"terminal_event":"run_finished","start_event":"run_started","events":["run_started","assistant_delta","progress","permission_requested","permission_denied","usage","diagnostic","run_finished"],"outcomes":["success","needs_review","failed","canceled","timed_out","unknown"]}

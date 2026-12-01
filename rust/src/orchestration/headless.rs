@@ -20,7 +20,11 @@ use std::{
 use tokio::sync::broadcast::error::RecvError;
 
 pub const SESSION_ID_PLACEHOLDER: &str = "{{many-ai-cli:session-id}}";
-pub const MAX_LINE_BYTES: usize = 1 << 20;
+// Vendored from many-ai-core 6eb715a877241024cd7451607da21dd502a6a89d (src/framing.rs).
+// A published dependency can replace this pinned source after compatibility acceptance.
+#[path = "core_framing.rs"]
+mod core_framing;
+pub use core_framing::{LineFramer, MAX_LINE_BYTES};
 pub fn expand_prompt(prompt: &str, session_id: i64) -> String {
     prompt.replace(SESSION_ID_PLACEHOLDER, &session_id.to_string())
 }
@@ -446,63 +450,6 @@ fn open_raw_logs(raw: Option<&RawLogs>) -> (Option<File>, Option<File>, Vec<Stri
     let err = open(".stderr.log");
     (out, err, errors)
 }
-/// Go bufio.Reader's 64KiB ReadLine framing, including CR at a buffer boundary.
-/// Every piece is drained. A boundary CR can defer delivery by one reader chunk,
-/// so the reference's effective pending bound is MAX_LINE_BYTES + 64KiB - 1.
-#[derive(Default)]
-pub struct LineFramer {
-    pending: Vec<u8>,
-    chunk: Vec<u8>,
-}
-impl LineFramer {
-    pub fn push(&mut self, bytes: &[u8], mut on_line: impl FnMut(&[u8])) {
-        const READ_BUFFER: usize = 64 * 1024;
-        for &byte in bytes {
-            if byte == b'\n' {
-                if self.chunk.last() == Some(&b'\r') {
-                    self.chunk.pop();
-                }
-                self.pending.extend_from_slice(&self.chunk);
-                self.chunk.clear();
-                on_line(&self.pending);
-                self.pending.clear();
-            } else {
-                self.chunk.push(byte);
-                if self.chunk.len() == READ_BUFFER {
-                    // ReadLine unreads a trailing CR on ErrBufferFull; the next
-                    // fragment decides whether it is data or the CRLF delimiter.
-                    let cr = self.chunk.last() == Some(&b'\r');
-                    let end = self.chunk.len() - usize::from(cr);
-                    self.pending.extend_from_slice(&self.chunk[..end]);
-                    self.chunk.clear();
-                    if cr {
-                        self.chunk.push(b'\r');
-                    }
-                    if self.pending.len() >= MAX_LINE_BYTES {
-                        on_line(&self.pending);
-                        self.pending.clear();
-                    }
-                }
-            }
-        }
-    }
-    pub fn finish(&mut self, mut on_line: impl FnMut(&[u8])) {
-        self.pending.extend_from_slice(&self.chunk);
-        self.chunk.clear();
-        if !self.pending.is_empty() {
-            on_line(&self.pending);
-            self.pending.clear();
-        }
-    }
-    pub fn clear(&mut self) {
-        self.pending.clear();
-        self.chunk.clear();
-    }
-    pub fn pending_bytes(&self) -> usize {
-        self.pending.len() + self.chunk.len()
-    }
-}
-
 /// Resolve the caller's generated prefix before constructing RawLogs, if needed.
 pub fn raw_log_path(paths: &RuntimePaths, relative: &Path) -> io::Result<PathBuf> {
     paths.checked_child(Resource::Logs, relative)

@@ -1,3 +1,5 @@
+#[path = "core_contract/core_receipt.rs"]
+mod core_receipt;
 use many_ai_cli::{
     application::{launcher_program, main_program, runtime_context},
     cli::{self, Command},
@@ -72,6 +74,26 @@ async fn run() -> Result<(), String> {
         )
         .await
         .map_err(|error| error.to_string());
+    }
+    if command_args.first().map(String::as_str) == Some("provider")
+        && command_args.get(1).map(String::as_str) == Some("inspect-core-receipt")
+    {
+        use std::io::Read;
+        let [_, _, expected] = command_args else {
+            return Err("usage: many-ai-cli provider inspect-core-receipt <run-id>".into());
+        };
+        let mut text = String::new();
+        std::io::stdin()
+            .take(1_048_577)
+            .read_to_string(&mut text)
+            .map_err(|_| "invalid Core receipt")?;
+        let outcome = core_receipt::outcome(&text, expected)?;
+        println!("{}", serde_json::json!({"outcome": outcome}));
+        return if outcome == "success" {
+            Ok(())
+        } else {
+            Err("Core run requires review".into())
+        };
     }
     // Source custom aliases are resolved only after the known command lookup.
     let loaded = if command_args.first().is_some_and(|command| {
