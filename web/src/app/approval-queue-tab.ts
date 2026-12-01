@@ -12,6 +12,7 @@ import { apiFetch, showToast } from './util.js';
 import { safeClassToken } from './provider-icon.js';
 import { approvalHistoryTarget } from './approval-history-target.js';
 import { revealChatQuestion } from './chat-history.js';
+import { wasApprovedByApproveAll } from './approve-all.js';
 
 // 承認タブのバッジカウント更新
 function getApprovalTabBadgeEl() {
@@ -363,7 +364,8 @@ function appendApprovalHistorySection(pane: HTMLElement): void {
     const target = historyRowTarget(row);
     answer.textContent = pending
       ? t(target === 'gone' ? 'approval_history_pending_ended' : 'approval_history_pending')
-      : String(row?.selected_text || '').trim();
+      : String(row?.selected_text || '').trim()
+        + (wasApprovedByApproveAll(Number(row?.session_id) || 0, String(row?.sig || '')) ? t('approve_all_history_suffix') : '');
     li.appendChild(answer);
 
     if (target !== 'gone') {

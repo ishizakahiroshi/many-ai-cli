@@ -11,6 +11,7 @@ import { attachProjectPathPopover } from './project-group-path-popover.js';
 import { collectCardNotes, computeBaselines, type CardBaselines, type CardNote } from './session-card-notes.js';
 import { attachSessionCardPopover, hideSessionCardPopover, refreshSessionCardPopover } from './session-card-popover.js';
 import { STORAGE_SIDEBAR_PIN_MIGRATED_KEY, isTurnEndBellOff, setTurnEndBellOff, setUserPref } from './user-prefs.js';
+import { isApproveAllEverySession, isApproveAllOn, isApproveAllSessionOn, setApproveAll } from './approve-all.js';
 import { dismissSession, inputEl, requestSessionHistoryReset, restoreInputStateFor, saveInputStateFor, updateInputAffordance } from '../app.js';
 import { renderZeroSessionEmptyState } from './zero-session-empty-state.js';
 import { attachTerminal, claimPtyResizeOwnership, ensureTerminal, refitAndStickTerminalToBottomAfterLayoutSettles, refitAndStickTerminalToBottomSoon, revealApprovalPromptForSession, scrollTerminalToBottomSoon, syncLiveStatusLongproc, syncPtySizeToViewportAfterLayout, updateScrollLockBtn } from './terminal.js';
@@ -572,6 +573,18 @@ export function moveSessionToSiblingFront(id: number): void {
 // カードの ⋯ メニュー（右クリックも同じ）に載せる、このセッション固有の操作。
 // 以前はカード右上のボタンだったもの。出す条件はボタンだったときと同じ。
 export interface CardSessionAction { action: string; icon: string; label: string; run: () => void; }
+// 全部承認が効いているカードの印。セッションごとのオンなら押すとオフ、全体のオンだけなら
+// 説明だけ（全体は画面上部の帯と設定から切る。1 枚のカードから全体を切らない）。
+function approveAllBadgeHtml(s: any): string {
+  if (!isAIOrCustomProvider(String(s.provider || '')) || !isApproveAllOn(s.id)) return '';
+  if (isApproveAllSessionOn(s.id)) {
+    const tip = t('approve_all_card_badge');
+    return `<span class="card-approve-all" role="button" tabindex="0" data-tooltip="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">✅</span>`;
+  }
+  const tip = isApproveAllEverySession() ? t('approve_all_card_badge_all') : t('approve_all_card_badge');
+  return `<span class="card-approve-all" data-tooltip="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">✅</span>`;
+}
+
 export function cardSessionActions(s: any): CardSessionAction[] {
   const items: CardSessionAction[] = [];
   const isAI = isAIOrCustomProvider(String(s.provider || ''));
@@ -598,6 +611,15 @@ export function cardSessionActions(s: any): CardSessionAction[] {
       action: 'turn-end-bell', icon: muted ? '🔔' : '🔕',
       label: muted ? t('card_menu_bell_unmute') : t('card_menu_bell_mute'),
       run: () => { setTurnEndBellOff(s.id, !muted); renderSessionList(); },
+    });
+  }
+  // 全部承認（セッションごと）。状態は Hub が持ち、approve-all.ts が読み直して描き直す。
+  if (isAI) {
+    const on = isApproveAllSessionOn(s.id);
+    items.push({
+      action: 'approve-all', icon: '✅',
+      label: on ? t('approve_all_menu_off') : t('approve_all_menu_on'),
+      run: () => { void setApproveAll(s.id, !on); },
     });
   }
   items.push({ action: 'history-reset', icon: '↺', label: t('session_history_reset_tooltip'), run: () => requestSessionHistoryReset(s.id) });
@@ -919,7 +941,7 @@ let _sessionCardPointerActivatedAt = 0;
 let _sessionCardPointerActivatedId = null;
 
 function isSessionCardInteractiveTarget(target) {
-  return target?.closest?.('.card-actions, .card-branch, .card-bell-muted, .card-compact .card-children-toggle');
+  return target?.closest?.('.card-actions, .card-branch, .card-bell-muted, .card-approve-all, .card-compact .card-children-toggle');
 }
 
 function sessionCardTapMoveLimit() {
@@ -1489,9 +1511,9 @@ export function renderSessionList() {
       // 作業終了のベルは既定が ON なので、OFF のときだけ 🔕 を出す（押すと ON に戻る）。
       // 切り替えの入口は ⋯ メニューにもある。
       const bellMutedTip = t('turn_end_bell_off_tooltip');
-      const bellMutedHtml = isAIOrCustomProvider(String(s.provider || '')) && isTurnEndBellOff(s.id)
+      const bellMutedHtml = (isAIOrCustomProvider(String(s.provider || '')) && isTurnEndBellOff(s.id)
         ? `<span class="card-bell-muted" role="button" tabindex="0" data-tooltip="${escapeHtml(bellMutedTip)}" aria-label="${escapeHtml(bellMutedTip)}">🔕</span>`
-        : '';
+        : '') + approveAllBadgeHtml(s);
       const metaRow = `<div class="card-meta-row"><span class="card-meta-content"><span class="card-status-slot">${cardStatusRowHtml(s)}</span><span class="card-done-slot">${cardDoneHtml(s)}</span><span class="card-meta-extra">${metaExtra}</span></span><span class="card-ctx-slot">${cardCtxHtml(s)}</span>${bellMutedHtml}${childToggleHtml}${branchBadge}</div>`;
       // 状態は記号だけを表示し、名前は tooltip / aria-label へ残す。#N より前に置く
       // （#N の桁数はカードごとに違うため、後ろに置くとアイコンの横位置がカードごとにズレる。
@@ -1527,6 +1549,17 @@ export function renderSessionList() {
         });
       }
 
+      const approveAllEl = c.querySelector('.card-approve-all[role="button"]') as HTMLElement | null;
+      if (approveAllEl) {
+        const turnOff = (e: Event) => {
+          e.stopPropagation();
+          void setApproveAll(s.id, false);
+        };
+        approveAllEl.addEventListener('click', turnOff);
+        approveAllEl.addEventListener('keydown', (e: any) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); turnOff(e); }
+        });
+      }
       const bellMutedEl = c.querySelector('.card-bell-muted') as HTMLElement | null;
       if (bellMutedEl) {
         const unmute = (e: Event) => {

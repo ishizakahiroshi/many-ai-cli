@@ -1806,12 +1806,15 @@ pub struct ApprovalActionBinding {
     pub source_epoch: ApprovalSourceEpoch,
     pub sig: String,
 }
+/// `ApproveAll`: the person at the dashboard switched "approve all" on for the
+/// session (`approval::approve_all`); rechecked under the input lane before sending.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeActionOrigin {
     User,
     OneTap { nonce: String },
     Batch,
     Automatic { rule_id: String },
+    ApproveAll,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeActionSelection {

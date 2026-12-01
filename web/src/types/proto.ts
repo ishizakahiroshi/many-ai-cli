@@ -42,6 +42,8 @@ export type MessageType =
   | 'approval_state'
   | 'approval_snapshot'
 	| 'auto_approval_applied'
+  // 全部承認の切り替えが変わった（中身は無い。画面は /api/auto-approval/approve-all を読み直す）。
+  | 'approve_all_changed'
   | 'approval_patterns_updated'
   // AI CLI の登録が変わった。providers に id、reason に created/updated/disabled/removed/restored/reset/recovered。
   | 'providers_updated'

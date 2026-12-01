@@ -2,6 +2,7 @@
 use super::event_observer::EventWarning;
 use crate::{
     approval::{
+        approve_all::{self, ApproveAll},
         policy::{Decision, PolicyStore},
         shell_authority::CommandAuthority,
     },
@@ -13,7 +14,7 @@ use crate::{
         time::{Timestamp, format_go_rfc3339_layout},
     },
     storage::mask_secrets,
-    terminal::session::SessionEngine,
+    terminal::session::{LiveApproveAll, SessionEngine},
 };
 use serde::Serialize;
 use std::{
@@ -44,12 +45,27 @@ pub struct AuditRecord {
 }
 /// A real rotating writer is required; absence must never discard the audit.
 pub type AuditWriter = Arc<dyn Fn(&AuditRecord) -> io::Result<()> + Send + Sync>;
+/// Broadcast when an "approve all" switch changes; dashboards read the state again.
+pub const APPROVE_ALL_CHANGED: &str = "approve_all_changed";
+fn approve_all_decision(summary: &proto::ApprovalSummary) -> Decision {
+    let (allowed, reason) = if summary.risk == "high" {
+        (false, "危険度が high の確認は、全部承認でも人が答えます")
+    } else {
+        (true, "全部承認がオンです")
+    };
+    Decision {
+        allowed,
+        rule_id: approve_all::RULE_ID.into(),
+        reason: reason.into(),
+    }
+}
 struct Owners {
     core: Weak<SessionEngine>,
     effects: Weak<dyn CoreEffectSink>,
 }
 pub struct ApprovalRules {
     pub policy: Arc<PolicyStore>,
+    approve_all: Arc<ApproveAll>,
     history: Mutex<VecDeque<Candidate>>,
     owners: OnceLock<Owners>,
     tasks: HubTaskHandle,
@@ -82,6 +98,7 @@ impl ApprovalRules {
         }
         Arc::new(Self {
             policy,
+            approve_all: Arc::default(),
             history: Mutex::new(VecDeque::new()),
             owners: OnceLock::new(),
             tasks,
@@ -97,6 +114,59 @@ impl ApprovalRules {
         self.owners.set(Owners { core, effects }).map_err(|_| {
             SessionError::InvalidRequest("automatic approval owners already bound".into())
         })
+    }
+    /// The engine's send-time recheck for `NativeActionOrigin::ApproveAll`.
+    pub fn approve_all_check(&self) -> LiveApproveAll {
+        let switch = self.approve_all.clone();
+        Arc::new(move |session| switch.is_active(session.0))
+    }
+    pub fn approve_all_snapshot(&self) -> approve_all::Snapshot {
+        self.approve_all.snapshot()
+    }
+    /// The caller has already decided who may turn it on (the router requires
+    /// the dashboard's proof for `on`).
+    pub fn set_approve_all(&self, scope: approve_all::Scope, on: bool) {
+        if self.approve_all.set(scope, on) {
+            self.announce_approve_all();
+        }
+    }
+    /// Every switch off: the dashboard has been gone for the grace period.
+    pub fn clear_approve_all(&self) {
+        if self.approve_all.clear() {
+            self.announce_approve_all();
+        }
+    }
+    pub fn approve_all_session_ended(&self, session: LiveSessionId) {
+        if self.approve_all.session_ended(session.0) {
+            self.announce_approve_all();
+        }
+    }
+    /// Tells every dashboard to read the switches again; the message carries
+    /// no state of its own.
+    fn announce_approve_all(&self) {
+        let Some(owners) = self.owners.get() else {
+            return;
+        };
+        let (Some(core), Some(effects)) = (owners.core.upgrade(), owners.effects.upgrade()) else {
+            return;
+        };
+        let permit = match self.tasks.effect_permit() {
+            Ok(permit) => permit,
+            Err(error) => {
+                (self.warning)("approve all broadcast ownership", &error);
+                return;
+            }
+        };
+        let actions = core.broadcast_ui(proto::Message {
+            r#type: APPROVE_ALL_CHANGED.into(),
+            ..Default::default()
+        });
+        let warning = self.warning.clone();
+        drop(permit.start(async move {
+            if let Err(failure) = effects.apply(actions).await {
+                warning("approve all broadcast", &failure.error);
+            }
+        }));
     }
     pub fn history(&self) -> Vec<Candidate> {
         self.history
@@ -136,9 +206,14 @@ impl ApprovalRules {
                 &data.context,
             )
             .await;
+            // "Approve all" is the person's standing answer for the session; it
+            // does not consult the whitelist and only high risk waits for them.
+            let approve_all = self.approve_all.is_active(session.0);
             // Audit N08: without a heading nothing confirms that the extracted
             // line is what this prompt approves, so no rule is consulted.
-            let decision = if authority != CommandAuthority::Verified {
+            let decision = if approve_all {
+                approve_all_decision(&summary)
+            } else if authority != CommandAuthority::Verified {
                 Decision {
                     allowed: false,
                     rule_id: String::new(),
@@ -172,9 +247,16 @@ impl ApprovalRules {
                     history.pop_front();
                 }
             }
-            if !decision.allowed || !self.policy.enabled() {
+            if !decision.allowed || (!approve_all && !self.policy.enabled()) {
                 return Ok(false);
             }
+            let origin = if approve_all {
+                NativeActionOrigin::ApproveAll
+            } else {
+                NativeActionOrigin::Automatic {
+                    rule_id: decision.rule_id.clone(),
+                }
+            };
             // Reserve retained effect ownership before any irreversible send.
             let audit_timestamp = format_go_rfc3339_layout(
                 Timestamp::now(),
@@ -193,9 +275,7 @@ impl ApprovalRules {
                             sig: data.sig.clone(),
                         },
                         selection: NativeActionSelection::ApproveOnce,
-                        origin: NativeActionOrigin::Automatic {
-                            rule_id: decision.rule_id.clone(),
-                        },
+                        origin,
                     },
                     &permit.cancellation(),
                 )

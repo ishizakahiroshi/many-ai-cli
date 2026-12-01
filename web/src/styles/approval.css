@@ -1057,3 +1057,26 @@ body.close-left .action-collapse-btn { right: auto; left: calc(12px + var(--cont
 @media (max-width: 480px) {
   #action-bar.collapsed .action-qopt { max-width: 96px; }
 }
+
+/* 全部承認（app/approve-all.ts）。オンの間は画面上部に帯を出し、効いているカードに印を付ける。 */
+.approve-all-banner {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2100;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+.approve-all-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-approve-all { flex-shrink: 0; user-select: none; font-size: var(--fs-xs); line-height: 1.4; }
+.card-approve-all[role="button"] { cursor: pointer; }
+.card-approve-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

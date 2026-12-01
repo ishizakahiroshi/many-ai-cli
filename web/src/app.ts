@@ -11,6 +11,7 @@ import { apiFetch, cleanCopiedText, showToast } from './app/util.js';
 import { DEFAULT_VOICE_GRACE_SEC, STORAGE_APPROVAL_AUTO_SWITCH_KEY, STORAGE_AUTO_APPROVAL_ENABLED_KEY, STORAGE_HIGH_RISK_CONFIRMATION_MODE_KEY, STORAGE_MOBILE_VOICE_HINT_SHOWN_KEY, STORAGE_NOTIFY_SOUND_CUSTOM_KEY, _putUserPrefsNow, getDefaultTriggerPhrase, getDefaultWakeWordPhrase, setUserPref, setVoiceEngine } from './app/user-prefs.js';
 import { DOUBLE_SEND_GUARD_MS, actionBarFocusIdx, actionBarShownAt, activeSessionId, batchFreeText, approvalAutoSwitchQueue, autoDismissTimers, batchSelections, composeEndSendTimer, isComposing, lastDoSendAt, maybeAutoSwitchToNextApproval, pendingSend, removeApprovalAutoSwitchTarget, removeFromSessionOrder, sequentialChoiceCache, sessionInputState, sessions, set_actionBarFocusIdx, set_activeSessionId, set_composeEndSendTimer, set_isComposing, set_lastDoSendAt, set_pendingSend, terminals, forgetAllAnsweredApprovals, forgetAnsweredApprovals } from './app/state.js';
 import { activateSession, render, renderSessionList, switchSessionByTab } from './app/session-list.js';
+import { isApproveAllEverySession, onApproveAllChange, setApproveAll, useApproveAllConfirm } from './app/approve-all.js';
 import { orderSessions } from './app/state.js';
 import { projectKeyForSession } from './app/sidebar-tree.js';
 import { canFitTerminal, fitTerminalPreservingBottom, isTerminalAtBottom, refitActiveTerminalAfterLayout, refitAndStickTerminalToBottomAfterLayoutSettles, resumeTerminalBottomFollow, scrollTerminalToBottomSoon, sendResize, suppressPtyResizeForInputLayout, updateScrollLockBtn } from './app/terminal.js';
@@ -2352,6 +2353,19 @@ inputEl.addEventListener('blur', (e) => {
   if (autoApprovalInput) {
     autoApprovalInput.checked = localStorage.getItem(STORAGE_AUTO_APPROVAL_ENABLED_KEY) === '1';
     autoApprovalInput.addEventListener('change', () => setUserPref('approval.auto_approval_enabled', autoApprovalInput.checked));
+  }
+  // 全部承認（全セッション）。状態の正本は Hub。切り替えが断られたら（注意書きで「しない」・
+  // 画面の証明なし）チェックを Hub の状態へ戻す。
+  const approveAllInput = document.getElementById('approve-all-every-session-input') as HTMLInputElement | null;
+  const syncApproveAllInput = () => { if (approveAllInput) approveAllInput.checked = isApproveAllEverySession(); };
+  useApproveAllConfirm(appConfirm);
+  onApproveAllChange(() => { syncApproveAllInput(); renderSessionList(); });
+  if (approveAllInput) {
+    syncApproveAllInput();
+    approveAllInput.addEventListener('change', async () => {
+      await setApproveAll(0, approveAllInput.checked);
+      syncApproveAllInput();
+    });
   }
   const highRiskModeInput = document.getElementById('approval-high-risk-mode') as HTMLSelectElement | null;
   if (highRiskModeInput) {

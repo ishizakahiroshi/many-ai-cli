@@ -1364,6 +1364,27 @@ impl ServiceRouter {
                     }),
             );
         }
+        if request.path == super::auto_approval::APPROVE_ALL {
+            if let Err(error) = self.preflight(request, now) {
+                return Dispatch::response(error);
+            }
+            // Only the dashboard may turn "approve all" on; the Hub token alone
+            // (which a session's AI can reach) may not.
+            let epoch = self.core.as_ref().map(|core| core.auth_epoch());
+            let from_dashboard = self.ui_proof(request, now, epoch).is_some();
+            return Dispatch::response(
+                self.auto_approval
+                    .as_ref()
+                    .map(|owner| owner.handle_approve_all(request, from_dashboard))
+                    .unwrap_or_else(|| {
+                        Response::error(
+                            503,
+                            "auto_approval_unavailable",
+                            "automatic approval service is not initialized",
+                        )
+                    }),
+            );
+        }
         if request.path == "/api/info"
             || super::session_routes::READ_ROUTES.contains(&request.path.as_str())
         {
@@ -1961,6 +1982,7 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         }
         p if super::host_routes::methods(p).is_some() => super::host_routes::methods(p).unwrap(),
         super::auto_approval::STATUS | super::auto_approval::SIMULATE => &["GET"],
+        super::auto_approval::APPROVE_ALL => &["GET", "POST"],
         p if p == super::handoff_routes::PATH || p.starts_with(super::handoff_routes::PREFIX) => {
             super::handoff_routes::methods(p)
         }

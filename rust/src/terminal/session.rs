@@ -47,6 +47,8 @@ mod usage;
 pub const USER_TURN_MARKER: &[u8] = b"\x1b]47777;user-turn\x07";
 pub type LiveApprovalPolicy =
     Arc<dyn Fn(&str, &str, &proto::ApprovalSummary) -> bool + Send + Sync>;
+/// Whether "approve all" is still on for a session (`approval::approve_all`).
+pub type LiveApproveAll = Arc<dyn Fn(LiveSessionId) -> bool + Send + Sync>;
 pub type EngineWarningHandler = Arc<dyn Fn(&str, &SessionError) + Send + Sync>;
 pub type DetectedModelRoute = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type SubscriptionName = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
@@ -89,6 +91,8 @@ pub struct EngineOptions {
     pub approval_phrases: BTreeMap<String, Vec<String>>,
     /// Live policy lookup; absence means automatic approvals are disabled.
     pub approval_policy: Option<LiveApprovalPolicy>,
+    /// Live "approve all" lookup; absence means it is never on.
+    pub approve_all: Option<LiveApproveAll>,
     /// Transcript evidence for heading-style shell prompts (audit U23). Absence
     /// leaves such prompts unverified: only a person may approve them.
     pub pending_shell: Option<PendingShellLookup>,
@@ -124,6 +128,7 @@ impl Default for EngineOptions {
             idle_after: Duration::from_secs(3),
             approval_phrases: BTreeMap::new(),
             approval_policy: None,
+            approve_all: None,
             pending_shell: None,
             confirmation_executor: None,
             warning: Arc::new(|operation, error| eprintln!("session core {operation}: {error:?}")),

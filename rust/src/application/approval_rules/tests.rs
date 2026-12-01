@@ -114,6 +114,7 @@ impl Fixture {
         let core = Arc::new(SessionEngine::new(
             EngineOptions {
                 approval_policy: Some(rules.policy.live_callback()),
+                approve_all: Some(rules.approve_all_check()),
                 pending_shell,
                 ..Default::default()
             },
@@ -414,4 +415,154 @@ async fn heading_prompt_confirmed_by_transcript_is_still_auto_approved() {
         .unwrap();
     assert!(f.rules.try_apply(id, &record).await.unwrap());
     assert!(f.transport.0.load(Ordering::SeqCst) > 0);
+}
+
+// "Approve all" (approval::approve_all): the person's standing answer for a
+// session. The automatic approval setting is off and no rule exists in these
+// tests, so only the switch decides.
+use crate::approval::approve_all::Scope;
+
+fn sent(f: &Fixture) -> usize {
+    f.transport.0.load(Ordering::SeqCst)
+}
+
+#[tokio::test(start_paused = true)]
+async fn approve_all_answers_a_prompt_no_rule_could_confirm() {
+    // Without a heading nothing confirms the command (audit N08): a rule never
+    // acts on this prompt, but the person's switch does.
+    let f = Fixture::new(false);
+    let (id, record) = f.inline_candidate("npm install left-pad").await;
+    assert_ne!(record.data().summary.risk, "high");
+    assert!(!f.rules.try_apply(id, &record).await.unwrap());
+    assert_eq!(sent(&f), 0);
+    f.rules.set_approve_all(Scope::Session(id.0), true);
+    assert!(f.rules.try_apply(id, &record).await.unwrap());
+    assert!(sent(&f) > 0);
+    assert!(f.core.details(id).unwrap().approval.record.is_none());
+    f._owner.drain_effects().await;
+    let audit = f.audit.lock().unwrap();
+    assert_eq!(audit.len(), 1);
+    let parsed: serde_json::Value = serde_json::from_str(&audit[0]).unwrap();
+    assert_eq!(parsed["rule_id"], "approve-all");
+    assert_eq!(parsed["command"], "npm install left-pad");
+}
+
+#[tokio::test(start_paused = true)]
+async fn approve_all_answers_a_heading_prompt_whose_whole_command_is_unconfirmed() {
+    let f = Fixture::build(false, Arc::new(Sink), None);
+    let (id, record) = f.heading_candidate(&["cargo test", "--workspace"]).await;
+    f.rules.set_approve_all(Scope::AllSessions, true);
+    assert!(f.rules.try_apply(id, &record).await.unwrap());
+    assert!(sent(&f) > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn approve_all_leaves_a_high_risk_prompt_to_the_person() {
+    let f = Fixture::new(false);
+    let (id, record) = f.inline_candidate("rm -rf build").await;
+    assert_eq!(record.data().summary.risk, "high");
+    f.rules.set_approve_all(Scope::AllSessions, true);
+    assert!(!f.rules.try_apply(id, &record).await.unwrap());
+    assert_eq!(sent(&f), 0);
+    assert!(f.core.details(id).unwrap().approval.record.is_some());
+    let last = f.rules.history().pop().unwrap();
+    assert!(!last.decision.allowed);
+    assert_eq!(last.decision.rule_id, "approve-all");
+}
+
+#[tokio::test(start_paused = true)]
+async fn approve_all_for_one_session_does_not_answer_another() {
+    let f = Fixture::new(false);
+    let (first, _) = f.inline_candidate("npm test").await;
+    let (second, record) = f.inline_candidate("npm test").await;
+    assert_ne!(first, second);
+    f.rules.set_approve_all(Scope::Session(first.0), true);
+    assert!(!f.rules.try_apply(second, &record).await.unwrap());
+    assert_eq!(sent(&f), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_engine_sends_nothing_for_approve_all_once_it_is_off() {
+    // The switch can turn off between the decision and the send (the person,
+    // or the dashboard being gone); the engine checks again under the lane.
+    let f = Fixture::new(false);
+    let (id, record) = f.inline_candidate("npm test").await;
+    let details = f.core.details(id).unwrap();
+    let data = record.data();
+    let request = NativeActionRequest {
+        binding: ApprovalActionBinding {
+            session: details.binding,
+            candidate_key: data.candidate.key.clone(),
+            source_epoch: data.candidate.source_epoch,
+            sig: data.sig.clone(),
+        },
+        selection: NativeActionSelection::ApproveOnce,
+        origin: NativeActionOrigin::ApproveAll,
+    };
+    let refused = f
+        .core
+        .prepare_and_send(request.clone(), &TaskCancellation::default())
+        .await;
+    assert!(matches!(refused, Err(ApprovalActionError::PolicyChanged)));
+    assert_eq!(sent(&f), 0);
+    f.rules.set_approve_all(Scope::Session(id.0), true);
+    let action = f
+        .core
+        .prepare_and_send(request, &TaskCancellation::default())
+        .await
+        .unwrap();
+    assert!(sent(&f) > 0);
+    f.core.release(action);
+}
+
+#[tokio::test(start_paused = true)]
+async fn approve_all_turns_on_only_from_the_dashboard_and_off_from_anyone() {
+    use crate::hub::{auto_approval::AutoApprovalHttp, http::Request};
+    let f = Fixture::new(false);
+    let http = AutoApprovalHttp::new(f.rules.clone());
+    let post = |body: &str| Request {
+        method: "POST".into(),
+        path: crate::hub::auto_approval::APPROVE_ALL.into(),
+        body: body.as_bytes().to_vec(),
+        ..Default::default()
+    };
+    let json = |response: crate::hub::http::Response| {
+        (
+            response.status,
+            serde_json::from_slice::<serde_json::Value>(&response.body).unwrap(),
+        )
+    };
+    // The Hub token alone (an AI inside a session can reach it) cannot turn it on.
+    let (status, body) = json(http.handle_approve_all(&post(r#"{"on":true}"#), false));
+    assert_eq!(status, 403);
+    assert_eq!(body["error"], "dashboard_required");
+    assert!(!f.rules.approve_all_snapshot().all_sessions);
+    let (status, body) =
+        json(http.handle_approve_all(&post(r#"{"session_id":7,"on":true}"#), true));
+    assert_eq!(status, 200);
+    assert_eq!(body["sessions"], serde_json::json!([7]));
+    assert_eq!(body["all_sessions"], false);
+    assert_eq!(body["absence_grace_sec"], 60);
+    let (status, body) =
+        json(http.handle_approve_all(&post(r#"{"session_id":7,"on":false}"#), false));
+    assert_eq!(status, 200);
+    assert_eq!(body["sessions"], serde_json::json!([]));
+    for bad in [
+        r#"{"session_id":-1,"on":true}"#,
+        r#"{"on":"yes"}"#,
+        "",
+        r#"{"on":true,"x":1}"#,
+    ] {
+        assert_eq!(
+            http.handle_approve_all(&post(bad), true).status,
+            400,
+            "{bad}"
+        );
+    }
+    let get = Request {
+        method: "GET".into(),
+        path: crate::hub::auto_approval::APPROVE_ALL.into(),
+        ..Default::default()
+    };
+    assert_eq!(http.handle_approve_all(&get, false).status, 200);
 }

@@ -182,8 +182,14 @@ impl ApprovalActions for SessionEngine {
                         }
                         // Audit U23: rules, batches and one-tap links never approve
                         // a heading prompt whose whole command is not confirmed.
+                        // "Approve all" is the person's own standing answer for
+                        // the session, like the CLI's own skip mode: it approves
+                        // unconfirmed prompts too, and only high risk waits.
                         if authority == CommandAuthority::Unverified
-                            && !matches!(request.origin, NativeActionOrigin::User)
+                            && !matches!(
+                                request.origin,
+                                NativeActionOrigin::User | NativeActionOrigin::ApproveAll
+                            )
                         {
                             return Err(ApprovalActionError::UnverifiedCommand);
                         }
@@ -235,6 +241,18 @@ impl ApprovalActions for SessionEngine {
                     .approval_policy
                     .as_ref()
                     .is_some_and(|p| p(rule_id, &cwd, &summary))
+            {
+                self.release(action);
+                return Err(ApprovalActionError::PolicyChanged);
+            }
+            // Turned off (by the person, or by the dashboard being gone) after
+            // the prompt was seen: nothing is sent.
+            if matches!(request.origin, NativeActionOrigin::ApproveAll)
+                && !self
+                    .options
+                    .approve_all
+                    .as_ref()
+                    .is_some_and(|active| active(request.binding.session.session))
             {
                 self.release(action);
                 return Err(ApprovalActionError::PolicyChanged);
@@ -292,7 +310,10 @@ impl ApprovalActions for SessionEngine {
                 s.with_stall_clock(s.update_message(), entered),
             ));
         }
-        if matches!(action.origin, NativeActionOrigin::Automatic { .. }) {
+        if matches!(
+            action.origin,
+            NativeActionOrigin::Automatic { .. } | NativeActionOrigin::ApproveAll
+        ) {
             // Priming broadcasts were queued before the ordered application
             // observer could make its automatic decision. Remove only this
             // candidate's unflushed open; retain all earlier ledger closures

@@ -12,6 +12,16 @@ Release artifacts are published at
 
 ### Added
 
+- **Approve all.** While you are at your desk, the Hub answers every approval
+  prompt of the sessions you choose (a card's right-click menu) or of all
+  sessions (Settings → Approval Buttons) with "approve once", like each AI's
+  own skip-permissions mode. High-risk prompts still wait for your answer;
+  risk is judged from the text on the screen, so a prompt whose full
+  content cannot be confirmed may let a dangerous action through. Only a
+  dashboard operation can turn it on (a request with the Hub token alone is
+  refused), it lives only in Hub memory, and it turns off when no dashboard
+  is open for 1 minute. A banner shows while it is on, and the approval
+  history marks answers it gave on this page. ACP providers are excluded.
 - On desktop, use **Position** next to the sidebar's add-tab button to move the whole tab bar above, below, or to either side of the session cards. Settings → Layout offers the same choice.
 - **`many-ai-cli orchestrate close --role <role> [--id <child session id>]`**
   lets a conductor close its own child, even while it is working (the newest

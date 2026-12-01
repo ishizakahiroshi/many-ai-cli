@@ -177,6 +177,7 @@ async fn only_a_person_answers_the_permission_of_an_acp_session() {
         NativeActionOrigin::Automatic {
             rule_id: "r".into(),
         },
+        NativeActionOrigin::ApproveAll,
     ] {
         let result = core
             .prepare_and_send(

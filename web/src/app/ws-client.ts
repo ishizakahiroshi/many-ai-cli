@@ -4,6 +4,7 @@ import { noteSessionListTurnEnd, preserveSessionListSelection } from './session-
 import { t } from '../i18n.js';
 import { PROVIDERS_UPDATED_EVENT, providersUpdatedDetail } from './providers-updated.js';
 import { showToast, token, webSocketTicketQuery } from './util.js';
+import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
 import { dismissSession, removeLocalSession, requestSessionDismiss, resetAllLocalSessionHistory, resetLocalSessionHistory, updateInputAffordance } from '../app.js';
@@ -301,6 +302,8 @@ export function _connectWs() {
     }
     _wsRetryDelay = 500; // 再接続成功でバックオフリセット
     _lastMsgAt = Date.now();
+    // 全部承認は Hub のメモリにだけあり、Hub の起動し直しや 1 分の不在で消える。つなぐたびに読み直す。
+    void refreshApproveAll();
     // 切断中に他 UI が PTY をリサイズしている可能性があるため、
     // 「この寸法は通知済み」の記録は捨てて再送を許す。
     forgetSentPtySize();
@@ -536,7 +539,17 @@ export function _connectWs() {
 
   if (m.type === 'auto_approval_applied') {
     const command = String(m.approval_summary?.command || '').trim();
+    if (m.text === APPROVE_ALL_RULE_ID) {
+      noteApproveAllApplied(Number(m.session_id) || 0, String(m.approval_sig || ''));
+      showToast(t('approve_all_applied_toast', { command: command || `#${m.session_id}` }));
+      return;
+    }
     showToast(command ? `自動承認: ${command}` : 'ホワイトリストで自動承認しました');
+    return;
+  }
+
+  if (m.type === 'approve_all_changed') {
+    void refreshApproveAll();
     return;
   }
 

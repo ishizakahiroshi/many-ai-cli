@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "e3f519c7b7464a35697a8dd79582e411f4adc845",
+    "commit": "2d9e61c1f2c37db4cf4ad8e9908b0bc2dd0aa453",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2164,
-    "analyzed": 1702,
+    "discovered": 2167,
+    "analyzed": 1705,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -23885,6 +23885,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/main_program/approve_all_guard.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Turns every \"approve all\" switch off once no dashboard has been attached"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/application/main_program/banner.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -28505,6 +28534,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/approval/approve_all.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "\"Approve all\": while a person sits at the dashboard, the Hub answers every"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/approval/detect.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -30633,7 +30691,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Read-only automatic approval status and source history simulation."
+          "value": "Read-only automatic approval status and source history simulation, and the"
         },
         "authentication": {
           "state": "not_configured"
@@ -45008,6 +45066,36 @@
         "summary": {
           "state": "value",
           "value": "--- ESM imports (generated) ---"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/approve-all.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "全部承認（Hub の rust/src/approval/approve_all.rs）。画面の前にいる人が、選んだセッション"
         },
         "authentication": {
           "state": "not_configured"

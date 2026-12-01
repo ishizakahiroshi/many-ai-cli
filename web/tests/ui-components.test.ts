@@ -33,7 +33,7 @@ test('non-suru verbs use grammatical forms; shutdown choices remain distinct', (
   expect(confirmationLabels('stopHub').accept).toBe('Hubのみ停止する');
 });
 test('all shared actions resolve in every shipped locale at call time', () => {
-  const actions: ConfirmationAction[] = ['update','delete','save','stop','stopAll','stopHub','reset','revoke','disconnect','close','continue','restore','launch','push','pull','disable','clear','remove','approve','retrieve','add','send','move','discard','overwrite','import','export','install','edit','copy'];
+  const actions: ConfirmationAction[] = ['update','delete','save','stop','stopAll','stopHub','reset','revoke','disconnect','close','continue','restore','launch','push','pull','disable','enable','clear','remove','approve','retrieve','add','send','move','discard','overwrite','import','export','install','edit','copy'];
   for (const lang of ['ja', 'en', 'vi'] as const) {
     locale(lang);
     for (const action of actions) {

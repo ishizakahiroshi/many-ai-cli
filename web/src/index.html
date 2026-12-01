@@ -594,6 +594,14 @@
           </div>
           <div class="settings-note">low リスクかつ <code>~/.many-ai-cli/auto-approval.yaml</code> のホワイトリストに一致する承認だけを処理します。対象は Claude Code の Bash の承認（Hub がコマンドの全文を確かめられたもの）だけです。ほかの CLI の承認と、秘密らしい値・括弧・コメント・改行を含むコマンドは手動確認です。破壊操作・外部送信は常に手動確認です。</div>
           <div class="settings-row">
+            <span class="settings-label" data-i18n="settings_approve_all_label">全部承認（全セッション）</span>
+            <label class="approval-toggle">
+              <input type="checkbox" id="approve-all-every-session-input">
+              <span class="approval-toggle-slider"></span>
+            </label>
+          </div>
+          <div class="settings-note" data-i18n="settings_approve_all_desc">オンの間、各セッションの承認の確認に Hub が「1回だけ許可」を返します。危険度が high の確認だけは止まります。セッションごとの切り替えは、カードの右クリックメニューから行います。画面が 1 分なくなるか、Hub を起動し直すとオフになります。</div>
+          <div class="settings-row">
             <label class="settings-label" for="approval-high-risk-mode">高リスク承認</label>
             <select id="approval-high-risk-mode" class="ui-input settings-select">
               <option value="hold">1.2秒長押し（推奨）</option>

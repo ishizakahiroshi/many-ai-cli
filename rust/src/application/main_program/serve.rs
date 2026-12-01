@@ -36,6 +36,8 @@ use std::{
     sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
+#[path = "approve_all_guard.rs"]
+mod approve_all_guard;
 #[path = "idle.rs"]
 mod idle;
 #[path = "info.rs"]
@@ -612,6 +614,7 @@ impl HubComposition {
                 token_statusbar: config.user_prefs.token_statusbar.enabled.unwrap_or(true),
                 warning: warning.clone(),
                 approval_policy: Some(approval_rules.policy.live_callback()),
+                approve_all: Some(approval_rules.approve_all_check()),
                 pending_shell: Some(crate::application::session_workers::pending_shell::lookup(
                     paths.clone(),
                 )),
@@ -1557,6 +1560,10 @@ impl HubComposition {
             self.dependencies.tasks.clone(),
             self.warning.clone(),
         );
+        let approve_all_guard = approve_all_guard::ApproveAllGuard::start(
+            self.dependencies.core.clone(),
+            self.dependencies.approval_rules.clone(),
+        );
         let pid = i64::from(std::process::id());
         if self
             .ledger
@@ -1664,6 +1671,7 @@ impl HubComposition {
         relay_guard.stop_and_join().await;
         orchestration_guard.stop_and_join().await;
         idle_guard.stop_and_join().await;
+        approve_all_guard.stop_and_join().await;
         websockets.shutdown_and_drain().await;
         self.owner.cancel_requests().map_err(session_error)?;
         if tokio::time::timeout(Duration::from_secs(10), self.owner.drain_requests())

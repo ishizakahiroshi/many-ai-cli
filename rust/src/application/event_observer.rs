@@ -585,6 +585,9 @@ impl OrderedEventObserver for ApplicationEventObserver {
                     Ok(())
                 }
                 CoreEvent::Ended { binding, end } => {
+                    if let Some(rules) = &self.approval_rules {
+                        rules.approve_all_session_ended(binding.session);
+                    }
                     if let Some(board) = &self.board {
                         board.session_ended(binding.session, &end.declared_state);
                     }

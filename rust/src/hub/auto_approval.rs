@@ -1,10 +1,22 @@
-//! Read-only automatic approval status and source history simulation.
-use super::http::{Request, Response, require_method};
+//! Read-only automatic approval status and source history simulation, and the
+//! "approve all" switches (`approval::approve_all`).
+use super::http::{JSON_BODY_LIMIT, Request, Response, require_method};
 use crate::application::approval_rules::{ApprovalRules, Candidate};
+use crate::approval::approve_all::{ABSENCE_GRACE, Scope};
 use crate::approval::policy::Policy;
+use serde::Deserialize;
 use std::sync::Arc;
 pub const STATUS: &str = "/api/auto-approval/status";
 pub const SIMULATE: &str = "/api/auto-approval/simulate";
+pub const APPROVE_ALL: &str = "/api/auto-approval/approve-all";
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveAllRequest {
+    /// Absent or 0: every session (including ones started later).
+    #[serde(default)]
+    session_id: i64,
+    on: bool,
+}
 pub struct AutoApprovalHttp {
     rules: Arc<ApprovalRules>,
 }
@@ -32,6 +44,47 @@ impl AutoApprovalHttp {
         } else {
             simulation(&policy, self.rules.history(), &request.query("n"))
         })
+    }
+    /// `from_dashboard` is true only when the router verified the dashboard's
+    /// proof (signed UI cookie and same-origin request). A program holding the
+    /// Hub token, such as an AI inside a session, can read the switches and
+    /// turn them off, but never on.
+    pub fn handle_approve_all(&self, request: &Request, from_dashboard: bool) -> Response {
+        if let Err(error) = require_method(request, &["GET", "POST"]) {
+            return error;
+        }
+        if request.method == "POST" {
+            let body = &request.body[..request.body.len().min(JSON_BODY_LIMIT)];
+            let Ok(change) = serde_json::from_slice::<ApproveAllRequest>(body) else {
+                return Response::error(400, "bad_request", "invalid json");
+            };
+            if change.session_id < 0 {
+                return Response::error(400, "bad_request", "session_id must not be negative");
+            }
+            if change.on && !from_dashboard {
+                return Response::error(
+                    403,
+                    "dashboard_required",
+                    "approve all can be turned on only from the dashboard",
+                );
+            }
+            let scope = match change.session_id {
+                0 => Scope::AllSessions,
+                id => Scope::Session(id),
+            };
+            self.rules.set_approve_all(scope, change.on);
+        }
+        let snapshot = self.rules.approve_all_snapshot();
+        Response::json(
+            200,
+            &serde_json::json!({
+                "ok": true,
+                "all_sessions": snapshot.all_sessions,
+                "sessions": snapshot.sessions,
+                "absence_grace_sec": ABSENCE_GRACE.as_secs(),
+            }),
+        )
+        .no_store()
     }
 }
 fn query_count(value: &str) -> isize {

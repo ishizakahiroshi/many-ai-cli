@@ -10,6 +10,7 @@ pub mod transcript;
 
 pub mod selection;
 
+pub mod approve_all;
 pub mod policy;
 pub mod suppression;
 pub mod text_question;
