@@ -151,6 +151,11 @@ def execution_counts(text: str) -> dict[str, int]:
             for index, key in enumerate(("passed", "failed", "ignored"))}
 
 
+def failed_test_lines(text: str) -> list[str]:
+    """Result lines of failed tests. Names only: their output stays in the artifact."""
+    return re.findall(r"^test .+ \.\.\. FAILED$", text, re.MULTILINE)
+
+
 def test_command(selectors: tuple[str, ...], test_filter: str, *, listing: bool = False,
                  ignored: bool = False) -> list[str]:
     command = ["cargo", "test", *CARGO, *selectors, "--no-fail-fast"]
@@ -191,7 +196,11 @@ def repeat_tests(groups: list[dict], repeat: int, env: dict[str, str], output: P
             result.update({"exit_code": code, "step": len(candidate.STEPS),
                            "status": "failed" if code else "passed"})
             try:
-                counts = execution_counts(path.read_text(encoding="utf-8"))
+                text = path.read_text(encoding="utf-8")
+                # The log names every failure, so reading the log alone cannot miss one.
+                for line in failed_test_lines(text):
+                    print(line, flush=True)
+                counts = execution_counts(text)
                 result["counts"] = counts
                 if (counts["passed"] + counts["failed"] != len(group["selected_tests"])
                         or counts["ignored"] != len(group["ignored_tests"])):

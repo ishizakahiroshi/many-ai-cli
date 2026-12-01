@@ -208,7 +208,8 @@ class WindowsCheckTests(unittest.TestCase):
                         code = 7
                     ignored = len(names) if ignored_only else 0
                     passed = len(names) - ignored - (1 if code else 0) + count_delta
-                    text = f"test result: {'FAILED' if code else 'ok'}. {passed} passed; {1 if code else 0} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+                    text = f"test {names[0]} ... FAILED\n" if code else f"test {names[0]} ... ok\n"
+                    text += f"test result: {'FAILED' if code else 'ok'}. {passed} passed; {1 if code else 0} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
             elif failure == tuple(command):
                 code = 9
             log.write_text("synthetic original failure\n" if code else text, encoding="utf-8")
@@ -264,6 +265,14 @@ class WindowsCheckTests(unittest.TestCase):
         self.assertTrue(all(any(group["id"] == "doctests" for group in item["groups"]) for item in receipt["repeats"]))
         failed_step = next(step for step in receipt["validation_steps"] if step["exit_code"] == 7)
         self.assertIn("synthetic original failure", (output / failed_step["log"]).read_text())
+
+    def test_failed_test_names_reach_the_log_and_passing_ones_do_not(self):
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            code, *_ = self.run_synthetic("appserver", 2, ("appserver", 1))
+        self.assertEqual(code, 1)
+        name = ci.REQUIRED_TESTS["appserver"][0]
+        self.assertEqual(log.getvalue().count(f"test {name} ... FAILED\n"), 1)
+        self.assertNotIn("... ok", log.getvalue())
 
     def test_ignored_only_and_execution_mismatch_cannot_pass(self):
         for options in ({"ignored_only": True}, {"count_delta": 1}):
