@@ -956,7 +956,10 @@ mod tests {
         };
         assert_eq!(
             change("claude"),
-            Some((r"Set model to ([^\r\n]+)".to_owned(), true))
+            Some((
+                r"Set model to (.+?)(?:\s*and\s*saved|[\x{276F}\x{23BF}\r\n]|$)".to_owned(),
+                true
+            ))
         );
         assert_eq!(
             change("codex"),

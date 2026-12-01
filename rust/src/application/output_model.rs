@@ -19,6 +19,14 @@ fn re(pattern: &'static str) -> &'static Regex {
 fn trim(s: &str) -> &str {
     s.trim_matches(|c:char|matches!(c,'\t'..='\r'|' '|'\u{85}'|'\u{a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'))
 }
+/// A redraw moves the cursor without ending the line, so a capture can run into
+/// the rest of the screen. A model name never holds two spaces in a row.
+fn first_column(s: &str) -> &str {
+    trim(re(r"\s{2,}").split(trim(s)).next().unwrap_or(""))
+}
+fn fits_a_name(model: &str) -> bool {
+    model.chars().count() <= MODEL_MAX_CHARS
+}
 fn detected(model: &str, effort: &str) -> DetectedModel {
     DetectedModel {
         model: model.into(),
@@ -26,6 +34,8 @@ fn detected(model: &str, effort: &str) -> DetectedModel {
     }
 }
 pub const INITIAL_SCAN_MAX_BYTES: usize = 256 * 1024;
+/// A longer capture is screen text, not a model name.
+pub const MODEL_MAX_CHARS: usize = 80;
 pub fn initial_provider(provider: &str) -> bool {
     matches!(provider, "claude" | "codex" | "copilot" | "cursor-agent")
 }
@@ -79,15 +89,16 @@ pub fn change_with(
         return None;
     }
     let m = declared_re(pattern)?.captures(clean)?;
-    let value = trim(&m[1]);
+    let value = first_column(&m[1]);
     if value.is_empty() {
         return None;
     }
-    Some(if split_effort {
+    let found = if split_effort {
         split_claude(value)
     } else {
         detected(value, "")
-    })
+    };
+    fits_a_name(&found.model).then_some(found)
 }
 pub fn banner(provider: &str, cwd: &str, lines: &[String]) -> DetectedModel {
     match provider {
@@ -102,8 +113,8 @@ pub fn banner(provider: &str, cwd: &str, lines: &[String]) -> DetectedModel {
                     if rest.is_empty() {
                         continue;
                     }
-                    let result = split_claude(rest);
-                    if !result.model.is_empty() {
+                    let result = split_claude(first_column(rest));
+                    if !result.model.is_empty() && fits_a_name(&result.model) {
                         return result;
                     }
                 }
@@ -115,7 +126,10 @@ pub fn banner(provider: &str, cwd: &str, lines: &[String]) -> DetectedModel {
                     re(r"model:[ \t\n\f\r]+(.+?)[ \t\n\f\r]+/model to change").captures(line)
                 {
                     let name = trim(&m[1]);
-                    if !name.is_empty() && !name.eq_ignore_ascii_case("loading") {
+                    if !name.is_empty()
+                        && !name.eq_ignore_ascii_case("loading")
+                        && fits_a_name(name)
+                    {
                         return detected(name, "");
                     }
                 }

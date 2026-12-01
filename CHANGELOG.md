@@ -201,6 +201,11 @@ Release artifacts are published at
 
 ### Fixed
 
+- A model change line redrawn by the CLI no longer takes the rest of the screen
+  into the model name, which could put typed text into the session card and the
+  handoff records. A capture longer than 80 characters is ignored. Records
+  written earlier are not rewritten; they are removed after
+  `handoff.retention_days`.
 - Rows under **Past approvals** in the approval tab can now be clicked to open
   their session. A pending one shows its reply buttons; for earlier ones, the
   chat scrolls to that point. A row whose session has closed is not clickable,
