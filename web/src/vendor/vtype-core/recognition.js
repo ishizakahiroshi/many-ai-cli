@@ -8,6 +8,7 @@
 // It must also run inside a Chrome extension offscreen document (there is a `window`, but no
 // app DOM), so host globals are only read through the typed `host()` view below, and the
 // SpeechRecognition constructor can be injected.
+import { isJapaneseLang, removeJapaneseSpaces } from './japanese-spacing.js';
 function host() {
     return globalThis;
 }
@@ -227,6 +228,11 @@ function errorMessage(err) {
 function resolveLang(lang) {
     return typeof lang === 'function' ? lang() : lang;
 }
+function resolveFlag(flag, fallback) {
+    if (flag === undefined)
+        return fallback;
+    return typeof flag === 'function' ? flag() : flag;
+}
 export function createSpeechRecognizer(options) {
     const emitter = new Emitter();
     const resolved = resolveSupport(options);
@@ -374,7 +380,9 @@ export function createSpeechRecognizer(options) {
             }
             // Passed through unfiltered: voice.ts applied empty transcripts too (an empty final
             // result still ended the segment). Filtering, if wanted, is the caller's decision.
-            const transcript = result[0].transcript;
+            // The language is the one this instance was started with, not the one a later start uses.
+            const raw = result[0].transcript;
+            const transcript = resolveFlag(options.removeJapaneseSpaces, true) && isJapaneseLang(rec.lang) ? removeJapaneseSpaces(raw) : raw;
             diag.push(myId, 'result', { hasResult: true, transcriptLength: transcript.length });
             emitter.emit('result', {
                 recognitionId: myId,

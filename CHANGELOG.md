@@ -247,6 +247,12 @@ Release artifacts are published at
   chat view tabs now overlay the tab's top-right corner instead of taking
   space inside it, so neighboring tabs no longer shift when a badge appears
   or disappears.
+- Japanese voice input (browser engine) no longer puts a space between every
+  word (`音声 入力 テスト` now goes in as `音声入力テスト`, `GitHub の 設定` as
+  `GitHubの設定`), whichever recognition path Chrome used. Spaces between
+  words that are not Japanese (`Visual Studio Code`), full-width spaces and
+  line breaks stay, and other languages are unchanged. The fix comes from the
+  bundled `vtype-core` engine, which now does this by default.
 
 ### Security
 

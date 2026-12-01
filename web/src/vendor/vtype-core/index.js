@@ -16,6 +16,8 @@ normalizeVoiceErrorCode, classifyVoiceError, classifyVoiceErrorForDisplay, isSil
 // constants
 VOICE_DIAG_EVENT_LIMIT, VOICE_DIAG_STUCK_MS, VOICE_DIAG_HARD_TIMEOUT_EXTRA_MS, HOTWORD_RESTART_DELAY_MS, HOTWORD_REARM_DELAY_MS, HOTWORD_MIC_RELEASE_WAIT_MS, HOTWORD_STOP_SAFETY_MS, HOTWORD_FATAL_ERRORS, } from './recognition.js';
 export { createWhisperRecorder, buildTranscribeUrl, graceSecondsToSilenceMs, prepareBaseText, joinTranscript, encodeWavPcm16, WHISPER_TARGET_SAMPLE_RATE, WHISPER_MAX_RECORD_SECONDS, WHISPER_MIN_RECORD_MS, WHISPER_MIN_VOICED_MS, WHISPER_MIN_PEAK_RMS, WHISPER_STRONG_PEAK_RMS, WHISPER_VAD_RMS_THRESHOLD, WHISPER_MAX_AUTO_STOP_SILENCE_SEC, WHISPER_DEFAULT_AUTO_STOP_SILENCE_MS, WHISPER_ERROR_CODES, } from './whisper.js';
+export { INPUT_MODES, isInputMode, recognitionLangFor, MAX_REPLACEMENT_RULES, normalizeReplacementRules, applyReplacements, toKatakana, transformTranscript, transformTranscriptSync, } from './input-modes.js';
+export { isJapaneseLang, isJapaneseChar, removeJapaneseSpaces } from './japanese-spacing.js';
 /** Refusal code when the other engine holds (or is opening) the microphone. */
 export const ENGINE_BUSY = 'engine_busy';
 export function createVoiceInput(options) {

@@ -167,6 +167,19 @@ export interface SpeechRecognizerOptions extends SupportOptions {
      * it at construction, on every instance re-creation and right before start().
      */
     lang: string | (() => string);
+    /**
+     * Remove the half-width spaces that touch a Japanese character from every result, interim and
+     * final, when the recognition instance that produced it has a Japanese language (`ja` /
+     * `ja-*`): `音声 入力 テスト` -> `音声入力テスト`, `GitHub の 設定` -> `GitHubの設定`. Spaces between
+     * words that are not Japanese (`Visual Studio Code`), full-width spaces, line breaks and spaces
+     * at either end are kept. Other languages are never changed. Read on every result, so a
+     * function follows a setting without re-creating the recognizer.
+     *
+     * Default `true`: some recognition paths put a space between Japanese words, and the result is
+     * meant to be typed as Japanese. Pass `false` for the transcript exactly as Chrome delivers it
+     * (the behaviour before this option existed). See `removeJapaneseSpaces()` for the rule.
+     */
+    removeJapaneseSpaces?: boolean | (() => boolean);
     /** Defaults to VOICE_DIAG_STUCK_MS (20000). */
     stuckTimeoutMs?: number;
     /** Defaults to VOICE_DIAG_EVENT_LIMIT (80). */
@@ -200,7 +213,11 @@ export interface SpeechRecognizerResult {
      * final result that Chrome delivers after stop()). voice.ts applied those results too.
      */
     readonly isCurrent: boolean;
-    /** `results[resultIndex][0].transcript`, passed through as is (may be an empty string). */
+    /**
+     * `results[resultIndex][0].transcript` (may be an empty string). Passed through as is, except
+     * that with `removeJapaneseSpaces` on (the default) and a Japanese language the spaces that
+     * touch a Japanese character are removed.
+     */
     readonly transcript: string;
     readonly isFinal: boolean;
     readonly resultIndex: number;
