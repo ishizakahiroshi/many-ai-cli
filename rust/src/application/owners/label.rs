@@ -24,7 +24,8 @@ pub enum Reason {
     /// Some lines are recorded, others are not (an edit made outside the
     /// recorded tools, such as a script or a person).
     PartlyUnrecorded,
-    /// A line too large to read: likely a generated file.
+    /// A line, or an untracked file, too large to read: likely a generated
+    /// file.
     GeneratedSuspected,
     /// A record that names this file could not be read.
     UnreadableRecord,
@@ -42,7 +43,9 @@ impl Reason {
             Reason::PartlyUnrecorded => {
                 "some lines are recorded and others are not (a script or a person may have edited)"
             }
-            Reason::GeneratedSuspected => "a line is too large: possibly a generated file",
+            Reason::GeneratedSuspected => {
+                "a line or an untracked file is too large to read: possibly a generated file"
+            }
             Reason::UnreadableRecord => "a transcript record naming this file could not be read",
             Reason::ShortLinesOnly => "only blank or very short lines changed",
             Reason::Binary => "binary content",
@@ -160,6 +163,14 @@ pub fn label(hunk: &Hunk, records: Option<&FileRecords>, unreadable: bool, stale
     if missing > 0 {
         return unknown(Reason::PartlyUnrecorded);
     }
+    // The owner is the writer common to every evidence line (the intersection
+    // of each line's writers), not the union. Identical lines are recorded by
+    // many sessions over the retention period, mostly in edits long since
+    // committed; a union would call nearly every hunk with a common line mixed.
+    // The cost: when a line one session wrote is identical to a line the
+    // owner recorded elsewhere in the same file, and the owner's own lines
+    // sit in the same hunk, the whole hunk is the owner's. Whether the lines
+    // of one hunk can be told apart by position is left to a later version.
     let common = |key: fn(&Writer) -> Writer| -> BTreeSet<Writer> {
         let mut sets = candidates
             .iter()

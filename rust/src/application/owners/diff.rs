@@ -23,6 +23,9 @@ const OUTPUT_CAP: usize = 256 * 1024 * 1024;
 /// An untracked file above this is not read; its hunk is a generated-file
 /// suspect.
 pub const UNTRACKED_CAP: u64 = 8 * 1024 * 1024;
+/// Untracked files are read up to this many bytes in all; the files past it
+/// are not read and are generated-file suspects too.
+pub const UNTRACKED_TOTAL_CAP: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,11 +136,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Read the uncommitted changes of the work tree that holds `cwd`.
+/// Read the uncommitted changes of the work tree that holds `cwd`. Untracked
+/// files are read up to `untracked_total` bytes in all.
 pub async fn snapshot(
     git: &GitRunner,
     cwd: &Path,
     long_line: usize,
+    untracked_total: u64,
     cancel: &Cancellation,
 ) -> Result<Snapshot, String> {
     let root = git
@@ -192,9 +197,10 @@ pub async fn snapshot(
     let mut hunks = parse(&worktree, Area::Worktree, long_line);
     hunks.extend(parse(&index, Area::Index, long_line));
     let mut untracked = Vec::new();
+    let mut budget = untracked_total;
     for path in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let path = String::from_utf8_lossy(path).into_owned();
-        let hunk = untracked_hunk(&root, &path, long_line);
+        let hunk = untracked_hunk(&root, &path, long_line, &mut budget);
         fingerprint.update(path.as_bytes());
         fingerprint.update([0]);
         fingerprint.update(hunk.fingerprint.as_bytes());
@@ -249,7 +255,31 @@ fn hunk_fingerprint(hunk: &Hunk) -> String {
     hex(&hash.finalize()[..8])
 }
 
-fn untracked_hunk(root: &Path, path: &str, long_line: usize) -> Hunk {
+/// At most `cap` bytes of `file`; `Ok(None)` when it holds more.
+fn read_capped(file: &Path, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
+
+/// Stands for the content of a file that is not read.
+fn unread_digest(digest: &mut Sha256, meta: &std::fs::Metadata) {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    digest.update(format!("size:{} modified:{modified}", meta.len()).as_bytes());
+}
+
+/// One untracked file as a hunk. A symbolic link is not followed: like Git,
+/// its content is the text of its target. A regular file is read within
+/// `UNTRACKED_CAP` and what is left of `budget`; past either it is not read.
+/// Anything else (a folder, a device) is not read and counts as binary.
+fn untracked_hunk(root: &Path, path: &str, long_line: usize, budget: &mut u64) -> Hunk {
     let mut hunk = Hunk {
         path: path.to_owned(),
         area: Area::Worktree,
@@ -265,31 +295,51 @@ fn untracked_hunk(root: &Path, path: &str, long_line: usize) -> Hunk {
         fingerprint: String::new(),
     };
     let file = root.join(path);
-    let size = std::fs::symlink_metadata(&file)
-        .map(|m| m.len())
-        .unwrap_or(0);
     let mut digest = Sha256::new();
-    if size > UNTRACKED_CAP {
-        hunk.oversized = true;
-        digest.update(format!("size:{size}").as_bytes());
-    } else {
-        match std::fs::read(&file) {
-            Ok(bytes) if bytes.contains(&0) => {
-                hunk.binary = true;
-                digest.update(&bytes);
-            }
-            Ok(bytes) => {
-                digest.update(&bytes);
-                let text = String::from_utf8_lossy(&bytes);
-                for line in text.lines() {
-                    if line.len() > long_line {
-                        hunk.oversized = true;
-                    }
-                    hunk.added.push(line.trim_end_matches('\r').to_owned());
+    match std::fs::symlink_metadata(&file) {
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&file) {
+            Ok(target) => {
+                let target = target.to_string_lossy().into_owned();
+                digest.update(b"link:");
+                digest.update(target.as_bytes());
+                if target.len() > long_line {
+                    hunk.oversized = true;
                 }
+                hunk.added.push(target);
             }
             Err(_) => hunk.binary = true,
+        },
+        Ok(meta) if meta.is_file() => {
+            let cap = UNTRACKED_CAP.min(*budget);
+            let bytes = if meta.len() > cap {
+                Ok(None)
+            } else {
+                read_capped(&file, cap)
+            };
+            match bytes {
+                Ok(None) => {
+                    hunk.oversized = true;
+                    unread_digest(&mut digest, &meta);
+                }
+                Ok(Some(bytes)) => {
+                    *budget = budget.saturating_sub(bytes.len() as u64);
+                    digest.update(&bytes);
+                    if bytes.contains(&0) {
+                        hunk.binary = true;
+                    } else {
+                        let text = String::from_utf8_lossy(&bytes);
+                        for line in text.lines() {
+                            if line.len() > long_line {
+                                hunk.oversized = true;
+                            }
+                            hunk.added.push(line.trim_end_matches('\r').to_owned());
+                        }
+                    }
+                }
+                Err(_) => hunk.binary = true,
+            }
         }
+        _ => hunk.binary = true,
     }
     hunk.new_lines = hunk.added.len() as u64;
     hunk.fingerprint = format!(

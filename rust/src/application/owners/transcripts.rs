@@ -11,8 +11,13 @@
 //!   `type: "create"` with `content` (Write of a new file). `originalFile` is
 //!   never used. A NotebookEdit result (`notebook_path`) is a known shape whose
 //!   JSON cells cannot be matched line by line, so its path is unreadable too.
-//!   Transcripts below `<session>/subagents/` belong to that session and carry
-//!   the agent id as the child mark.
+//!   Transcripts anywhere below `<session>/subagents/` (workflow agents sit
+//!   deeper, in `subagents/workflows/<run>/`) belong to that session and carry
+//!   the agent id as the child mark. Every Edit, Write, MultiEdit and
+//!   NotebookEdit call is followed to its result: a call that did not fail and
+//!   has no `toolUseResult` object in that transcript (workflow agents keep
+//!   only the call and a text result) is unreadable, under the path its input
+//!   names.
 //! - Codex: `event_msg` / `item_completed` whose item is a `FileChange` with
 //!   status `completed`; `changes` maps each path to `add` (content), `update`
 //!   (unified diff, optional `move_path`) or `delete`. Other statuses are
@@ -135,6 +140,9 @@ pub struct ReadStats {
     pub skipped_old: usize,
     /// Transcripts left unread because a run budget was used up.
     pub skipped_budget: usize,
+    /// Folders not looked into because they sit deeper than any known
+    /// transcript layout.
+    pub skipped_deep: usize,
     /// Records that looked like an edit in a shape these readers do not know.
     pub unreadable: usize,
     /// Codex file changes that did not apply.
@@ -166,11 +174,13 @@ pub fn read_all(
         now,
         files: Vec::new(),
         skipped_old: 0,
+        skipped_deep: 0,
     };
     for source in sources {
         walk.dir(source, &source.root, 0);
     }
     records.stats.skipped_old = walk.skipped_old;
+    records.stats.skipped_deep = walk.skipped_deep;
     let mut seen = BTreeSet::new();
     for (source, path, size, modified) in walk.files {
         if !seen.insert(path.clone()) {
@@ -199,10 +209,20 @@ struct Walk<'a> {
     now: SystemTime,
     files: Vec<(Source, PathBuf, u64, Option<SystemTime>)>,
     skipped_old: usize,
+    skipped_deep: usize,
 }
+/// Folder levels below a source root that are looked into. The deepest known
+/// layout is a Claude Code workflow agent:
+/// `<project>/<session>/subagents/workflows/<run>/agent-<id>.jsonl` (folder
+/// level 5). Deeper folders are counted, not read.
+const MAX_DEPTH: usize = 6;
 impl Walk<'_> {
     fn dir(&mut self, source: &Source, dir: &Path, depth: usize) {
-        if depth > 4 || self.files.len() >= self.limits.max_files.saturating_mul(2) {
+        if depth > MAX_DEPTH {
+            self.skipped_deep += 1;
+            return;
+        }
+        if self.files.len() >= self.limits.max_files.saturating_mul(2) {
             return;
         }
         let Ok(entries) = artifacts::entries(self.paths, dir) else {
@@ -315,12 +335,25 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// `+` / `-` lines of a unified diff body (hunk headers and context dropped).
-fn diff_lines<'a>(lines: impl Iterator<Item = &'a str>) -> (Vec<String>, Vec<String>) {
+/// With `file_headers`, `--- ` / `+++ ` lines before the first `@@` are the
+/// file names and are skipped; after it (and always without the flag) they
+/// are body lines, such as a removed `-- comment`.
+fn diff_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    file_headers: bool,
+) -> (Vec<String>, Vec<String>) {
     let mut added = Vec::new();
     let mut removed = Vec::new();
+    let mut in_header = file_headers;
     for line in lines {
-        if line.starts_with("+++ ") || line.starts_with("--- ") {
-            continue;
+        if in_header {
+            if line.starts_with("@@") {
+                in_header = false;
+                continue;
+            }
+            if line.starts_with("+++ ") || line.starts_with("--- ") {
+                continue;
+            }
         }
         if let Some(rest) = line.strip_prefix('+') {
             added.push(rest.trim_end_matches('\r').to_owned());
@@ -348,27 +381,62 @@ fn mark_unreadable(records: &mut Records, path: Option<String>) {
 mod claude {
     use super::*;
 
+    /// The tools whose calls change a file, as they appear quoted in a line.
+    const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+    const EDIT_TOOL_HINTS: [&[u8]; 4] = [
+        b"\"Edit\"",
+        b"\"Write\"",
+        b"\"MultiEdit\"",
+        b"\"NotebookEdit\"",
+    ];
+
     /// The session and agent a Claude Code transcript belongs to, from its
-    /// place: `<project>/<session>.jsonl` or
-    /// `<project>/<session>/subagents/agent-<id>.jsonl`.
-    fn identity(path: &Path) -> (String, Option<String>) {
+    /// place below the source root: `<project>/<session>.jsonl`, or any
+    /// transcript below `<project>/<session>/subagents/` — `agent-<id>.jsonl`
+    /// directly there, or in `workflows/<run>/` for a workflow's agents.
+    fn identity(root: &Path, path: &Path) -> (String, Option<String>) {
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let parent = path.parent();
-        if parent
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "subagents")
-            && let Some(session) = parent
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .map(|s| s.to_string_lossy().into_owned())
-        {
+        let parts: Vec<String> = path
+            .strip_prefix(root)
+            .map(|rel| {
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if parts.len() >= 4 && parts[2] == "subagents" && !parts[1].is_empty() {
             let agent = stem.strip_prefix("agent-").unwrap_or(&stem).to_owned();
-            return (session, Some(agent));
+            return (parts[1].clone(), Some(agent));
         }
         (stem, None)
+    }
+
+    /// Edit calls of one transcript, followed to their results.
+    #[derive(Default)]
+    struct Calls {
+        /// Call id to the path the call's input names.
+        open: HashMap<String, Option<String>>,
+        /// Calls whose result was read (as an edit record or as unreadable)
+        /// or failed.
+        closed: BTreeSet<String>,
+    }
+
+    /// The `tool_use_id` a line names first, read without parsing the line.
+    fn result_id(line: &[u8]) -> Option<String> {
+        const KEY: &[u8] = b"\"tool_use_id\":\"";
+        let at = find(line, KEY)? + KEY.len() - 1;
+        json_string_at(line, at)
+    }
+
+    fn blocks(value: &Value) -> &[Value] {
+        value
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn read<'a>(
@@ -378,7 +446,7 @@ mod claude {
         limits: &Limits,
         records: &mut Records,
     ) -> Option<(String, String)> {
-        let (session, agent) = identity(path);
+        let (session, agent) = identity(&source.root, path);
         if session.is_empty() {
             return None;
         }
@@ -389,8 +457,16 @@ mod claude {
             agent,
         };
         let mut cwd: Option<String> = None;
+        let mut calls = Calls::default();
         for line in lines {
             let edit = contains(line, b"\"toolUseResult\"");
+            let call = contains(line, b"\"tool_use\"")
+                && EDIT_TOOL_HINTS.iter().any(|hint| contains(line, hint));
+            let result = if calls.open.is_empty() {
+                None
+            } else {
+                result_id(line).filter(|id| calls.open.contains_key(id))
+            };
             if line.len() > limits.record_bytes {
                 if edit
                     && (contains(line, b"\"structuredPatch\"")
@@ -399,17 +475,29 @@ mod claude {
                     let path = string_near(line, b"\"toolUseResult\"", "filePath", 4096)
                         .or_else(|| string_near(line, b"\"toolUseResult\"", "notebook_path", 4096));
                     mark_unreadable(records, path);
+                    if let Some(id) = result {
+                        calls.closed.insert(id);
+                    }
+                } else if call {
+                    // A call too large to parse (a large Write): counted here,
+                    // with its path when it can be found, and not followed.
+                    let path = string_near(line, b"\"input\"", "file_path", 4096)
+                        .or_else(|| string_near(line, b"\"input\"", "notebook_path", 4096));
+                    mark_unreadable(records, path);
                 }
+                // A followed result too large to parse stays open and is
+                // counted, with its call's path, at the end.
                 continue;
             }
             let wants_cwd = cwd.is_none() && contains(line, b"\"cwd\"");
-            if !edit && !wants_cwd {
+            if !edit && !wants_cwd && !call && result.is_none() {
                 continue;
             }
             let value: Value = match serde_json::from_slice(line) {
                 Ok(value) => value,
                 Err(_) => {
-                    if edit {
+                    // A followed result is counted at the end, with its path.
+                    if (edit || call) && result.is_none() {
                         mark_unreadable(records, None);
                     }
                     continue;
@@ -420,8 +508,33 @@ mod claude {
             {
                 cwd = Some(found.to_owned());
             }
-            if edit {
-                edit_record(&value, &writer, records);
+            if call {
+                open_calls(&value, &mut calls, records);
+            }
+            let outcome = blocks(&value).iter().find_map(|block| {
+                (block.get("type").and_then(Value::as_str) == Some("tool_result")).then(|| {
+                    (
+                        block
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        block.get("is_error").and_then(Value::as_bool) == Some(true),
+                    )
+                })
+            });
+            let handled = edit && edit_record(&value, &writer, records);
+            if let Some((Some(id), failed)) = outcome
+                && (handled || failed)
+            {
+                calls.closed.insert(id);
+            }
+        }
+        // An edit call that did not fail and whose result has no readable
+        // edit record here: the file changed, but not in a shape that can be
+        // matched.
+        for (id, path) in calls.open {
+            if !calls.closed.contains(&id) {
+                mark_unreadable(records, path);
             }
         }
         let key = (provider, session);
@@ -432,22 +545,55 @@ mod claude {
         Some(key)
     }
 
-    fn edit_record(value: &Value, writer: &Writer, records: &mut Records) {
+    /// Start following the edit calls of an assistant line.
+    fn open_calls(value: &Value, calls: &mut Calls, records: &mut Records) {
+        for block in blocks(value) {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            let Some(name) = block.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if !EDIT_TOOLS.contains(&name) {
+                continue;
+            }
+            let input = block.get("input");
+            let path = ["file_path", "notebook_path"].iter().find_map(|key| {
+                input
+                    .and_then(|i| i.get(*key))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            match block.get("id").and_then(Value::as_str) {
+                Some(id) => {
+                    calls.open.entry(id.to_owned()).or_insert(path);
+                }
+                // A call that cannot be followed to its result.
+                None => mark_unreadable(records, path),
+            }
+        }
+    }
+
+    /// Read one `toolUseResult`. Returns whether it was an edit result: kept
+    /// as a record or counted as unreadable. A failed call (a string here)
+    /// and other tools' results return `false`.
+    fn edit_record(value: &Value, writer: &Writer, records: &mut Records) -> bool {
         let Some(result) = value.get("toolUseResult").and_then(Value::as_object) else {
-            // A failed tool call keeps a string here.
-            return;
+            return false;
         };
         if let Some(notebook) = result.get("notebook_path") {
             mark_unreadable(records, notebook.as_str().map(str::to_owned));
-            return;
+            return true;
         }
-        let Some(path) = result.get("filePath") else {
-            return;
+        let Some(path) = result.get("filePath").and_then(Value::as_str) else {
+            if result.contains_key("structuredPatch") || result.contains_key("filePath") {
+                // An edit result whose path is missing or not a string.
+                mark_unreadable(records, None);
+                return true;
+            }
+            return false;
         };
-        let Some(path) = path.as_str().map(str::to_owned) else {
-            mark_unreadable(records, None);
-            return;
-        };
+        let path = path.to_owned();
         let at = value
             .get("timestamp")
             .and_then(Value::as_str)
@@ -455,29 +601,34 @@ mod claude {
             .to_owned();
         let patch = result.get("structuredPatch").and_then(Value::as_array);
         let kind = result.get("type").and_then(Value::as_str);
+        let unreadable = |records: &mut Records, path: String| {
+            mark_unreadable(records, Some(path));
+            true
+        };
         let (added, removed) = match (kind, patch) {
             (Some("create"), Some(patch)) if patch.is_empty() => {
                 match result.get("content").and_then(Value::as_str) {
                     Some(content) => (content_lines(content), Vec::new()),
-                    None => return mark_unreadable(records, Some(path)),
+                    None => return unreadable(records, path),
                 }
             }
             (None | Some("update") | Some("create"), Some(patch)) => {
                 let mut body = Vec::new();
                 for hunk in patch {
                     let Some(lines) = hunk.get("lines").and_then(Value::as_array) else {
-                        return mark_unreadable(records, Some(path));
+                        return unreadable(records, path);
                     };
                     for line in lines {
                         let Some(line) = line.as_str() else {
-                            return mark_unreadable(records, Some(path));
+                            return unreadable(records, path);
                         };
                         body.push(line);
                     }
                 }
-                diff_lines(body.into_iter())
+                // structuredPatch holds hunk bodies only, without file names.
+                diff_lines(body.into_iter(), false)
             }
-            _ => return mark_unreadable(records, Some(path)),
+            _ => return unreadable(records, path),
         };
         records.stats.edit_records += 1;
         records.edits.push(EditRecord {
@@ -487,6 +638,7 @@ mod claude {
             removed,
             at,
         });
+        true
     }
 }
 
@@ -610,7 +762,13 @@ mod codex {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    // A file change item under a record kind this reader does
+                    // not know (a mention in text is not an item).
+                    if file_change && holds_file_change_item(&value, 0) {
+                        mark_unreadable(records, None);
+                    }
+                }
             }
         }
         let session = session.or_else(|| {
@@ -648,6 +806,25 @@ mod codex {
             info.parent = parent;
         }
         Some(key)
+    }
+
+    /// Whether `value` holds an object whose `type` names a file change
+    /// (`FileChange`, `fileChange`, `file_change`, or a variant of them).
+    fn holds_file_change_item(value: &Value, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match value {
+            Value::Object(map) => {
+                map.get("type").and_then(Value::as_str).is_some_and(|kind| {
+                    kind.to_ascii_lowercase()
+                        .replace('_', "")
+                        .contains("filechange")
+                }) || map.values().any(|v| holds_file_change_item(v, depth + 1))
+            }
+            Value::Array(items) => items.iter().any(|v| holds_file_change_item(v, depth + 1)),
+            _ => false,
+        }
     }
 
     fn find_string(value: &Value, key: &str) -> Option<String> {
@@ -702,7 +879,7 @@ mod codex {
                 },
                 Some("update") => match text("unified_diff") {
                     Some(diff) => {
-                        let (added, removed) = diff_lines(diff.lines());
+                        let (added, removed) = diff_lines(diff.lines(), true);
                         let target = text("move_path").unwrap_or(path).to_owned();
                         (target, added, removed)
                     }

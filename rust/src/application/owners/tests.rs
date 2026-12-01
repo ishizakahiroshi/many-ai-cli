@@ -26,15 +26,16 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn read_one(format: Format, path: &Path, limits: &Limits) -> Records {
-    let paths = RuntimePaths::production(path.parent().unwrap()).unwrap();
+/// Read one transcript, as found below the source folder `root`.
+fn read_one(format: Format, root: &Path, path: &Path, limits: &Limits) -> Records {
+    let paths = RuntimePaths::production(root).unwrap();
     let mut records = Records::default();
     let size = fs::metadata(path).unwrap().len();
     transcripts::read_file(
         &paths,
         &Source {
             format,
-            root: path.parent().unwrap().into(),
+            root: root.into(),
             home: "synthetic".into(),
         },
         path,
@@ -111,7 +112,7 @@ fn claude_reader_keeps_known_edit_shapes_and_counts_unknown_ones() {
         json!({"type": "user", "toolUseResult": {"filePath": "/synthetic/repo/odd.md", "edits": []}}),
     ]) + "{\"toolUseResult\": broken\n";
     write(&file, &text);
-    let records = read_one(Format::Claude, &file, &Limits::default());
+    let records = read_one(Format::Claude, temp.path(), &file, &Limits::default());
     assert_eq!(records.stats.edit_records, 3);
     assert_eq!(records.stats.unreadable, 2);
     assert!(records.unreadable_paths.contains("/synthetic/repo/odd.md"));
@@ -144,7 +145,7 @@ fn claude_sub_agent_transcripts_belong_to_their_session() {
             "golf line\n",
         )]),
     );
-    let records = read_one(Format::Claude, &file, &Limits::default());
+    let records = read_one(Format::Claude, temp.path(), &file, &Limits::default());
     assert_eq!(records.edits.len(), 1);
     assert_eq!(records.edits[0].writer.session, SESSION_A);
     assert_eq!(records.edits[0].writer.agent.as_deref(), Some("helper1"));
@@ -168,7 +169,7 @@ fn an_oversized_claude_record_is_not_parsed_and_its_path_goes_unknown() {
         record_bytes: 1024,
         ..Limits::default()
     };
-    let records = read_one(Format::Claude, &file, &limits);
+    let records = read_one(Format::Claude, temp.path(), &file, &limits);
     assert!(records.edits.is_empty());
     assert_eq!(records.stats.unreadable, 1);
     assert!(records.unreadable_paths.contains("/synthetic/repo/big.md"));
@@ -213,7 +214,7 @@ fn codex_reader_keeps_applied_changes_and_drops_failed_ones() {
                 "payload": {"type": "item_completed", "item": {"type": "AgentMessage", "text": "FileChange mentioned"}}}),
         ]),
     );
-    let records = read_one(Format::Codex, &file, &Limits::default());
+    let records = read_one(Format::Codex, temp.path(), &file, &Limits::default());
     assert_eq!(records.stats.edit_records, 2);
     assert_eq!(records.stats.failed_changes, 1);
     assert_eq!(records.stats.unreadable, 2);
@@ -270,7 +271,7 @@ fn codex_old_apply_patch_counts_only_once_it_succeeded() {
             ),
         ]),
     );
-    let records = read_one(Format::Codex, &file, &Limits::default());
+    let records = read_one(Format::Codex, temp.path(), &file, &Limits::default());
     assert_eq!(records.stats.failed_changes, 1);
     assert_eq!(records.edits.len(), 2);
     let notes = records
@@ -433,6 +434,16 @@ impl Repo {
     }
 
     async fn owners(&self, session: Option<&str>, limits: Limits) -> Report {
+        self.owners_with(session, limits, diff::UNTRACKED_TOTAL_CAP)
+            .await
+    }
+
+    async fn owners_with(
+        &self,
+        session: Option<&str>,
+        limits: Limits,
+        untracked_total: u64,
+    ) -> Report {
         let paths = RuntimePaths::production(self._temp.path()).unwrap();
         collect(
             &paths,
@@ -442,6 +453,7 @@ impl Repo {
                 dir: self.root.clone(),
                 session: session.map(str::to_owned),
                 limits,
+                untracked_total,
             },
             &Cancellation::default(),
         )
@@ -754,6 +766,7 @@ async fn an_unknown_session_and_a_repository_without_commits_are_handled() {
             dir: repo.root.clone(),
             session: Some("cccccccc-not-recorded".into()),
             limits: Limits::default(),
+            untracked_total: diff::UNTRACKED_TOTAL_CAP,
         },
         &Cancellation::default(),
     )
@@ -779,4 +792,272 @@ fn owners_arguments() {
     assert!(parse(&args(&["--session", " "])).is_err());
     assert!(parse(&args(&["stray"])).is_err());
     assert!(parse(&args(&["--stage-mine"])).is_err());
+}
+
+fn claude_call(id: &str, name: &str, input: serde_json::Value) -> serde_json::Value {
+    json!({
+        "type": "assistant",
+        "sessionId": SESSION_A,
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}
+    })
+}
+
+fn claude_result(id: &str, text: &str, is_error: bool) -> serde_json::Value {
+    json!({
+        "type": "user",
+        "sessionId": SESSION_A,
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": is_error}]}
+    })
+}
+
+/// `record` (a line with a `toolUseResult`) as the result of call `id`.
+fn answering(mut record: serde_json::Value, id: &str) -> serde_json::Value {
+    record["message"] = json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "synthetic"}]});
+    record
+}
+
+#[test]
+fn claude_workflow_agents_belong_to_their_session_and_edits_without_a_result_record_are_unreadable()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("projects");
+    let run = root
+        .join("project")
+        .join(SESSION_A)
+        .join("subagents")
+        .join("workflows")
+        .join("run1");
+    write(
+        &run.join("agent-worker1.jsonl"),
+        &lines(&[
+            json!({"type": "user", "sessionId": SESSION_A, "agentId": "worker1", "cwd": "/synthetic/repo"}),
+            claude_call(
+                "call-edit",
+                "Edit",
+                json!({"file_path": "/synthetic/repo/w.md", "old_string": "before", "new_string": "after"}),
+            ),
+            claude_result(
+                "call-edit",
+                "The file /synthetic/repo/w.md has been updated successfully.",
+                false,
+            ),
+            claude_call(
+                "call-failed",
+                "Write",
+                json!({"file_path": "/synthetic/repo/failed.md", "content": "never written"}),
+            ),
+            json!({"type": "user", "toolUseResult": "Error: synthetic failure",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-failed", "content": "<tool_use_error>synthetic</tool_use_error>", "is_error": true}]}}),
+            claude_call("call-bash", "Bash", json!({"command": "echo synthetic"})),
+            claude_result("call-bash", "synthetic", false),
+        ]),
+    );
+    // Deeper than any known layout: counted, not read.
+    write(
+        &run.join("a").join("b").join("deep.jsonl"),
+        &lines(&[claude_create("/synthetic/repo/deep.md", "", "deep line\n")]),
+    );
+    let paths = RuntimePaths::production(temp.path()).unwrap();
+    let records = transcripts::read_all(
+        &paths,
+        &[Source {
+            format: Format::Claude,
+            root: root.clone(),
+            home: "synthetic".into(),
+        }],
+        &Limits::default(),
+        SystemTime::now(),
+    );
+    assert_eq!(records.stats.transcripts, 1);
+    assert_eq!(records.stats.skipped_deep, 1);
+    assert!(records.edits.is_empty());
+    assert_eq!(records.stats.unreadable, 1);
+    assert!(records.unreadable_paths.contains("/synthetic/repo/w.md"));
+    assert!(
+        !records
+            .unreadable_paths
+            .contains("/synthetic/repo/failed.md")
+    );
+    assert!(
+        records
+            .sessions
+            .contains_key(&(PROVIDER_A.to_owned(), SESSION_A.to_owned()))
+    );
+    assert_eq!(records.sessions.len(), 1);
+}
+
+#[test]
+fn claude_calls_are_followed_to_their_results() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp
+        .path()
+        .join("project")
+        .join(format!("{SESSION_A}.jsonl"));
+    write(
+        &file,
+        &lines(&[
+            claude_call(
+                "call-a",
+                "Edit",
+                json!({"file_path": "/synthetic/repo/a.sql", "old_string": "x", "new_string": "y"}),
+            ),
+            answering(
+                claude_edit(
+                    "/synthetic/repo/a.sql",
+                    "2026-12-01T00:00:01Z",
+                    &["--- old sql comment", "+-- new sql comment"],
+                ),
+                "call-a",
+            ),
+            // A condensed copy of the same result, without the record.
+            json!({"type": "user", "sessionId": SESSION_A, "hash": "synthetic",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-a", "content": "synthetic"}]}}),
+            claude_call(
+                "call-b",
+                "Edit",
+                json!({"file_path": "/synthetic/repo/b.md", "old_string": "x", "new_string": "y"}),
+            ),
+            // The record's keys renamed: the call's path goes unknown.
+            answering(
+                json!({"type": "user", "toolUseResult": {"path": "/synthetic/repo/b.md", "patch": []}}),
+                "call-b",
+            ),
+            // A patch whose path is not a string, with no call seen.
+            json!({"type": "user", "toolUseResult": {"filePath": 7, "structuredPatch": []}}),
+            // A patch with no path at all, with no call seen.
+            json!({"type": "user", "toolUseResult": {"file": "/synthetic/repo/c.md", "structuredPatch": []}}),
+        ]),
+    );
+    let records = read_one(Format::Claude, temp.path(), &file, &Limits::default());
+    assert_eq!(records.stats.edit_records, 1);
+    assert_eq!(records.edits[0].removed, ["-- old sql comment"]);
+    assert_eq!(records.edits[0].added, ["-- new sql comment"]);
+    assert_eq!(records.stats.unreadable, 3);
+    assert!(records.unreadable_paths.contains("/synthetic/repo/b.md"));
+    assert!(!records.unreadable_paths.contains("/synthetic/repo/a.sql"));
+}
+
+#[test]
+fn codex_file_change_items_under_unknown_records_are_unreadable() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join(format!("rollout-x-{SESSION_B}.jsonl"));
+    write(
+        &file,
+        &lines(&[
+            codex_meta(SESSION_B, "/synthetic/repo"),
+            json!({"timestamp": "2026-12-01T00:00:01Z", "type": "event_msg",
+                "payload": {"type": "item_started", "item": {"type": "FileChange", "changes": {}, "status": "in_progress"}}}),
+            // A mention in text is not an item.
+            json!({"timestamp": "2026-12-01T00:00:02Z", "type": "response_item",
+                "payload": {"type": "message", "content": [{"type": "output_text", "text": "a FileChange item"}]}}),
+            codex_change(
+                "2026-12-01T00:00:03Z",
+                "completed",
+                json!({
+                    "/synthetic/repo/q.sql": {"type": "update", "unified_diff": "--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old sql comment\n+-- new sql comment\n", "move_path": null}
+                }),
+            ),
+        ]),
+    );
+    let records = read_one(Format::Codex, temp.path(), &file, &Limits::default());
+    assert_eq!(records.stats.unreadable, 1);
+    assert_eq!(records.stats.edit_records, 1);
+    assert_eq!(records.edits[0].removed, ["-- old sql comment"]);
+    assert_eq!(records.edits[0].added, ["-- new sql comment"]);
+}
+
+#[tokio::test]
+async fn a_codex_child_is_my_child_and_both_live_sessions_show() {
+    let repo = Repo::new();
+    repo.put("x.md", "xray one\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "synthetic base"]);
+    repo.put("x.md", "xray one\nxray line by the codex child\n");
+    let cwd = repo.root.to_string_lossy().into_owned();
+    write(
+        &repo
+            .logs
+            .join("claude/projects/synthetic-project")
+            .join(format!("{SESSION_A}.jsonl")),
+        &lines(&[json!({"type": "user", "cwd": cwd, "sessionId": SESSION_A})]),
+    );
+    write(
+        &repo
+            .logs
+            .join("codex/sessions/2026/12/01")
+            .join(format!("rollout-2026-12-01T00-00-00-{SESSION_B}.jsonl")),
+        &lines(&[
+            json!({"timestamp": "2026-12-01T00:00:00Z", "type": "session_meta", "payload": {
+                "id": SESSION_B, "cwd": cwd,
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": SESSION_A, "depth": 1}}}}}),
+            codex_change(
+                "2026-12-01T00:00:01Z",
+                "completed",
+                json!({
+                    (repo.path("x.md")): {"type": "update", "unified_diff": "@@ -1,0 +2 @@\n+xray line by the codex child\n", "move_path": null}
+                }),
+            ),
+        ]),
+    );
+    let report = repo.owners(Some(SESSION_A), Limits::default()).await;
+    let x = owner(find(&report, "x.md", Area::Worktree)[0]);
+    assert_eq!(x.session, SESSION_B);
+    assert!(x.child);
+    assert_eq!(x.relation, Some(Relation::MyChild));
+    assert_eq!(report.summary.my_children, 1);
+    let mut live: Vec<_> = report.live.iter().map(|l| l.session.as_str()).collect();
+    live.sort();
+    assert_eq!(live, [SESSION_A, SESSION_B]);
+    assert!(!render(&report).contains("warning: transcripts left unread"));
+
+    // With room for one transcript only, the table says one was left unread.
+    let limits = Limits {
+        max_files: 1,
+        ..Limits::default()
+    };
+    let short = repo.owners(None, limits).await;
+    assert_eq!(short.records.stats.skipped_budget, 1);
+    assert!(render(&short).contains("warning: transcripts left unread: 1 over the reading budget"));
+}
+
+#[tokio::test]
+async fn untracked_files_are_read_within_a_total_budget_and_links_are_not_followed() {
+    let repo = Repo::new();
+    repo.put("base.md", "base\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "synthetic base"]);
+    repo.put("u1.md", &"first untracked line\n".repeat(5));
+    repo.put("u2.md", &"second untracked line\n".repeat(5));
+    let report = repo.owners_with(None, Limits::default(), 150).await;
+    let u1 = find(&report, "u1.md", Area::Worktree);
+    let u2 = find(&report, "u2.md", Area::Worktree);
+    assert_eq!(reason(u1[0]), Some(Reason::NoRecord));
+    assert_eq!(reason(u2[0]), Some(Reason::GeneratedSuspected));
+
+    // A link: its content is the target's name, never the target's text.
+    let outside = repo._temp.path().join("outside.md");
+    fs::write(&outside, "outside text recorded by A\n").unwrap();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, repo.file("link.md")).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&outside, repo.file("link.md")).is_ok();
+    if !linked {
+        // Creating links needs a privilege this machine may not grant.
+        return;
+    }
+    write(
+        &repo
+            .logs
+            .join("claude/projects/synthetic-project")
+            .join(format!("{SESSION_A}.jsonl")),
+        &lines(&[claude_create(
+            &repo.path("link.md"),
+            "2026-12-01T00:00:01Z",
+            "outside text recorded by A\n",
+        )]),
+    );
+    let report = repo.owners(None, Limits::default()).await;
+    let link = find(&report, "link.md", Area::Worktree);
+    assert!(link[0].untracked);
+    assert_eq!(reason(link[0]), Some(Reason::NoRecord));
 }

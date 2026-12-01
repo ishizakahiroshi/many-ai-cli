@@ -41,6 +41,8 @@ pub struct Options {
     pub dir: PathBuf,
     pub session: Option<String>,
     pub limits: Limits,
+    /// Bytes of untracked files read in all ([`diff::UNTRACKED_TOTAL_CAP`]).
+    pub untracked_total: u64,
 }
 
 /// How a writer relates to the session named with `--session`.
@@ -324,7 +326,14 @@ pub async fn collect(
     options: &Options,
     cancel: &Cancellation,
 ) -> Result<Report, String> {
-    let snapshot = diff::snapshot(git, &options.dir, LONG_LINE, cancel).await?;
+    let snapshot = diff::snapshot(
+        git,
+        &options.dir,
+        LONG_LINE,
+        options.untracked_total,
+        cancel,
+    )
+    .await?;
     let started = Instant::now();
     let now = SystemTime::now();
     let records = transcripts::read_all(paths, sources, &options.limits, now);
@@ -655,6 +664,14 @@ pub fn render(report: &Report) -> String {
         out.push_str(&format!("unknown by reason: {}\n", reasons.join(" ")));
     }
     let r = &report.records;
+    if r.stats.skipped_budget + r.stats.unopened + r.stats.skipped_deep > 0 {
+        // Another session's records may be among them, so an owner below
+        // may be missing a session that also wrote its lines.
+        out.push_str(&format!(
+            "warning: transcripts left unread: {} over the reading budget, {} could not be opened, {} folders deeper than known layouts; an owner below may miss a session\n",
+            r.stats.skipped_budget, r.stats.unopened, r.stats.skipped_deep
+        ));
+    }
     if r.stats.unreadable > 0 {
         out.push_str(&format!(
             "warning: {} transcript records could not be read; the transcript format may have changed\n",
@@ -786,6 +803,7 @@ pub async fn run(
         dir,
         session: invocation.session,
         limits: Limits::default(),
+        untracked_total: diff::UNTRACKED_TOTAL_CAP,
     };
     let report = collect(paths, &sources, &git, &options, cancel).await?;
     if invocation.json {
