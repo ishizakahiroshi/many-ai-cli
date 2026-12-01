@@ -201,6 +201,10 @@ Release artifacts are published at
 
 ### Fixed
 
+- After a Hub restart, a session that printed a lot while disconnected could
+  keep reconnecting and dropping every few seconds until its output stopped.
+  The reconnected session now continues from the output the reconnect already
+  carried.
 - A model change line redrawn by the CLI no longer takes the rest of the screen
   into the model name, which could put typed text into the session card and the
   handoff records. A capture longer than 80 characters is ignored. Records

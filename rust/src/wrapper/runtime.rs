@@ -417,7 +417,15 @@ where
                         _ = tokio::time::sleep_until(until) => { close_session(pty.as_ref(), strict_owner); break None; },
                         _ = tokio::time::sleep(options.reconnect_interval) => {},
                     }
-                    let (bytes, total) = replay.lock().map_err(|_| poison())?.snapshot();
+                    let (bytes, total) = {
+                        let replay = replay.lock().map_err(|_| poison())?;
+                        // The snapshot carries all output so far, so read on from
+                        // here: what piled up while disconnected would overflow the
+                        // channel and drop the new socket again. The reader sends
+                        // under this lock, so nothing falls between the two.
+                        output = output.resubscribe();
+                        replay.snapshot()
+                    };
                     let watermark = marks.lock().map_err(|_| poison())?.high_watermark();
                     let mut frame = options.registration.clone();
                     frame.r#type = "reattach".into();

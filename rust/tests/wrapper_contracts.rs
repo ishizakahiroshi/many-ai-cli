@@ -576,6 +576,11 @@ impl FakePty {
             notify: tokio::sync::Notify::new(),
         }
     }
+    /// The provider prints more output while the wrapper is running.
+    fn push(&self, chunk: Vec<u8>) {
+        self.chunks.lock().unwrap().push_back(chunk);
+        self.notify.notify_waiters();
+    }
 }
 impl PtySession for FakePty {
     fn pid(&self) -> u32 {
@@ -583,13 +588,13 @@ impl PtySession for FakePty {
     }
     fn read<'a>(&'a self, target: &'a mut [u8]) -> CoreFuture<'a, io::Result<usize>> {
         Box::pin(async move {
-            if let Some(chunk) = self.chunks.lock().unwrap().pop_front() {
-                let n = chunk.len().min(target.len());
-                target[..n].copy_from_slice(&chunk[..n]);
-                return Ok(n);
-            }
             loop {
                 let notified = self.notify.notified();
+                if let Some(chunk) = self.chunks.lock().unwrap().pop_front() {
+                    let n = chunk.len().min(target.len());
+                    target[..n].copy_from_slice(&chunk[..n]);
+                    return Ok(n);
+                }
                 if self.closed.load(std::sync::atomic::Ordering::Acquire) {
                     return Ok(0);
                 }
@@ -844,6 +849,92 @@ async fn wrapper_output_backpressure_reconnects_even_with_live_hub_auto_shutdown
         .unwrap();
     assert_eq!(run.await.unwrap().unwrap().reconnects, 1);
     drop(first_tx);
+}
+/// The reattach replay carries the output printed while disconnected. Reading
+/// it again from the output channel would report an overflow and drop the new
+/// socket, over and over for as long as the provider keeps printing.
+#[tokio::test]
+async fn wrapper_output_printed_while_disconnected_does_not_drop_the_next_socket() {
+    let root = tempfile::tempdir().unwrap();
+    let pty = Arc::new(FakePty::new(vec![], false));
+    let provider = pty.clone();
+    let (first, first_tx, mut first_rx) = socket_pair();
+    let (second, second_tx, mut second_rx) = socket_pair();
+    let connector = ScriptConnector {
+        sockets: Mutex::new(VecDeque::from([first, second])),
+        proofs: Arc::new(Mutex::new(vec![])),
+        alive: true,
+    };
+    let mut options = WrapperOptions::new(
+        Message {
+            provider: "synthetic".into(),
+            ..Default::default()
+        },
+        plan(root.path()),
+    );
+    options.output_capacity = 1;
+    options.auto_shutdown = true;
+    options.reconnect_interval = Duration::from_millis(500);
+    options.reconnect_grace = Duration::from_secs(5);
+    let run = tokio::spawn(async move {
+        runtime::run(
+            options,
+            &connector,
+            &FakeFactory(pty),
+            &Cancellation::default(),
+            |_, _| Ok(()),
+        )
+        .await
+    });
+    receive_type(&mut first_rx, "register").await;
+    first_tx
+        .send(Message {
+            r#type: "registered".into(),
+            session_id: 1,
+            token: fixture_credential(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    first_tx
+        .send(Message {
+            r#type: "hub_shutdown".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while first_rx.recv().await.is_some() {}
+    })
+    .await
+    .expect("the first socket stayed open");
+    for _ in 0..20 {
+        provider.push(vec![b'x'; 4096]);
+    }
+    let reattach = receive_type(&mut second_rx, "reattach").await;
+    assert_eq!(reattach.pty_bytes, 4096 * 20);
+    // Printed during the handshake: not in the replay, so it has to follow it.
+    provider.push(b"after".to_vec());
+    second_tx
+        .send(Message {
+            r#type: "reattach_ack".into(),
+            session_id: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        receive_type(&mut second_rx, "pty_data").await.data,
+        b"after"
+    );
+    second_tx
+        .send(Message {
+            r#type: "session_dismissed".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(run.await.unwrap().unwrap().reconnects, 1);
 }
 
 struct NeverFactory;
