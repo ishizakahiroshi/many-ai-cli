@@ -120,6 +120,13 @@ impl ApprovalRules {
         let switch = self.approve_all.clone();
         Arc::new(move |session| switch.is_active(session.0))
     }
+    /// Whether a dashboard is attached now; "approve all" turns on only then.
+    pub fn dashboard_attached(&self) -> bool {
+        self.owners
+            .get()
+            .and_then(|owners| owners.core.upgrade())
+            .is_some_and(|core| core.ui_attached())
+    }
     pub fn approve_all_snapshot(&self) -> approve_all::Snapshot {
         self.approve_all.snapshot()
     }

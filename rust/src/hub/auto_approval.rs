@@ -46,9 +46,12 @@ impl AutoApprovalHttp {
         })
     }
     /// `from_dashboard` is true only when the router verified the dashboard's
-    /// proof (signed UI cookie and same-origin request). A program holding the
-    /// Hub token, such as an AI inside a session, can read the switches and
-    /// turn them off, but never on.
+    /// proof (signed UI cookie and same-origin request); turning on also needs
+    /// an attached dashboard. A request with the Hub token alone can read the switches and
+    /// turn them off, but not on. The proof is not a strict barrier: a local
+    /// program holding the Hub token can make it, but that token already lets
+    /// it type into any session. An AI inside a session holds only its
+    /// session's credential, which the router refuses before this route.
     pub fn handle_approve_all(&self, request: &Request, from_dashboard: bool) -> Response {
         if let Err(error) = require_method(request, &["GET", "POST"]) {
             return error;
@@ -61,7 +64,9 @@ impl AutoApprovalHttp {
             if change.session_id < 0 {
                 return Response::error(400, "bad_request", "session_id must not be negative");
             }
-            if change.on && !from_dashboard {
+            // The absence guard counts from a dashboard leaving, so a switch
+            // turned on with none attached would never turn off.
+            if change.on && !(from_dashboard && self.rules.dashboard_attached()) {
                 return Response::error(
                     403,
                     "dashboard_required",

@@ -490,3 +490,108 @@ fn a_builtin_definition_changes_only_with_the_dashboards_proof() {
     assert_eq!(saved.response.status, 200, "{:?}", saved.response.body);
     assert_eq!(current(&store).display_name, "Edited from the dashboard");
 }
+
+#[tokio::test]
+async fn approve_all_turns_on_only_from_an_attached_dashboard() {
+    use crate::{
+        application::approval_rules::ApprovalRules, hub::auto_approval::AutoApprovalHttp,
+        hub::task_owner::HubTaskOwner,
+    };
+    let CoreRouter {
+        _root,
+        core,
+        sockets,
+        router,
+        ..
+    } = core_router(49895, "synthetic-approve-all-token");
+    let rules_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(rules_root.path().join("runtime")).unwrap();
+    std::fs::create_dir(rules_root.path().join("installed")).unwrap();
+    let rules_paths = RuntimePaths::trial(
+        &rules_root.path().join("runtime"),
+        49896,
+        &rules_root.path().join("installed"),
+    )
+    .unwrap();
+    let rules_config = Arc::new(ConfigStore::new(rules_paths.clone(), Config::default()).unwrap());
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let rules = ApprovalRules::new(
+        rules_config,
+        rules_paths,
+        owner.handle(),
+        Arc::new(|_, _| {}),
+        Arc::new(|_| Ok(())),
+    );
+    struct Quiet;
+    impl CoreEffectSink for Quiet {
+        fn apply<'a>(&'a self, _: CoreEffects) -> CoreFuture<'a, Result<(), CoreEffectFailure>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let quiet: Arc<dyn CoreEffectSink> = Arc::new(Quiet);
+    rules
+        .bind(Arc::downgrade(&core), Arc::downgrade(&quiet))
+        .unwrap();
+    let router = router.with_auto_approval(Arc::new(AutoApprovalHttp::new(rules.clone())));
+    let request = |method: &str, path: &str, headers: Vec<(String, String)>, body: Value| Request {
+        method: method.into(),
+        path: path.into(),
+        query: "token=synthetic-approve-all-token".into(),
+        host: "127.0.0.1:49895".into(),
+        remote_addr: "127.0.0.1:50001".into(),
+        headers,
+        body: serde_json::to_vec(&body).unwrap(),
+        ..Default::default()
+    };
+    let at = crate::proto::time::UNIX_EPOCH + Duration::from_secs(1);
+    let page = router
+        .handle(&request("GET", "/", vec![], json!(null)), 1)
+        .response;
+    let cookie = page
+        .cookies
+        .iter()
+        .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
+    let dashboard = vec![
+        ("Cookie".to_owned(), cookie),
+        ("Sec-Fetch-Site".to_owned(), "same-origin".to_owned()),
+        ("Origin".to_owned(), "http://127.0.0.1:49895".to_owned()),
+    ];
+    let on = |headers: Vec<(String, String)>| {
+        request(
+            "POST",
+            super::auto_approval::APPROVE_ALL,
+            headers,
+            json!({"on": true}),
+        )
+    };
+    // The dashboard's proof, but no dashboard attached: the absence guard would
+    // never start counting, so it is refused.
+    let refused = router.handle_async_at(&on(dashboard.clone()), at).await;
+    assert_eq!(refused.response.status, 403);
+    assert!(!rules.approve_all_snapshot().all_sessions);
+    let ui = crate::proto::core::UiBinding {
+        connection: sockets.next_ui().unwrap(),
+        auth_epoch: core.auth_epoch(),
+    };
+    sockets.insert_ui(ui, Box::new(NullUi)).unwrap();
+    core.attach_ui(ui, None, None).unwrap();
+    // The token alone is refused even with a dashboard attached.
+    let token_only = router.handle_async_at(&on(vec![]), at).await;
+    assert_eq!(token_only.response.status, 403);
+    assert!(!rules.approve_all_snapshot().all_sessions);
+    let accepted = router.handle_async_at(&on(dashboard), at).await;
+    assert_eq!(accepted.response.status, 200);
+    assert!(rules.approve_all_snapshot().all_sessions);
+    // Anyone holding the token may turn it off.
+    let off = request(
+        "POST",
+        super::auto_approval::APPROVE_ALL,
+        vec![],
+        json!({"on": false}),
+    );
+    assert_eq!(router.handle_async_at(&off, at).await.response.status, 200);
+    assert!(!rules.approve_all_snapshot().all_sessions);
+}

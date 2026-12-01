@@ -3,11 +3,17 @@
 //! "approve once" (decided 2026-12-01).
 //!
 //! The boundaries are the feature; keep them in one place:
-//! - Only a dashboard operation turns it on (the router requires the UI proof);
-//!   any authenticated caller may turn it off.
+//! - Only a dashboard operation turns it on (the router requires the UI proof
+//!   and an attached dashboard); any authenticated caller may turn it off. The
+//!   proof is not a strict barrier: a local program holding the Hub token can
+//!   make it, but that token already lets it type into any session. An AI
+//!   inside a session holds only its session's credential, which never
+//!   reaches the route.
 //! - It lives in Hub memory only. A Hub restart turns it off.
 //! - With no dashboard attached for [`ABSENCE_GRACE`], everything turns off:
 //!   the person has left the desk, and answering for nobody is not the purpose.
+//!   Any attached dashboard counts, so one left open elsewhere (a phone) keeps
+//!   it on.
 //! - A high-risk prompt still waits for a person (the engine refuses "approve
 //!   once" for `risk == "high"` whoever asks).
 //! - ACP providers are never answered automatically (the engine's HumanOnly).

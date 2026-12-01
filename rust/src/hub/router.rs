@@ -1368,8 +1368,9 @@ impl ServiceRouter {
             if let Err(error) = self.preflight(request, now) {
                 return Dispatch::response(error);
             }
-            // Only the dashboard may turn "approve all" on; the Hub token alone
-            // (which a session's AI can reach) may not.
+            // Only the dashboard may turn "approve all" on (the handler also
+            // requires an attached dashboard). A session's own credential never
+            // reaches this route (preflight).
             let epoch = self.core.as_ref().map(|core| core.auth_epoch());
             let from_dashboard = self.ui_proof(request, now, epoch).is_some();
             return Dispatch::response(

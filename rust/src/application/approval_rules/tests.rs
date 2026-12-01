@@ -532,11 +532,23 @@ async fn approve_all_turns_on_only_from_the_dashboard_and_off_from_anyone() {
             serde_json::from_slice::<serde_json::Value>(&response.body).unwrap(),
         )
     };
-    // The Hub token alone (an AI inside a session can reach it) cannot turn it on.
+    // Without the dashboard's proof, it does not turn on.
     let (status, body) = json(http.handle_approve_all(&post(r#"{"on":true}"#), false));
     assert_eq!(status, 403);
     assert_eq!(body["error"], "dashboard_required");
     assert!(!f.rules.approve_all_snapshot().all_sessions);
+    // With the proof but no dashboard attached, the absence guard would never
+    // start counting, so it does not turn on either.
+    assert!(!f.rules.dashboard_attached());
+    let (status, _) = json(http.handle_approve_all(&post(r#"{"session_id":7,"on":true}"#), true));
+    assert_eq!(status, 403);
+    assert!(f.rules.approve_all_snapshot().sessions.is_empty());
+    let ui = UiBinding {
+        connection: UiConnectionId(42),
+        auth_epoch: f.core.auth_epoch(),
+    };
+    f.core.attach_ui(ui, None, None).unwrap();
+    assert!(f.rules.dashboard_attached());
     let (status, body) =
         json(http.handle_approve_all(&post(r#"{"session_id":7,"on":true}"#), true));
     assert_eq!(status, 200);
