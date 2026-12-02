@@ -12,6 +12,7 @@ import {
   isPathContinuationText,
   joinPathWrapRowTexts,
   looksLikePathWrapContinuation,
+  trimShortRowTail,
   trimTerminalPathCandidate,
   trimWindowsPathCandidate,
   type PathWrapRow,
@@ -112,7 +113,7 @@ function getter(rows: PathWrapRow[]) {
 
 function combinedPath(rows: PathWrapRow[], index: number, cols?: number): string {
   const { start, end } = expandLogicalPathLine(getter(rows), index, cols);
-  return joinPathWrapRowTexts(rows.slice(start, end + 1));
+  return joinPathWrapRowTexts(rows.slice(start, end + 1), cols);
 }
 
 const SCREENSHOT_HEAD =
@@ -210,6 +211,34 @@ test('expandLogicalPathLine: 右端に届いていない行の次は isWrapped �
   ];
   assert.deepEqual(expandLogicalPathLine(getter(rows), 0, 80), { start: 0, end: 0 });
   assert.deepEqual(expandLogicalPathLine(getter(rows), 1, 80), { start: 1, end: 1 });
+});
+
+test('expandLogicalPathLine: 行末を空白で埋める CLI のハイフン折り返しは、折り返しの印が付いても結合する', () => {
+  // 2026-12-02: Codex の「変更ファイル」行。次の行にも折り返しの印が付き、前の行は右端に届かない。
+  // 以前は先頭行だけで切れ、存在しないパスを Hub へ送って「path not found」になった。
+  const head = '変更ファイル  D:\\work\\example\\docs\\design\\review_example-draft-link_2026-12-';
+  // 行末は空白で埋めてあり、xterm の translateToString(true) でもその空白は残る
+  const rows = [
+    row(head + ' '.repeat(40), { width: 100 }),
+    row('02.html' + ' '.repeat(133), { wrapped: true, width: 7 }),
+    row('使用モデル: GPT-6 Codex' + ' '.repeat(117), { wrapped: true, width: 23 }),
+  ];
+  const expected = '変更ファイル  D:\\work\\example\\docs\\design\\review_example-draft-link_2026-12-02.html';
+  const joined = (index: number) => combinedPath(rows, index, 140).trimEnd();
+  assert.equal(joined(0), expected);
+  assert.equal(joined(1), expected);
+  // 空白を含む別のパスにならず、完全な 1 本のパスとして見つかる
+  const found = findPathCandidates(joined(0));
+  assert.equal(found.length, 1);
+  assert.equal(found[0].text, expected.slice('変更ファイル  '.length));
+  // 次の行（印あり・続きの形ではない）までは伸ばさない
+  assert.deepEqual(expandLogicalPathLine(getter(rows), 0, 140), { start: 0, end: 1 });
+});
+
+test('trimShortRowTail: 右端に届いた行の空白は落とさない（Program Files が折り返し位置に当たる場合）', () => {
+  assert.equal(trimShortRowTail('abc   ', 3, 140), 'abc');
+  assert.equal(trimShortRowTail('D:\\Program ', 139, 140), 'D:\\Program ');
+  assert.equal(trimShortRowTail('abc   ', 3, undefined), 'abc   ');
 });
 
 test('expandLogicalPathLine: 全角 1 文字が入らず右端が 1 マス空いた折り返しは結合する', () => {
