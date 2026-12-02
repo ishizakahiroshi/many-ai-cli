@@ -2565,7 +2565,13 @@ async fn taker_review_on_isolated_iris() {
     let config = load(&root.join(FILE_NAME)).unwrap().unwrap();
     assert_eq!(config.url, format!("http://127.0.0.1:{port}/board/mcp"));
     let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
-    let sync = BoardSync::new(&root, false, owner.handle(), Arc::new(|_, _| {})).unwrap();
+    let sync = BoardSync::new(
+        &root,
+        false,
+        owner.handle(),
+        Arc::new(|operation, detail| panic!("{operation}: {detail}")),
+    )
+    .unwrap();
     let expected_dir = root.clone();
     sync.set_taker_runner(Arc::new(move |order| {
         assert_eq!(order.folder, expected_dir);
@@ -2597,4 +2603,13 @@ async fn taker_review_on_isolated_iris() {
     let recent = sync.local_taker_status().recent;
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0].outcome, "needs_review");
+    let reader = Target {
+        url: config.url,
+        key_file: key,
+        project: recent[0].project.clone(),
+        item_id: String::new(),
+        fence: None,
+    };
+    let items = sync.items(&reader).await.expect("read fixture board");
+    assert!(items.iter().any(|item| item.item_id == recent[0].item_id));
 }
