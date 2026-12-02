@@ -85,7 +85,7 @@ export function takerNotices(before: TakerStatus | null, after: TakerStatus): Ta
   const wasGoing = new Set([before.current?.request_id, ...before.recent.filter(r => r.outcome === 'running').map(r => r.request_id)]);
   if (after.current && !wasGoing.has(after.current.request_id)) notices.push({ kind: 'started', run: after.current });
   for (const run of after.recent) {
-    if (run.outcome !== 'done' && run.outcome !== 'failed') continue;
+    if (!['done', 'failed', 'needs_review'].includes(run.outcome)) continue;
     // Ended since the last look: it was going then, or it started and ended in between.
     if (wasGoing.has(run.request_id) || !seen.has(run.request_id)) notices.push({ kind: 'finished', run });
   }

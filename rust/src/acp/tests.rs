@@ -566,8 +566,11 @@ fn acp_sources_do_not_touch_credentials() {
         .join("src")
         .join("acp");
     let mut scanned = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
+    let shared = dir.parent().unwrap().join("core_provider_session.rs");
+    let sources = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    for path in sources.chain([shared]) {
         if path.extension().and_then(|e| e.to_str()) != Some("rs")
             || path.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
         {

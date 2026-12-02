@@ -40,36 +40,7 @@ impl fmt::Display for AcpError {
 
 impl std::error::Error for AcpError {}
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentCapabilities {
-    pub load_session: bool,
-    pub list_sessions: bool,
-    pub resume_session: bool,
-    pub close_session: bool,
-    pub image: bool,
-    pub audio: bool,
-    pub embedded_context: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthMethod {
-    pub id: String,
-    pub name: String,
-    /// `agent` when the entry has no `type`, otherwise the given type
-    /// (for example `terminal`).
-    pub kind: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct InitializeResult {
-    pub protocol_version: u64,
-    pub capabilities: AgentCapabilities,
-    pub auth_methods: Vec<AuthMethod>,
-    pub agent_name: Option<String>,
-    pub agent_version: Option<String>,
-    /// The untouched `result`, for callers that need a field not parsed here.
-    pub raw: Value,
-}
+pub use crate::core_provider_session::acp::{AgentCapabilities, AuthMethod, InitializeResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {

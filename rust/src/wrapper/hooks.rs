@@ -470,27 +470,33 @@ impl OpenCodeOverlay {
                 return Err(io::Error::other("OpenCode lock changed while recovering"));
             }
             if let Some(rollback) = state.get("rollback") {
-                let old = rollback
-                    .get("original")
-                    .and_then(Value::as_str)
-                    .and_then(|s| STANDARD.decode(s).ok())
-                    .unwrap_or_default();
-                let written = rollback
-                    .get("written")
-                    .and_then(Value::as_str)
-                    .and_then(|s| STANDARD.decode(s).ok());
-                if let (Some(written), Ok(current)) = (written, read(&dir, OPENCODE_CONFIG))
-                    && current == written
-                {
-                    if rollback
-                        .get("config_existed")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                    {
-                        dir.replace(OPENCODE_CONFIG, &old, 0o600)?;
-                    } else {
-                        dir.remove_file(OPENCODE_CONFIG)?;
-                    }
+                let invalid = || {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid OpenCode rollback record",
+                    )
+                };
+                let bytes = |key: &str| {
+                    rollback
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .and_then(|s| STANDARD.decode(s).ok())
+                        .ok_or_else(invalid)
+                };
+                let written = bytes("written")?;
+                let old = match rollback.get("config_existed").and_then(Value::as_bool) {
+                    Some(true) => Some(bytes("original")?),
+                    Some(false) if rollback.get("original").is_none() => None,
+                    _ => return Err(invalid()),
+                };
+                match read(&dir, OPENCODE_CONFIG) {
+                    Ok(current) if current == written => match old {
+                        Some(original) => dir.replace(OPENCODE_CONFIG, &original, 0o600)?,
+                        None => dir.remove_file(OPENCODE_CONFIG)?,
+                    },
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
                 }
             }
             dir.remove_file(OPENCODE_LOCK)?;
@@ -502,34 +508,8 @@ impl OpenCodeOverlay {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
-            let mut doc = match &original {
-                Some(bytes) => serde_json::from_slice::<Value>(bytes).map_err(io::Error::other)?,
-                None => json!({}),
-            };
-            if doc.is_null() {
-                doc = json!({});
-            }
-            let object = doc.as_object_mut().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "opencode.json must be an object",
-                )
-            })?;
-            let perms = object.entry("permission").or_insert(json!({}));
-            if !perms.is_object() {
-                *perms = json!({});
-            }
-            perms["*"] = permission.into();
-            if !deny.is_empty() {
-                if !perms.get("bash").is_some_and(Value::is_object) {
-                    perms["bash"] = json!({});
-                }
-                perms["bash"]["*"] = permission.into();
-                for pattern in deny {
-                    perms["bash"][pattern] = "deny".into();
-                }
-            }
-            let written = serde_json::to_vec_pretty(&doc).map_err(io::Error::other)?;
+            let written =
+                super::opencode_overlay::permissions(original.as_deref(), permission, deny)?;
             let mut rollback =
                 json!({"config_existed":original.is_some(),"written":STANDARD.encode(&written)});
             if let Some(original) = &original {
@@ -918,6 +898,61 @@ mod tests {
             original
         );
     }
+    #[test]
+    fn corrupt_rollback_preserves_config_and_recovery_record() {
+        let root = tempfile::tempdir().unwrap();
+        let written = br#"{"permission":{"*":"ask"}}"#;
+        for rollback in [
+            json!({"config_existed":true,"written":STANDARD.encode(written)}),
+            json!({"config_existed":true,"original":"!","written":STANDARD.encode(written)}),
+            json!({"written":STANDARD.encode(written)}),
+        ] {
+            let lock = serde_json::to_vec(&json!({"pid":i64::MAX,"rollback":rollback})).unwrap();
+            std::fs::write(root.path().join(OPENCODE_LOCK), &lock).unwrap();
+            std::fs::write(root.path().join(OPENCODE_CONFIG), written).unwrap();
+            assert!(
+                SessionHooks::default()
+                    .opencode(root.path(), "ask", &[])
+                    .is_err()
+            );
+            assert_eq!(
+                std::fs::read(root.path().join(OPENCODE_CONFIG)).unwrap(),
+                written
+            );
+            assert_eq!(
+                std::fs::read(root.path().join(OPENCODE_LOCK)).unwrap(),
+                lock
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_recovers_after_the_owning_process_exits_without_cleanup() {
+        const FIXTURE_ROOT: &str = "MANY_AI_TEST_CRASHED_OVERLAY_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE_ROOT) {
+            let mut hooks = SessionHooks::default();
+            hooks.opencode(Path::new(&root), "ask", &[]).unwrap();
+            // Exiting without destructors leaves the same on-disk record as a crash.
+            std::process::exit(73);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let original = b"{ \"format\" : \"keep exact bytes\" }\r\n";
+        let config = root.path().join(OPENCODE_CONFIG);
+        std::fs::write(&config, original).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "wrapper::hooks::tests::opencode_recovers_after_the_owning_process_exits_without_cleanup"])
+            .env(FIXTURE_ROOT, root.path())
+            .status().unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert!(root.path().join(OPENCODE_LOCK).is_file());
+        assert_ne!(std::fs::read(&config).unwrap(), original);
+        let mut next = SessionHooks::default();
+        next.opencode(root.path(), "ask", &[]).unwrap();
+        next.finish().unwrap();
+        assert_eq!(std::fs::read(&config).unwrap(), original);
+        assert!(!root.path().join(OPENCODE_LOCK).exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn opencode_symlink_configuration_is_not_followed() {

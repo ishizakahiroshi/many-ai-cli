@@ -50,4 +50,10 @@ describe('notifications of a run', () => {
     const going = status({ current: run('REQ-1', 'running'), recent: [run('REQ-1', 'running')] });
     expect(takerNotices(going, status({ recent: [run('REQ-1', 'interrupted')] }))).toEqual([]);
   });
+  test('a provider receipt awaiting review is announced once', () => {
+    const going = status({ current: run('REQ-1', 'running') });
+    const waiting = status({ recent: [run('REQ-1', 'needs_review', 2)] });
+    expect(takerNotices(going, waiting).map(n => n.run.outcome)).toEqual(['needs_review']);
+    expect(takerNotices(waiting, waiting)).toEqual([]);
+  });
 });

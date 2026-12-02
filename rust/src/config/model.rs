@@ -3547,39 +3547,9 @@ fn is_private_model_host(raw: &str) -> bool {
 pub fn normalize_subscription_id(raw: &str) -> String {
     crate::proto::unicode::simple_lower(raw.trim())
 }
-fn valid_id_shape(id: &str) -> bool {
-    id.as_bytes()
-        .first()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
-}
+use crate::core_provider_session::valid_id_shape;
 pub fn validate_subscription_id(id: &str) -> Result<(), ConfigError> {
-    if id.is_empty() {
-        return Err(ConfigError::invalid("subscription id is required"));
-    }
-    if id.len() > 64 {
-        return Err(ConfigError::invalid(
-            "subscription id is longer than 64 characters",
-        ));
-    }
-    if !valid_id_shape(id) {
-        return Err(ConfigError::invalid(format!(
-            "subscription id {id:?} may only contain lowercase letters, digits, dot, underscore and hyphen, and must start with a letter or digit"
-        )));
-    }
-    if id.contains("..") {
-        return Err(ConfigError::invalid(format!(
-            "subscription id {id:?} must not contain a \"..\" sequence"
-        )));
-    }
-    if id == "auto" {
-        return Err(ConfigError::invalid(
-            "subscription id \"auto\" is reserved for automatic selection",
-        ));
-    }
-    Ok(())
+    crate::core_provider_session::validate_subscription_id(id).map_err(ConfigError::invalid)
 }
 pub fn validate_subscription_dir_name(name: &str) -> Result<(), ConfigError> {
     if name.is_empty() {
@@ -4129,7 +4099,10 @@ impl ConfigStore {
 // String to Vec<String>. Config/OrchestrationConfig/CustomProvider need Default
 // for the tests. Nil Go slices map to empty Vecs; optional lookups use Option.
 
-pub const MAX_EFFORT_LEVEL_LEN: usize = 32;
+pub use crate::core_provider_launch::interactive::{
+    EffortSupport, MAX_EFFORT_LEVEL_LEN, effort_args, effort_levels_for, effort_providers,
+    effort_support_for,
+};
 pub const EXECUTION_MODE_UNSET: &str = "";
 pub const EXECUTION_MODE_AUTO: &str = "auto";
 pub const EXECUTION_MODE_INTERACTIVE: &str = "interactive";
@@ -4162,108 +4135,13 @@ const KNOWN_PERMISSION_PRESETS: &[&str] = &[
 ];
 const AVAILABLE_PERMISSION_PRESETS: &[&str] = KNOWN_PERMISSION_PRESETS;
 
-/// One provider's effort mapping; the returned levels are an owned copy.
-#[derive(Clone, Debug)]
-pub struct EffortSupport {
-    pub provider: String,
-    pub levels: Vec<String>,
-    pub accepts_any_level: bool,
-    /// Call only after validate_effort has accepted the value.
-    pub args: fn(&str) -> Vec<String>,
-}
-
-struct EffortSupportRow {
-    provider: &'static str,
-    levels: &'static [&'static str],
-    accepts_any_level: bool,
-    args: fn(&str) -> Vec<String>,
-}
-
-const EFFORT_SUPPORT_ROWS: &[EffortSupportRow] = &[
-    EffortSupportRow {
-        provider: "claude",
-        levels: &["low", "medium", "high", "xhigh", "max"],
-        accepts_any_level: false,
-        args: |level| vec!["--effort".into(), level.into()],
-    },
-    EffortSupportRow {
-        provider: "codex",
-        levels: &["minimal", "low", "medium", "high", "xhigh", "max"],
-        accepts_any_level: false,
-        args: |level| vec!["-c".into(), format!("model_reasoning_effort={level:?}")],
-    },
-    EffortSupportRow {
-        provider: "opencode",
-        levels: &["low", "medium", "high"],
-        accepts_any_level: true,
-        args: |level| vec!["--variant".into(), level.into()],
-    },
-];
-
 fn launch_strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-pub fn effort_support_for(provider: &str) -> Option<EffortSupport> {
-    EFFORT_SUPPORT_ROWS
-        .iter()
-        .find(|row| row.provider == provider)
-        .map(|row| EffortSupport {
-            provider: row.provider.into(),
-            levels: launch_strings(row.levels),
-            accepts_any_level: row.accepts_any_level,
-            args: row.args,
-        })
-}
-
-pub fn effort_providers() -> Vec<String> {
-    EFFORT_SUPPORT_ROWS
-        .iter()
-        .map(|row| row.provider.to_owned())
-        .collect()
-}
-
-pub fn effort_levels_for(provider: &str) -> Vec<String> {
-    effort_support_for(provider)
-        .map(|row| row.levels)
-        .unwrap_or_default()
-}
-
-fn valid_effort_level_shape(level: &str) -> bool {
-    !level.is_empty()
-        && level.len() <= MAX_EFFORT_LEVEL_LEN
-        && !level.starts_with('-')
-        && level
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-}
-
 pub fn validate_effort(provider: &str, level: &str) -> Result<(), ConfigError> {
-    if level.is_empty() {
-        return Ok(());
-    }
-    let row = effort_support_for(provider).ok_or_else(|| {
-        ConfigError::invalid(format!("provider {provider:?} does not support effort"))
-    })?;
-    if !valid_effort_level_shape(level) {
-        return Err(ConfigError::invalid("invalid effort value"));
-    }
-    if row.accepts_any_level || row.levels.iter().any(|known| known == level) {
-        return Ok(());
-    }
-    Err(ConfigError::invalid(format!(
-        "invalid effort {level:?} for provider {provider:?}"
-    )))
-}
-
-/// Like the source helper, argument construction does not validate the level.
-pub fn effort_args(provider: &str, level: &str) -> Vec<String> {
-    if level.is_empty() {
-        return Vec::new();
-    }
-    effort_support_for(provider)
-        .map(|row| (row.args)(level))
-        .unwrap_or_default()
+    crate::core_provider_launch::interactive::validate_effort(provider, level)
+        .map_err(ConfigError::invalid)
 }
 
 pub fn normalize_execution_mode(mode: &str) -> String {

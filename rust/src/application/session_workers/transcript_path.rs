@@ -138,15 +138,10 @@ pub(super) fn thread_switch(
                     let Some(candidate) = metadata(paths, &path, 1) else {
                         continue;
                     };
-                    if !candidate["parent_thread_id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .is_empty()
-                        || !matches!(
-                            candidate["thread_source"].as_str().unwrap_or(""),
-                            "" | "user"
-                        )
-                        || !same_path(candidate["cwd"].as_str().unwrap_or(""), &identity.cwd)
+                    if !crate::core_provider_session::codex_user_thread(
+                        candidate["parent_thread_id"].as_str().unwrap_or(""),
+                        candidate["thread_source"].as_str().unwrap_or(""),
+                    ) || !same_path(candidate["cwd"].as_str().unwrap_or(""), &identity.cwd)
                     {
                         continue;
                     }

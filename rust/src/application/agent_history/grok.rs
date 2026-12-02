@@ -211,7 +211,7 @@ pub(super) fn resolve_root(
         .into_iter()
         .filter(|e| e.is_dir)
         .find_map(|e| {
-            let decoded = path_unescape(&e.name)?;
+            let decoded = crate::core_provider_session::grok_path_unescape(&e.name)?;
             same_path(&decoded, cwd).then(|| sessions.join(e.name))
         })?;
     let mut candidates = Vec::<(PathBuf, Duration)>::new();
@@ -291,24 +291,6 @@ pub(super) fn resolve_root(
     nonempty.or(active_best).or(uuid_best).map(|(path, _)| path)
 }
 pub(super) fn uuid_time(id: &str) -> Option<Timestamp> {
-    let value = id.replace('-', "");
-    if value.len() != 32 || value.as_bytes()[12] != b'7' {
-        return None;
-    }
-    let ms = u64::from_str_radix(value.get(..12)?, 16).ok()?;
+    let ms = crate::core_provider_session::grok_uuid_millis(id)?;
     Timestamp::from_unix((ms / 1000) as i64, ((ms % 1000) * 1_000_000) as u32).ok()
-}
-fn path_unescape(raw: &str) -> Option<String> {
-    let mut bytes = Vec::new();
-    let mut source = raw.bytes();
-    while let Some(byte) = source.next() {
-        if byte == b'%' {
-            let h = char::from(source.next()?).to_digit(16)?;
-            let l = char::from(source.next()?).to_digit(16)?;
-            bytes.push((h * 16 + l) as u8);
-        } else {
-            bytes.push(byte);
-        }
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }

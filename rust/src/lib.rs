@@ -3,6 +3,7 @@ pub mod acp;
 pub mod assets;
 pub mod cli;
 pub mod config;
+mod core_claude_launch;
 macro_rules! embedded_manifest {
     ($id:literal) => {
         include_bytes!(concat!(
@@ -14,6 +15,9 @@ macro_rules! embedded_manifest {
     };
 }
 mod core_provider_contract;
+mod core_provider_launch;
+mod core_provider_session;
+mod core_provider_usage;
 pub mod process;
 pub mod proto;
 

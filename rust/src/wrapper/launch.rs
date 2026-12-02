@@ -540,10 +540,20 @@ pub fn prepare_launch_with_definition(
     } else {
         None
     };
-    let executable_candidates = match &custom_argv {
-        Some(argv) => argv.first().cloned().into_iter().collect(),
-        None if provider == "copilot" => vec!["copilot".into(), "gh".into()],
-        None => vec![provider.into()],
+    let shipped = crate::proto::provider::BUILTIN_PROVIDER_IDS
+        .contains(&provider)
+        .then(|| crate::profile::declared::builtin(provider))
+        .flatten();
+    let executable_candidates = match (&custom_argv, &shipped) {
+        (Some(argv), _) => argv.first().cloned().into_iter().collect(),
+        (None, Some(builtin)) => {
+            let launch = builtin.launch.as_ref().ok_or_else(|| {
+                LaunchError(format!("provider {provider:?} has no launch definition"))
+            })?;
+            crate::core_provider_launch::executable_candidates(provider, launch)
+                .map_err(LaunchError)?
+        }
+        (None, None) => vec![provider.into()],
     };
     // The name comes from the definition (the built-ins' manifests carry theirs).
     let display = if provider == "shell" {
@@ -563,10 +573,6 @@ pub fn prepare_launch_with_definition(
     // A built-in's headless argv comes from what shipped only, never from an
     // override or a distribution layer: the Hub confirms a built-in child by its
     // mode name alone, and these args sit in front of the mode's own flags.
-    let shipped = crate::proto::provider::BUILTIN_PROVIDER_IDS
-        .contains(&provider)
-        .then(|| crate::profile::declared::builtin(provider))
-        .flatten();
     let headless_definition = match &shipped {
         Some(builtin) => builtin.launch.as_ref(),
         None => definition.and_then(|d| d.definition.launch.as_ref()),
@@ -667,7 +673,7 @@ pub fn model_args(
         return Ok(vec![]);
     }
     if !is_custom {
-        return Ok(vec!["--model".into(), model.into()]);
+        return Ok(crate::core_provider_launch::interactive::model_args(model));
     }
     match definition.filter(|d| {
         d.definition
@@ -698,15 +704,7 @@ pub fn allowed_tool_args(provider: &str, values: &[String]) -> Vec<String> {
         values,
     )
 }
-pub fn claude_session_flag_present(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        matches!(
-            arg.as_str(),
-            "--session-id" | "--resume" | "-r" | "--continue" | "--fork-session"
-        ) || arg.starts_with("--session-id=")
-            || arg.starts_with("--resume=")
-    })
-}
+pub use crate::core_provider_session::claude_session_flag_present;
 pub fn prepare_claude_session_args(
     provider: &str,
     args: Vec<String>,

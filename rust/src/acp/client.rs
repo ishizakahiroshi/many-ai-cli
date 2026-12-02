@@ -9,12 +9,11 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::framing::{LineDecoder, encode_message};
 use super::types::{
-    AcpError, AcpEvent, AgentCapabilities, AuthMethod, InitializeResult, PermissionDecision,
-    PermissionOption, PermissionRequest, SessionInfo, SessionList,
+    AcpError, AcpEvent, AgentCapabilities, InitializeResult, PermissionDecision, PermissionOption,
+    PermissionRequest, SessionInfo, SessionList,
 };
 
-/// The only ACP protocol version this client speaks.
-const PROTOCOL_VERSION: u64 = 1;
+use crate::core_provider_session::acp::{PROTOCOL_VERSION, parse_initialize};
 
 /// What the transport hands to the client.
 #[derive(Debug)]
@@ -324,74 +323,6 @@ async fn read_loop(core: Arc<Core>, mut incoming: mpsc::Receiver<Incoming>) {
     }
 }
 
-/// Parses an `initialize` result. Capability flags count only when present
-/// and not `false`/`null`.
-fn parse_initialize(raw: Value) -> Result<InitializeResult, AcpError> {
-    let version = raw
-        .get("protocolVersion")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| AcpError::Protocol("initialize result has no protocolVersion".into()))?;
-    if version != PROTOCOL_VERSION {
-        return Err(AcpError::Protocol(format!(
-            "the agent speaks protocol version {version}; this client speaks {PROTOCOL_VERSION}"
-        )));
-    }
-    let present = |value: Option<&Value>| match value {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(_) => true,
-    };
-    let caps = raw.get("agentCapabilities").unwrap_or(&Value::Null);
-    let session = caps.get("sessionCapabilities");
-    let prompt = caps.get("promptCapabilities");
-    let capabilities = AgentCapabilities {
-        load_session: present(caps.get("loadSession")),
-        list_sessions: present(session.and_then(|s| s.get("list"))),
-        resume_session: present(session.and_then(|s| s.get("resume"))),
-        close_session: present(session.and_then(|s| s.get("close"))),
-        image: present(prompt.and_then(|p| p.get("image"))),
-        audio: present(prompt.and_then(|p| p.get("audio"))),
-        embedded_context: present(prompt.and_then(|p| p.get("embeddedContext"))),
-    };
-    let auth_methods = raw
-        .get("authMethods")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|method| {
-                    Some(AuthMethod {
-                        id: method.get("id")?.as_str()?.to_owned(),
-                        name: method
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        kind: method
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("agent")
-                            .to_owned(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let info = raw.get("agentInfo");
-    Ok(InitializeResult {
-        protocol_version: version,
-        capabilities,
-        auth_methods,
-        agent_name: info
-            .and_then(|i| i.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        agent_version: info
-            .and_then(|i| i.get("version"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        raw,
-    })
-}
-
 /// A `text` content block for `AcpClient::prompt`.
 pub fn text_block(text: &str) -> Value {
     json!({"type":"text","text":text})
@@ -488,7 +419,7 @@ impl AcpClient {
                 }),
             )
             .await?;
-        let result = parse_initialize(raw)?;
+        let result = parse_initialize(raw).map_err(AcpError::Protocol)?;
         self.core().lock().capabilities = Some(result.capabilities.clone());
         Ok(result)
     }

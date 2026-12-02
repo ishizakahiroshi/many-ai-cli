@@ -12,10 +12,6 @@
       "count": 1,
       "reason": "vendor: Claude のトランスクリプトを読み直して承認の裏取りをする処理。以前は #[cfg(test)] より下で検査の対象外だった行を 2026-11-28 に台帳へ入れた"
     },
-    "rust/src/application/board_sync/taker.rs": {
-      "count": 1,
-      "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
-    },
     "rust/src/application/cli_updates.rs": {
       "count": 1,
       "reason": "vendor: Codex の CLI 更新後の後始末。以前は #[cfg(test)] より下で検査の対象外だった行を 2026-11-28 に台帳へ入れた"
@@ -165,7 +161,7 @@
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "rust/src/config/model.rs": {
-      "count": 126,
+      "count": 123,
       "reason": "migration: 旧 Go 版と同じ形で保存する設定の型・値（項目名が provider の id）。外だしの対象でない（plan C2 の記録 4）"
     },
     "rust/src/core_provider_contract.rs": {
@@ -233,7 +229,7 @@
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "rust/src/wrapper/launch.rs": {
-      "count": 10,
+      "count": 8,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "web/src/app.ts": {
@@ -315,6 +311,14 @@
     "web/src/index.html": {
       "count": 14,
       "reason": "pending: 画面の各社専用の表示・入力欄（利用量・設定・起動パネル）。宣言への移行は pending_provider-vendor-specific-features.md で扱う"
+    },
+    "rust/src/core_claude_launch.rs": {
+      "count": 1,
+      "reason": "vendor: 明示API課金のClaudeワーカーが起動する実行ファイル名。既存takerの指定を固定版Coreへ移した。"
+    },
+    "rust/src/core_provider_launch.rs": {
+      "count": 3,
+      "reason": "vendor: 組み込み3種の既存effort値と起動引数の対応。config/model.rsから固定版Coreに移した。"
     }
   },
   "note": "provider の id の直書きの許可の台帳（scripts/check-provider-hardcode.mjs）。件数は増やさない。増やすときは理由を書く。"

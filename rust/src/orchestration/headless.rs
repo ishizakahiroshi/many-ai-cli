@@ -29,12 +29,7 @@ pub fn expand_prompt(prompt: &str, session_id: i64) -> String {
     prompt.replace(SESSION_ID_PLACEHOLDER, &session_id.to_string())
 }
 pub fn build_argv(def: &HeadlessDef, launch_args: &[String], prompt: &str) -> Vec<String> {
-    let mut args = def.args.clone();
-    if normalize_headless_prompt_via(&def.prompt_via) == "arg" {
-        args.push(prompt.into());
-    }
-    args.extend_from_slice(launch_args);
-    args
+    crate::core_provider_launch::headless_argv(&def.args, &def.prompt_via, launch_args, prompt)
 }
 
 /// Explicit log opt-in. Keys are relative to RuntimePaths::Logs; absolute prefixes

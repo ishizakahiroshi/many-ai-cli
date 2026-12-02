@@ -9,6 +9,7 @@ pub mod transport;
 pub mod approval_injection;
 pub mod entry;
 pub mod hooks;
+mod opencode_overlay;
 pub mod output;
 mod raw_log;
 

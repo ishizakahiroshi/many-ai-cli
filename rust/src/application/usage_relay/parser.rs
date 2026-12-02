@@ -1,4 +1,6 @@
 use super::{UsageRequest, input::*};
+use crate::core_provider_usage::relay::go_float_int;
+pub use crate::core_provider_usage::relay::tokens;
 use crate::proto::{
     time::{self, Timestamp},
     wire,
@@ -16,22 +18,6 @@ fn raw_object(fields: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     }
     bytes.push(b'}');
     bytes
-}
-fn go_float_int(v: f64) -> i64 {
-    if (-9223372036854775808.0..9223372036854775808.0).contains(&v) {
-        v as i64
-    } else {
-        i64::MIN
-    }
-}
-pub fn tokens(n: i64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1000 {
-        format!("{:.1}k", n as f64 / 1000.0)
-    } else {
-        n.to_string()
-    }
 }
 pub fn claude(
     raw: &[u8],
@@ -120,24 +106,6 @@ pub fn claude(
         }
     }
     Ok((status, payload))
-}
-impl Numbers {
-    fn resolve(&self) -> [i64; 5] {
-        let input = first(&[self.input_tokens, self.input, self.prompt_tokens]);
-        let output = first(&[self.output_tokens, self.output, self.completion_tokens]);
-        let cache = first(&[self.cached_input_tokens, self.cached, self.cached_tokens]);
-        let mut total = first(&[self.total_tokens, self.total]);
-        if total == 0 && (input > 0 || output > 0) {
-            total = input.wrapping_add(output);
-        }
-        [input, output, cache, total, self.reasoning_output_tokens]
-    }
-}
-fn first(values: &[i64]) -> i64 {
-    values.iter().copied().find(|v| *v != 0).unwrap_or(0)
-}
-fn positive(v: &[i64; 5]) -> bool {
-    v[0] > 0 || v[1] > 0 || v[3] > 0
 }
 fn fold_field(v: &str) -> String {
     v.chars()
@@ -243,40 +211,6 @@ fn codex_limits(raw: &[u8]) -> (Limits, bool) {
         }
     }
     (result, valid)
-}
-impl Event {
-    fn resolve(&self) -> [i64; 6] {
-        let merge = |v: [i64; 5], ctx| [v[0], v[1], v[2], v[3], ctx, v[4]];
-        if self.payload.r#type == "token_count" {
-            for u in [
-                &self.payload.info.total_token_usage,
-                &self.payload.info.last_token_usage,
-            ] {
-                let v = u.resolve();
-                if positive(&v) {
-                    return merge(
-                        v,
-                        first(&[
-                            self.payload.info.model_context_window,
-                            self.payload.model_context_window,
-                        ]),
-                    );
-                }
-            }
-        }
-        for (u, ctx) in [
-            (&self.numbers, self.model_context_window),
-            (&self.info.total_token_usage, self.info.model_context_window),
-            (&self.info.last_token_usage, self.info.model_context_window),
-            (&self.usage, 0),
-        ] {
-            let v = u.resolve();
-            if positive(&v) {
-                return merge(v, ctx);
-            }
-        }
-        [0; 6]
-    }
 }
 #[derive(Default)]
 pub struct Scan {

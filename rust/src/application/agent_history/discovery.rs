@@ -171,48 +171,8 @@ fn metadata_lines(paths: &RuntimePaths, path: &Path, count: usize, kind: &str) -
     }
     None
 }
-pub(super) fn uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
-/// Longest folder name Claude Code uses before it cuts the name and adds a hash.
-const CLAUDE_NAME_MAX: usize = 200;
-/// The folder name Claude Code (read from 2.1.332) gives a working directory:
-/// every UTF-16 unit that is not an ASCII letter or digit becomes `-`. A longer
-/// name is cut at `CLAUDE_NAME_MAX` and a hash of the whole path follows.
-pub(crate) fn claude_project_name(cwd: &str) -> String {
-    let mut name: String = cwd
-        .encode_utf16()
-        .map(|unit| match u8::try_from(unit) {
-            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
-            _ => '-',
-        })
-        .collect();
-    if name.len() > CLAUDE_NAME_MAX {
-        let hash = cwd.encode_utf16().fold(0i32, |hash, unit| {
-            hash.wrapping_mul(31).wrapping_add(i32::from(unit))
-        });
-        let mut rest = hash.unsigned_abs();
-        let mut digits = Vec::new();
-        loop {
-            digits.extend(char::from_digit(rest % 36, 36));
-            rest /= 36;
-            if rest == 0 {
-                break;
-            }
-        }
-        name.truncate(CLAUDE_NAME_MAX);
-        name.push('-');
-        name.extend(digits.iter().rev());
-    }
-    name
-}
+pub(crate) use crate::core_provider_session::claude_project_name;
+pub(super) use crate::core_provider_session::uuid;
 /// The path a link leads to, written the way a process sees its working
 /// directory (without the Windows `\\?\` prefix).
 fn real_path(path: &Path) -> Option<String> {
@@ -354,9 +314,10 @@ fn nearest(
                 continue;
             };
             let (cwd, stamp) = if kind == "HistoryCodexMeta" {
-                if !meta.payload.parent_thread_id.is_empty()
-                    || !matches!(meta.payload.thread_source.as_str(), "" | "user")
-                {
+                if !crate::core_provider_session::codex_user_thread(
+                    &meta.payload.parent_thread_id,
+                    &meta.payload.thread_source,
+                ) {
                     continue;
                 }
                 (meta.payload.cwd, meta.payload.timestamp)

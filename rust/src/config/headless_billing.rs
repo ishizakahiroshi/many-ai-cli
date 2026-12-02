@@ -476,44 +476,8 @@ pub fn auth_environment_conflicts(environment: &[String]) -> bool {
     environment
         .iter()
         .filter_map(|e| e.split_once('=').map(|(k, _)| k.to_ascii_uppercase()))
-        .any(|key| conflicting_auth_name(&key))
+        .any(|key| crate::core_claude_launch::conflicting_auth_name(&key))
 }
-fn conflicting_auth_name(key: &str) -> bool {
-    key.starts_with("ANTHROPIC_")
-        && [
-            "KEY",
-            "TOKEN",
-            "BASE_URL",
-            "AUTH",
-            "CUSTOM_HEADERS",
-            "FEDERATION",
-            "ORGANIZATION",
-            "UNIX_SOCKET",
-            "PROFILE",
-        ]
-        .iter()
-        .any(|part| key.contains(part))
-        || key.starts_with("CLAUDE_CODE_USE_")
-        || key.starts_with("CLAUDE_CODE_OAUTH")
-        || key.starts_with("CLAUDE_CODE_HOST_")
-        || key.starts_with("CLAUDE_CODE_PROVIDER_")
-        || key.starts_with("CLAUDE_CODE_PROJECT_DIR")
-        || key.starts_with("CLAUDE_CODE_API_KEY")
-        || key.starts_with("CLAUDE_CODE_")
-            && (key.contains("SETTINGS") || key.contains("TOKEN") || key.contains("GATEWAY"))
-        || matches!(
-            key,
-            "CLAUDE_CODE_API_BASE_URL"
-                | "CCR_SESSION_PROFILE"
-                | "CLAUDE_CODE_REMOTE"
-                | "CLAUDE_CONFIG_DIR_OVERRIDE"
-                | "CLAUDE_CODE_SIMPLE"
-                | "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
-                | "CCR_OAUTH_TOKEN_FILE"
-                | "CCR_API_KEY_FILE"
-        )
-}
-
 /// A settings document that could pick another credential source.
 pub fn auth_settings_conflict(value: &serde_json::Value) -> bool {
     let Some(object) = value.as_object() else {
@@ -533,8 +497,9 @@ pub fn auth_settings_conflict(value: &serde_json::Value) -> bool {
             let Some(env) = env.as_object() else {
                 return true;
             };
-            env.keys()
-                .any(|key| conflicting_auth_name(&key.to_ascii_uppercase()))
+            env.keys().any(|key| {
+                crate::core_claude_launch::conflicting_auth_name(&key.to_ascii_uppercase())
+            })
         })
 }
 

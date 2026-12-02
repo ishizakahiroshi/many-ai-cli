@@ -1,3 +1,4 @@
+pub(super) use crate::core_provider_usage::relay::{Event, Info, Numbers, Payload};
 use crate::proto::wire::{Field, GoWire, Schema};
 #[derive(Default, Clone, Debug, serde::Deserialize)]
 #[serde(default)]
@@ -155,59 +156,22 @@ impl GoWire for Stop {
     const GO_TYPE: &'static str = "Stop";
     const SCHEMAS: &'static [Schema] = SCHEMAS;
 }
-#[derive(Default, Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-pub(super) struct Numbers {
-    pub input: i64,
-    pub output: i64,
-    pub cached: i64,
-    pub total: i64,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub cached_input_tokens: i64,
-    pub cached_tokens: i64,
-    pub prompt_tokens: i64,
-    pub completion_tokens: i64,
-    pub total_tokens: i64,
-    pub reasoning_output_tokens: i64,
-}
+
 impl GoWire for Numbers {
     const GO_TYPE: &'static str = "Numbers";
     const SCHEMAS: &'static [Schema] = SCHEMAS;
 }
-#[derive(Default, Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-pub(super) struct Info {
-    pub total_token_usage: Numbers,
-    pub last_token_usage: Numbers,
-    pub model_context_window: i64,
-}
+
 impl GoWire for Info {
     const GO_TYPE: &'static str = "Info";
     const SCHEMAS: &'static [Schema] = SCHEMAS;
 }
-#[derive(Default, Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-pub(super) struct Payload {
-    pub r#type: String,
-    pub info: Info,
-    pub model_context_window: i64,
-}
+
 impl GoWire for Payload {
     const GO_TYPE: &'static str = "Payload";
     const SCHEMAS: &'static [Schema] = SCHEMAS;
 }
-#[derive(Default, Clone, Debug, serde::Deserialize)]
-#[serde(default)]
-pub(super) struct Event {
-    #[serde(flatten)]
-    pub numbers: Numbers,
-    pub timestamp: String,
-    pub info: Info,
-    pub usage: Numbers,
-    pub payload: Payload,
-    pub model_context_window: i64,
-}
+
 impl GoWire for Event {
     const GO_TYPE: &'static str = "Event";
     const SCHEMAS: &'static [Schema] = SCHEMAS;

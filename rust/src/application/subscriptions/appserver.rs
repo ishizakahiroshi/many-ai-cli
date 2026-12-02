@@ -1,44 +1,11 @@
 use super::cli::{NativeSubscriptionCli, SubscriptionCli};
+use crate::core_provider_usage::official::{Account, RawAccount, RawLimits};
+pub use crate::core_provider_usage::{CodexUsage, Credits, Window};
 use crate::{
     process::{InputSender, ManagedProcess, OutputStream, ProcessEvent, SpawnOptions},
     proto::core::{CoreFuture, TaskCancellation},
 };
-use serde::{Deserialize, Serialize};
 use std::{io, path::Path, time::Duration};
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Window {
-    pub used_percent: f64,
-    pub remaining_percent: f64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub window_minutes: i64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub resets_at: i64,
-}
-fn is_zero(value: &i64) -> bool {
-    *value == 0
-}
-#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Credits {
-    pub has_credits: bool,
-    pub unlimited: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub balance: String,
-}
-#[derive(Clone, Default, Serialize, PartialEq)]
-pub struct CodexUsage {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub primary: Option<Window>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secondary: Option<Window>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub plan_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits: Option<Credits>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub credits_balance: String,
-}
 pub trait SubscriptionUsageCli: SubscriptionCli {
     fn codex_usage<'a>(
         &'a self,
@@ -186,50 +153,6 @@ async fn rpc(
         }
     }
 }
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawAccount {
-    account: Option<Account>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Account {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(rename = "planType")]
-    plan_type: String,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawLimits {
-    #[serde(rename = "rateLimits")]
-    limits: Option<Limits>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Limits {
-    primary: Option<RawWindow>,
-    secondary: Option<RawWindow>,
-    credits: Option<RawCredits>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawWindow {
-    #[serde(rename = "usedPercent")]
-    used: Option<f64>,
-    #[serde(rename = "windowDurationMins")]
-    minutes: i64,
-    #[serde(rename = "resetsAt")]
-    resets: i64,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawCredits {
-    #[serde(rename = "hasCredits")]
-    has: bool,
-    unlimited: bool,
-    balance: String,
-}
 use crate::proto::wire::{Field, GoWire, Schema};
 const SCHEMAS: &[Schema] = &[
     Schema {
@@ -321,50 +244,12 @@ impl GoWire for RawLimits {
 }
 fn validate_account(raw: &[u8]) -> io::Result<Account> {
     let account: RawAccount = crate::proto::wire::decode(raw).map_err(|_| unavailable())?;
-    account
-        .account
-        .filter(|account| account.kind == "chatgpt")
-        .ok_or_else(unavailable)
+    account.chatgpt().ok_or_else(unavailable)
 }
 pub fn parse_usage(account: &[u8], limits: &[u8]) -> io::Result<CodexUsage> {
     let account = validate_account(account)?;
     let limits: RawLimits = crate::proto::wire::decode(limits).map_err(|_| unavailable())?;
-    let limits = limits.limits.ok_or_else(unavailable)?;
-    let window = |value: Option<RawWindow>| -> Option<Window> {
-        let value = value?;
-        let used = value.used?;
-        if !(0.0..=100.0).contains(&used) || value.minutes <= 0 {
-            return None;
-        }
-        Some(Window {
-            used_percent: used,
-            remaining_percent: 100.0 - used,
-            window_minutes: value.minutes,
-            resets_at: value.resets,
-        })
-    };
-    let primary = window(limits.primary);
-    let secondary = window(limits.secondary);
-    if primary.is_none() && secondary.is_none() {
-        return Err(unavailable());
-    }
-    let credits = limits.credits.map(|value| Credits {
-        has_credits: value.has,
-        unlimited: value.unlimited,
-        balance: value.balance,
-    });
-    let credits_balance = credits
-        .as_ref()
-        .filter(|credits| credits.has_credits && !credits.unlimited)
-        .map(|credits| credits.balance.clone())
-        .unwrap_or_default();
-    Ok(CodexUsage {
-        primary,
-        secondary,
-        plan_type: account.plan_type,
-        credits,
-        credits_balance,
-    })
+    crate::core_provider_usage::official::usage(account, limits).ok_or_else(unavailable)
 }
 
 #[cfg(test)]

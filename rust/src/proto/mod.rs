@@ -3,20 +3,13 @@ pub mod core;
 mod generated;
 pub mod go_quote;
 pub mod unicode;
+use crate::core_provider_launch::null_default;
 pub use generated::*;
-use serde::{Deserialize, Deserializer};
 
 pub const PTY_REPLAY_BUFFER_LIMIT: usize = 2 * 1024 * 1024;
 pub const TYPE_SESSION_DISMISSED: &str = "session_dismissed";
 pub const RELAY_BRANCH_PREFIX: &str = "many-ai-cli/relay/";
 
-fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
 fn is_zero<T: Default + PartialEq>(v: &T) -> bool {
     v == &T::default()
 }

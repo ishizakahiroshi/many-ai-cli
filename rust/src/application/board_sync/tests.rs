@@ -1894,7 +1894,7 @@ fn a_run_result_is_read_from_the_json_of_claude_p() {
     let done = br#"{"type":"result","subtype":"success","is_error":false,"result":" Done. ","num_turns":3,"total_cost_usd":0.5}"#;
     assert_eq!(
         taker::outcome_of(done, true),
-        RunOutcome::Done {
+        RunOutcome::NeedsReview {
             result: "Done.".into(),
             turns: Some(3),
             cost_usd: Some(0.5)
@@ -2468,10 +2468,55 @@ fn the_result_is_the_last_line_even_after_a_long_tool_line() {
     assert!(seen[1] <= 512 * 1024);
     assert_eq!(
         taker::outcome_of(&last, true),
-        RunOutcome::Done {
+        RunOutcome::NeedsReview {
             result: "ok".into(),
             turns: None,
             cost_usd: None
         }
     );
+}
+
+#[tokio::test]
+async fn an_unverified_provider_receipt_waits_without_republishing_or_rerunning() {
+    let (f, shelf) = linked().await;
+    f.list_repo_with_taker(6);
+    shelf.put(local_item(
+        "backlog/1",
+        "REQ-20261117-0a0b0c0d",
+        "page:owner",
+        "page:owner",
+        "local-claude",
+    ));
+    let receipt = taker::outcome_of(
+        br#"{"type":"result","result":"synthetic provider claim"}"#,
+        true,
+    );
+    let (runner, seen) = fake_runner(receipt);
+    f.sync.set_taker_runner(runner);
+    assert!(matches!(
+        f.sync.take_local_once().await,
+        Taken::Ran {
+            finished: false,
+            ..
+        }
+    ));
+    assert_eq!(f.sync.take_local_once().await, Taken::Nothing);
+    assert_eq!(lock(&seen).len(), 1);
+    let item = shelf.item("backlog/1").unwrap();
+    assert_eq!(item["state"], "waiting");
+    assert_eq!(item["handoff"]["state"], "accepted");
+    assert!(item["waiting_reason"].as_str().unwrap().contains("成果"));
+    let notes = shelf.events_of("backlog/1", "note");
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]["text"].as_str().unwrap().starts_with("[要検収]"));
+    assert!(
+        !notes[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic provider claim")
+    );
+    let status = f.sync.local_taker_status();
+    assert_eq!(status.recent[0].outcome, "needs_review");
+    assert_eq!(status.recent[0].summary, "synthetic provider claim");
+    f.cancel.cancel();
 }

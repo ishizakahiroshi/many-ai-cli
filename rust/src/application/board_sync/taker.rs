@@ -39,6 +39,7 @@ use super::{
     BoardSync, Listed, Run, TEXT_MAX, TITLE_MAX, Target, clean_line, fence_of, id_ok, load, lock,
     project_of, project_ok, today, truncate,
 };
+use crate::core_claude_launch as claude_launch;
 use crate::storage::mask_secrets;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,8 +61,6 @@ const RESULT_MAX: usize = 1500;
 const OUTPUT_MAX: usize = 512 * 1024;
 /// Characters of a run's result or failure kept in its record.
 const SUMMARY_MAX: usize = 300;
-/// `claude -p` permission modes that never skip the permission checks.
-const MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
 /// The first look after the Hub starts.
 const FIRST_LOOK: Duration = Duration::from_secs(30);
 
@@ -106,7 +105,7 @@ pub(super) fn check(config: &TakerConfig) -> Result<(), &'static str> {
     if !(1..=50).contains(&config.max_runs_per_day) {
         return Err("board settings: local_taker max_runs_per_day must be 1 to 50");
     }
-    if !MODES.contains(&config.permission_mode.as_str()) {
+    if !claude_launch::PERMISSION_MODES.contains(&config.permission_mode.as_str()) {
         return Err(
             "board settings: local_taker permission_mode must be default, acceptEdits or plan",
         );
@@ -155,6 +154,12 @@ pub struct RunRequest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunOutcome {
+    /// The provider returned a result, but the task's acceptance was not verified.
+    NeedsReview {
+        result: String,
+        turns: Option<u64>,
+        cost_usd: Option<f64>,
+    },
     Done {
         result: String,
         turns: Option<u64>,
@@ -239,23 +244,59 @@ pub(super) fn outcome_of(stdout: &[u8], status_ok: bool) -> RunOutcome {
         String::from_utf8_lossy(stdout)
             .lines()
             .rev()
-            .find_map(|line| serde_json::from_str(line.trim()).ok())
+            .find(|line| !line.trim().is_empty())
+            .and_then(|line| serde_json::from_str(line.trim()).ok())
     });
-    let Some(value) = parsed.filter(|v| v.get("type").and_then(|t| t.as_str()) == Some("result"))
-    else {
-        return RunOutcome::Failed(if status_ok {
+    let invalid = || {
+        RunOutcome::Failed(if status_ok {
             "claude -p の出力に結果が無かった".into()
         } else {
             "claude -p が結果を出さずに失敗した".into()
-        });
+        })
     };
+    let Some(value) = parsed else {
+        return invalid();
+    };
+    let is_error = match value.get("is_error") {
+        None => None,
+        Some(serde_json::Value::Bool(flag)) => Some(*flag),
+        _ => return invalid(),
+    };
+    let subtype = match value.get("subtype") {
+        None => None,
+        Some(serde_json::Value::String(s)) => {
+            Some(if s == "success" { "success" } else { "other" }.into())
+        }
+        _ => return invalid(),
+    };
+    let permission_denied = match value.get("permission_denials") {
+        Some(serde_json::Value::Array(denials)) => !denials.is_empty(),
+        None => false,
+        _ => return invalid(),
+    };
+    let status = claude_launch::result_status(&claude_launch::ResultEvidence {
+        protocol_version: 1,
+        exit_success: status_ok,
+        message_type: value
+            .get("type")
+            .and_then(|t| t.as_str())
+            .filter(|t| *t == "result")
+            .map(String::from),
+        has_result_text: value.get("result").is_some_and(|r| r.is_string()),
+        permission_denied,
+        is_error,
+        subtype,
+    });
     let result = value
         .get("result")
         .and_then(|r| r.as_str())
         .unwrap_or_default()
         .trim()
         .to_owned();
-    if value.get("is_error").and_then(|e| e.as_bool()) == Some(true) || !status_ok {
+    if status == Ok(claude_launch::ResultStatus::Failed) {
+        if permission_denied {
+            return RunOutcome::Failed("claude -p の実行中に権限が拒否された".into());
+        }
         let subtype = value
             .get("subtype")
             .and_then(|s| s.as_str())
@@ -265,7 +306,10 @@ pub(super) fn outcome_of(stdout: &[u8], status_ok: bool) -> RunOutcome {
             300,
         ));
     }
-    RunOutcome::Done {
+    if status != Ok(claude_launch::ResultStatus::Success) {
+        return invalid();
+    }
+    RunOutcome::NeedsReview {
         result,
         turns: value.get("num_turns").and_then(|n| n.as_u64()),
         cost_usd: value.get("total_cost_usd").and_then(|c| c.as_f64()),
@@ -310,7 +354,9 @@ impl LineSplitter {
     fn end(&mut self, sink: &mut dyn FnMut(&[u8])) {
         let line = std::mem::take(&mut self.pending);
         sink(&line);
-        if !self.overflow && !line.iter().all(u8::is_ascii_whitespace) {
+        if self.overflow {
+            self.last.clear();
+        } else if !line.iter().all(u8::is_ascii_whitespace) {
             self.last = line;
         }
         self.overflow = false;
@@ -325,8 +371,97 @@ impl LineSplitter {
     }
 }
 
+/// Claude file-tool rules use //c/folder on Windows and //folder on Unix.
+/// An unrepresentable path must never silently lose its deny rule.
+fn deny_rule_path(path: &Path) -> Option<String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let raw = path.to_str()?;
+    #[cfg(windows)]
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw).replace('\\', "/");
+    let raw = raw.as_ref() as &str;
+    if raw
+        .chars()
+        .any(|c| c.is_control() || "*?[](){}!\\`".contains(c))
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let drive = *raw.as_bytes().first()?;
+        let rest = raw.get(1..)?.strip_prefix(":/")?;
+        if !drive.is_ascii_alphabetic() || rest.contains(':') {
+            return None;
+        }
+        Some(format!(
+            "//{}/{}",
+            char::from(drive.to_ascii_lowercase()),
+            rest
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(format!("/{}", raw))
+    }
+}
+
+/// The planner never receives local paths. Protect both the configured spelling
+/// and the resolved target when a parent folder is a link or junction.
+fn guarded_settings(
+    board: &Path,
+    config: &super::FileConfig,
+    taker: &TakerConfig,
+) -> Result<String, &'static str> {
+    let files = [board, &config.key_file, &taker.key_file, &taker.env_file]
+        .into_iter()
+        .chain(
+            config
+                .repos
+                .iter()
+                .filter_map(|repo| repo.confirmation_key_file.as_deref()),
+        );
+    let mut denies = std::collections::BTreeSet::new();
+    for file in files {
+        let mut add = |path: &Path| {
+            let rule =
+                deny_rule_path(path).ok_or("board settings: cannot protect a credential path")?;
+            denies.insert(format!("Read({rule})"));
+            denies.insert(format!("Edit({rule})"));
+            Ok::<_, &'static str>(())
+        };
+        add(file)?;
+        match file.canonicalize() {
+            Ok(path) => add(&path)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Even a not-yet-created credential under a junction needs both names.
+                let mut parent = file.parent();
+                while let Some(dir) = parent {
+                    match dir.canonicalize() {
+                        Ok(path) => {
+                            add(&path.join(
+                                file.strip_prefix(dir)
+                                    .map_err(|_| "invalid credential path")?,
+                            ))?;
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parent = dir.parent(),
+                        Err(_) => return Err("board settings: cannot resolve a credential path"),
+                    }
+                }
+            }
+            Err(_) => return Err("board settings: cannot resolve a credential path"),
+        }
+    }
+    Ok(serde_json::json!({"permissions":{"deny":denies}}).to_string())
+}
+
 /// Starts `claude -p` in the folder, gives it the prompt on stdin and waits.
-async fn run_claude(request: RunRequest) -> RunOutcome {
+async fn run_claude(request: RunRequest, settings: &str) -> RunOutcome {
     use crate::process::execpath::{NativeFs, Platform, Resolver};
     let environment: Vec<String> = std::env::vars_os()
         .filter_map(|(k, v)| Some(format!("{}={}", k.to_str()?, v.to_str()?)))
@@ -334,15 +469,21 @@ async fn run_claude(request: RunRequest) -> RunOutcome {
     let resolver = Resolver::new(Platform::native(), &environment, &request.folder, &NativeFs);
     // A line per message, so the run can be kept as it goes; the last line is
     // the same result `--output-format json` gives (`outcome_of`).
-    let args: Vec<String> = vec![
-        "-p".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-        "--permission-mode".into(),
-        request.permission_mode.clone(),
-    ];
-    let Ok(resolved) = resolver.resolve_command("claude", &args) else {
+    let plan = claude_launch::plan(&claude_launch::PlanRequest {
+        protocol_version: 1,
+        billing: "explicit_api_key".into(),
+        output_format: "stream-json".into(),
+        permission_mode: request.permission_mode.clone(),
+        ambient_auth_names: std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| claude_launch::conflicting_auth_name(&name.to_ascii_uppercase()))
+            .collect(),
+    });
+    let Ok(mut plan) = plan else {
+        return RunOutcome::Failed("claude -p の起動設定を確認できなかった".into());
+    };
+    plan.args.extend(["--settings".into(), settings.into()]);
+    let Ok(resolved) = resolver.resolve_command(plan.command, &plan.args) else {
         return RunOutcome::Failed("claude が見つからなかった（PATH）".into());
     };
     run_program(&resolved.executable, &resolved.args, request).await
@@ -417,13 +558,14 @@ async fn run_program(executable: &str, args: &[String], request: RunRequest) -> 
     command
         .args(args)
         .current_dir(&request.folder)
-        .env("ANTHROPIC_API_KEY", &request.api_key)
-        .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
-        .env_remove("MANY_AI_CLI")
+        .env(claude_launch::API_KEY_ENV, &request.api_key)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    for name in claude_launch::REMOVE_ENV {
+        command.env_remove(name);
+    }
     let Ok((mut child, mut contained)) = ContainedRun::spawn(&mut command) else {
         return RunOutcome::Failed("claude -p を起動できなかった".into());
     };
@@ -601,6 +743,13 @@ impl BoardSync {
         if taker_log::paused(self.root()) {
             return Taken::Paused;
         }
+        let settings = match guarded_settings(&self.file, &config, &taker) {
+            Ok(settings) => settings,
+            Err(reason) => {
+                self.warn_once(reason);
+                return Taken::Off;
+            }
+        };
         {
             let mut state = lock(&self.taker);
             let day = today();
@@ -658,7 +807,15 @@ impl BoardSync {
                 };
                 lock(&self.taker).runs += 1;
                 let finished = self
-                    .run_taken(&target, &taker, run.as_ref(), &repo.path, &request, &title)
+                    .run_taken(
+                        &target,
+                        &taker,
+                        run.as_ref(),
+                        &repo.path,
+                        &request,
+                        &title,
+                        &settings,
+                    )
                     .await;
                 return Taken::Ran {
                     item_id: item.item_id.clone(),
@@ -677,6 +834,7 @@ impl BoardSync {
         folder: &Path,
         request: &str,
         title: &str,
+        settings: &str,
     ) -> bool {
         let item = target.item_id.as_str();
         let logs = taker_log::dir_of(self.root());
@@ -721,7 +879,7 @@ impl BoardSync {
                 let work = async move {
                     match runner {
                         Some(runner) => runner(order).await,
-                        None => run_claude(order).await,
+                        None => run_claude(order, settings).await,
                     }
                 };
                 match run {
@@ -731,6 +889,7 @@ impl BoardSync {
             }
         };
         (record.outcome, record.summary) = match &outcome {
+            RunOutcome::NeedsReview { result, .. } => ("needs_review".into(), result.clone()),
             RunOutcome::Done { result, .. } => ("done".into(), result.clone()),
             RunOutcome::Failed(reason) => ("failed".into(), reason.clone()),
         };
@@ -774,13 +933,16 @@ impl BoardSync {
                 }
                 true
             }
-            RunOutcome::Failed(reason) => {
-                let reason = truncate(&mask_secrets(&reason), 300);
+            pending @ (RunOutcome::Failed(_) | RunOutcome::NeedsReview { .. }) => {
+                let (label, reason) = match pending {
+                    RunOutcome::Failed(reason) => ("失敗", truncate(&mask_secrets(&reason), 300)),
+                    _ => ("要検収", "処理結果を受け取りました。依頼に対する成果と必要な検査を確認してください。".into()),
+                };
                 self.event(
                     target,
                     item,
                     "note",
-                    truncate(&format!("[失敗] {reason}"), TEXT_MAX),
+                    truncate(&format!("[{label}] {reason}"), TEXT_MAX),
                     None,
                 )
                 .await;
@@ -797,8 +959,74 @@ impl BoardSync {
 
 #[cfg(test)]
 mod audit_u6_b2_tests {
-    use super::{RunOutcome, RunRequest, run_program};
+    use super::{LineSplitter, RunOutcome, RunRequest, outcome_of, run_program};
     use std::time::Duration;
+
+    #[test]
+    fn claude_file_rules_cover_board_taker_and_all_confirmation_files() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name| root.path().join(name);
+        let config: super::super::FileConfig = serde_json::from_value(serde_json::json!({
+            "schema_version":1, "url":"http://localhost", "key_file":file("board.key"),
+            "local_taker":{"key_file":file("worker.key"),"env_file":file("worker.env")},
+            "repos":[{"path":file("one"), "confirmation_key_file":file("one.key")},
+                     {"path":file("two"), "confirmation_key_file":file("two.key")}]
+        }))
+        .unwrap();
+        let settings = super::guarded_settings(
+            &file("board.json"),
+            &config,
+            config.local_taker.as_ref().unwrap(),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        let rules = value["permissions"]["deny"].as_array().unwrap();
+        for name in [
+            "board.json",
+            "board.key",
+            "worker.key",
+            "worker.env",
+            "one.key",
+            "two.key",
+        ] {
+            let rule = super::deny_rule_path(&file(name)).unwrap();
+            assert!(rule.starts_with("//"));
+            for tool in ["Read", "Edit"] {
+                assert!(rules.contains(&serde_json::json!(format!("{tool}({rule})"))));
+            }
+        }
+        for invalid in ["../escape", "tricky[name]", "tool(name)"] {
+            assert!(
+                super::guarded_settings(
+                    &file(invalid),
+                    &config,
+                    config.local_taker.as_ref().unwrap()
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn an_incomplete_or_contradictory_terminal_frame_cannot_complete_a_run() {
+        for frame in [
+            r#"{"type":"result"}"#,
+            r#"{"type":"result","is_error":"false","result":"ok"}"#,
+            r#"{"type":"result","permission_denials":[{}],"result":"ok"}"#,
+            r#"{"type":"result","permission_denials":false,"result":"ok"}"#,
+            r#"{"type":"result","subtype":"error_max_turns","result":"partial"}"#,
+            "{\"type\":\"result\",\"result\":\"old\"}\n{",
+        ] {
+            assert!(matches!(
+                outcome_of(frame.as_bytes(), true),
+                RunOutcome::Failed(_)
+            ));
+        }
+        let mut lines = LineSplitter::default();
+        lines.feed(b"{\"type\":\"result\",\"result\":\"old\"}\n", &mut |_| {});
+        lines.feed(&vec![b'x'; super::OUTPUT_MAX + 1], &mut |_| {});
+        assert!(lines.finish(&mut |_| {}).is_empty());
+    }
 
     /// A stand-in for `claude -p` whose tool starts a command that outlives
     /// it: the command writes `marker.txt` 3 seconds later. The run's limit is

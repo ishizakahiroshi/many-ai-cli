@@ -108,46 +108,17 @@ pub fn resolved_for(provider: &str, definition: Option<&Definition>) -> Option<D
 /// is the mode that was applied (empty when no argument was added).
 pub fn permission_args(def: Option<&Definition>, mode: &str) -> (Vec<String>, String) {
     let modes = def.and_then(|d| d.permissions.as_ref()).map(|p| &p.modes);
-    let values: Vec<String> = match modes {
-        Some(modes) if !mode.is_empty() => modes
-            .get(mode)
-            .or_else(|| modes.get("*"))
-            .map(|args| args.iter().map(|a| a.replace("{mode}", mode)).collect())
-            .unwrap_or_default(),
-        _ => vec![],
-    };
-    let applied = if values.is_empty() {
-        String::new()
-    } else {
-        mode.into()
-    };
-    (values, applied)
+    crate::core_provider_launch::permission_args(modes, mode)
 }
 
 /// Launch arguments for an allowed tool list, from
 /// `permissions.allowed_tools_args` (see [`PermissionsDefinition`]).
 pub fn allowed_tool_args(def: Option<&Definition>, values: &[String]) -> Vec<String> {
-    let Some(template) = def
+    let template = def
         .and_then(|d| d.permissions.as_ref())
-        .map(|p| &p.allowed_tools_args)
-        .filter(|t| !t.is_empty())
-    else {
-        return vec![];
-    };
-    if values.is_empty() {
-        return vec![];
-    }
-    let mut out = vec![];
-    for entry in template {
-        if entry == "{tools}" {
-            out.extend(values.iter().cloned());
-        } else if entry.contains("{tool}") {
-            out.extend(values.iter().map(|v| entry.replace("{tool}", v)));
-        } else {
-            out.push(entry.clone());
-        }
-    }
-    out
+        .map(|p| p.allowed_tools_args.as_slice())
+        .unwrap_or_default();
+    crate::core_provider_launch::allowed_tool_args(template, values)
 }
 
 /// The environment variable that moves a built-in provider's config directory.

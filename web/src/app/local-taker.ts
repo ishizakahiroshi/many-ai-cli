@@ -63,7 +63,7 @@ function showButtons(): void {
 }
 
 function outcomeLabel(run: TakerRun): string {
-  const key = ['running', 'done', 'failed', 'interrupted'].includes(run.outcome) ? run.outcome : 'interrupted';
+  const key = ['running', 'done', 'failed', 'needs_review', 'interrupted'].includes(run.outcome) ? run.outcome : 'interrupted';
   return tr('outcome_' + key);
 }
 
@@ -160,7 +160,7 @@ function notify(after: TakerStatus): void {
   for (const n of notices) {
     const body = n.kind === 'started'
       ? tr('notify_started', { title: n.run.title })
-      : tr(n.run.outcome === 'done' ? 'notify_done' : 'notify_failed', { title: n.run.title });
+      : tr('notify_' + n.run.outcome, { title: n.run.title });
     try {
       const shown = new Notification(tr('title'), { body: body.slice(0, 160), tag: `many-ai-cli-local-taker-${n.run.request_id}-${n.kind}`, icon: '/icon.svg', badge: '/icon.svg' });
       shown.onclick = () => { window.focus(); open(); shown.close(); };

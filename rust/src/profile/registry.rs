@@ -269,32 +269,12 @@ pub(super) fn diag(code: &str, severity: &str, field: &str, message: &str) -> Di
 pub(super) fn sort_diagnostics(d: &mut [Diagnostic]) {
     d.sort_by(|a, b| (&a.field, &a.code, &a.message).cmp(&(&b.field, &b.code, &b.message)));
 }
-fn expand(args: &[String], key: &str, value: &str) -> Result<Vec<String>, String> {
-    args.iter()
-        .map(|arg| {
-            let v = arg.replace(&format!("{{{key}}}"), value);
-            if v.contains(['{', '}']) {
-                Err("argv contains an unresolved placeholder".into())
-            } else {
-                Ok(v)
-            }
-        })
-        .collect()
-}
 pub fn effort_args(def: &EffectiveDefinition, effort: &str) -> Result<Vec<String>, String> {
-    let Some(launch) = &def.definition.launch else {
-        return Ok(vec![]);
-    };
-    if effort.is_empty() {
-        return Ok(vec![]);
-    }
-    if !launch.effort_levels.is_empty() && !launch.effort_levels.iter().any(|s| s == effort) {
-        return Err(format!(
-            "invalid effort {effort:?} for provider {:?}",
-            def.definition.id
-        ));
-    }
-    expand(&launch.effort_args, "effort", effort)
+    crate::core_provider_launch::effort_args(
+        &def.definition.id,
+        def.definition.launch.as_ref(),
+        effort,
+    )
 }
 /// The provider's own argv for an approval mode, from its permission
 /// declaration (`permissions.modes`, with the older `launch.permission_args`
@@ -313,58 +293,16 @@ pub fn permission_args(def: &EffectiveDefinition, mode: &str) -> Vec<String> {
     crate::profile::declared::permission_args(Some(&resolved), mode).0
 }
 pub fn model_args(def: &EffectiveDefinition, model: &str) -> Result<Vec<String>, String> {
-    if model.is_empty() {
-        return Ok(vec![]);
-    }
-    def.definition
-        .launch
-        .as_ref()
-        .map(|l| expand(&l.model_args, "model", model))
-        .unwrap_or(Ok(vec![]))
+    crate::core_provider_launch::model_args(def.definition.launch.as_ref(), model)
 }
 pub fn resolve_launch(
     def: &EffectiveDefinition,
     request: &LaunchRequest,
 ) -> Result<ResolvedLaunch, String> {
-    let launch = def
-        .definition
-        .launch
-        .as_ref()
-        .ok_or_else(|| format!("provider {:?} has no launch definition", def.definition.id))?;
-    let candidates: Vec<_> = std::iter::once(&launch.executable)
-        .filter(|s| !s.is_empty())
-        .chain(launch.executable_candidates.iter())
-        .cloned()
-        .collect();
-    if candidates.is_empty() {
-        return Err(format!(
-            "provider {:?} has no executable",
-            def.definition.id
-        ));
-    }
-    let mut args = launch.args.clone();
-    if request.headless
-        && let Some(headless) = &launch.headless
-    {
-        args.extend(headless.args.clone());
-        if !request.prompt.is_empty() && headless.prompt_via == "arg" {
-            args.push(request.prompt.clone());
-        }
-    }
-    if !request.model.is_empty() {
-        args.extend(expand(&launch.model_args, "model", &request.model)?);
-    }
-    if !request.effort.is_empty() {
-        args.extend(expand(&launch.effort_args, "effort", &request.effort)?);
-    }
-    Ok(ResolvedLaunch {
-        executable_candidates: Some(candidates),
-        args: if args.is_empty() { None } else { Some(args) },
-        allowed_env: if launch.allowed_env.is_empty() {
-            None
-        } else {
-            Some(launch.allowed_env.clone())
-        },
-        revision: def.revision.clone(),
-    })
+    crate::core_provider_launch::resolve_launch(
+        &def.definition.id,
+        def.definition.launch.as_ref(),
+        &def.revision,
+        request,
+    )
 }

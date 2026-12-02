@@ -1,5 +1,7 @@
 //! Reverse scans of the named provider usage logs, never authentication files.
-use super::appserver::{CodexUsage, Credits, Window};
+use super::appserver::CodexUsage;
+pub use crate::core_provider_usage::GrokUsage;
+use crate::core_provider_usage::logs::{GrokRecord, RateLimits};
 use crate::{
     config::RuntimePaths,
     proto::{
@@ -7,24 +9,13 @@ use crate::{
         wire::{self, Field, GoWire, Schema},
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::SystemTime,
 };
-#[derive(Clone, Default, Serialize, PartialEq)]
-pub struct GrokUsage {
-    pub used_percent: f64,
-    pub remaining_percent: f64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub period_start: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub period_end: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub period_type: String,
-}
 pub struct Observation {
     pub codex: Option<CodexUsage>,
     pub grok: Option<GrokUsage>,
@@ -40,49 +31,6 @@ struct Event {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Payload {
-    #[serde(rename = "type")]
-    kind: String,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RateLimits {
-    primary: Option<RawWindow>,
-    secondary: Option<RawWindow>,
-    credits: Option<Credits>,
-    plan_type: String,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct RawWindow {
-    used_percent: f64,
-    window_minutes: i64,
-    resets_at: i64,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct GrokRecord {
-    ts: String,
-    msg: String,
-    ctx: GrokContext,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct GrokContext {
-    config: GrokConfig,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct GrokConfig {
-    #[serde(rename = "creditUsagePercent")]
-    used: Option<f64>,
-    #[serde(rename = "currentPeriod")]
-    period: GrokPeriod,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct GrokPeriod {
-    start: String,
-    end: String,
     #[serde(rename = "type")]
     kind: String,
 }
@@ -291,21 +239,9 @@ pub fn read_profile(paths: &RuntimePaths, provider: &str, profile: &Path) -> Opt
                     return true;
                 }
             };
-            let credits_balance = limits
-                .credits
-                .as_ref()
-                .filter(|v| v.has_credits && !v.unlimited)
-                .map(|v| v.balance.clone())
-                .unwrap_or_default();
             let (observed, observed_display) = observed_time(&event.timestamp, false);
             found = Some(Observation {
-                codex: Some(CodexUsage {
-                    primary: limits.primary.and_then(convert_window),
-                    secondary: limits.secondary.and_then(convert_window),
-                    plan_type: limits.plan_type,
-                    credits: limits.credits,
-                    credits_balance,
-                }),
+                codex: Some(limits.usage()),
                 grok: None,
                 observed,
                 observed_display,
@@ -316,24 +252,13 @@ pub fn read_profile(paths: &RuntimePaths, provider: &str, profile: &Path) -> Opt
                 Ok(record) => record,
                 Err(_) => return false,
             };
-            if record.msg != "billing: fetched credits config" {
-                return false;
-            }
-            let Some(used) = record.ctx.config.used else {
+            let Some((ts, usage)) = record.usage() else {
                 return false;
             };
-            let used = used.clamp(0.0, 100.0);
-            let (observed, observed_display) = observed_time(&record.ts, true);
-            let period = record.ctx.config.period;
+            let (observed, observed_display) = observed_time(&ts, true);
             found = Some(Observation {
                 codex: None,
-                grok: Some(GrokUsage {
-                    used_percent: used,
-                    remaining_percent: 100.0 - used,
-                    period_start: period.start,
-                    period_end: period.end,
-                    period_type: period.kind,
-                }),
+                grok: Some(usage),
                 observed,
                 observed_display,
             });
@@ -342,18 +267,6 @@ pub fn read_profile(paths: &RuntimePaths, provider: &str, profile: &Path) -> Opt
     })
     .ok()?;
     if malformed { None } else { found }
-}
-fn convert_window(window: RawWindow) -> Option<Window> {
-    if window.used_percent.is_nan() {
-        return None;
-    }
-    let used = window.used_percent.clamp(0.0, 100.0);
-    Some(Window {
-        used_percent: used,
-        remaining_percent: 100.0 - used,
-        window_minutes: window.window_minutes,
-        resets_at: window.resets_at,
-    })
 }
 fn observed_time(raw: &str, trim: bool) -> (Option<Timestamp>, String) {
     let raw = if trim { raw.trim() } else { raw };

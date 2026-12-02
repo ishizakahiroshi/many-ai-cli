@@ -10,7 +10,11 @@
 //! Command-bearing records deliberately do not implement Debug.
 
 use super::{is_false, is_zero, null_default};
-use serde::{Deserialize, Deserializer, Serialize};
+pub use crate::core_provider_launch::{
+    HeadlessDefinition, LaunchDefinition, LaunchRequest, ResolvedLaunch,
+};
+use crate::core_provider_launch::{go_map, go_optional_map, go_optional_vec, go_vec};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
@@ -74,44 +78,6 @@ pub const ADAPTER_SUBAGENTS: &str = "subagent";
 /// The Go catalog's map values are empty JSON objects, not JSON null.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmptyObject {}
-
-// encoding/json accepts a null element for a nonpointer value and leaves zero.
-fn go_optional_vec<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(Option::<Vec<Option<T>>>::deserialize(deserializer)?
-        .map(|items| items.into_iter().map(Option::unwrap_or_default).collect()))
-}
-fn go_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(go_optional_vec(deserializer)?.unwrap_or_default())
-}
-fn go_optional_map<'de, D, T>(deserializer: D) -> Result<Option<BTreeMap<String, T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(
-        Option::<BTreeMap<String, Option<T>>>::deserialize(deserializer)?.map(|items| {
-            items
-                .into_iter()
-                .map(|(key, value)| (key, value.unwrap_or_default()))
-                .collect()
-        }),
-    )
-}
-fn go_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    Ok(go_optional_map(deserializer)?.unwrap_or_default())
-}
 
 /// Source: `internal/provider/schema.go`, `SourceRef`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -850,73 +816,6 @@ pub struct ModelListDefinition {
     pub refresh_args: Vec<String>,
 }
 
-/// Source: `internal/provider/schema.go`, `LaunchDefinition`.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LaunchDefinition {
-    #[serde(
-        rename = "executable",
-        deserialize_with = "null_default",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub executable: String,
-    #[serde(
-        rename = "executable_candidates",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub executable_candidates: Vec<String>,
-    #[serde(
-        rename = "args",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub args: Vec<String>,
-    #[serde(
-        rename = "model_args",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub model_args: Vec<String>,
-    #[serde(
-        rename = "effort_args",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub effort_args: Vec<String>,
-    #[serde(
-        rename = "effort_levels",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub effort_levels: Vec<String>,
-    /// Approval mode (`plan` / `acceptEdits` / `auto` / `bypassPermissions`) ->
-    /// the provider's own argv for it. A mode without an entry is not offered
-    /// for this provider, so an unmapped flag is never guessed.
-    #[serde(
-        rename = "permission_args",
-        deserialize_with = "go_map",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub permission_args: BTreeMap<String, Vec<String>>,
-    #[serde(
-        rename = "allowed_env",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub allowed_env: Vec<String>,
-    #[serde(rename = "headless", skip_serializing_if = "Option::is_none")]
-    pub headless: Option<HeadlessDefinition>,
-    /// Name of the environment variable that moves the CLI's config directory
-    /// (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ...). Rust-only declarative field.
-    #[serde(
-        rename = "config_dir_env",
-        deserialize_with = "null_default",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub config_dir_env: String,
-}
-
 /// Source: `internal/provider/schema.go`, `ModelsDefinition`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -982,30 +881,6 @@ pub struct ModelDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub label: String,
-}
-
-/// Source: `internal/provider/schema.go`, `HeadlessDefinition`.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HeadlessDefinition {
-    #[serde(
-        rename = "args",
-        deserialize_with = "go_vec",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub args: Vec<String>,
-    #[serde(
-        rename = "format",
-        deserialize_with = "null_default",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub format: String,
-    #[serde(
-        rename = "prompt_via",
-        deserialize_with = "null_default",
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub prompt_via: String,
 }
 
 /// Source: `internal/provider/schema.go`, `PresentationDefinition`.
@@ -1268,37 +1143,6 @@ pub struct Diagnostic {
     pub field: String,
     #[serde(rename = "message", deserialize_with = "null_default")]
     pub message: String,
-}
-
-/// Source: `internal/provider/launch.go`, `LaunchRequest`.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LaunchRequest {
-    #[serde(rename = "Model", deserialize_with = "null_default")]
-    pub model: String,
-    #[serde(rename = "Effort", deserialize_with = "null_default")]
-    pub effort: String,
-    #[serde(rename = "SessionID", deserialize_with = "null_default")]
-    pub session_id: String,
-    #[serde(rename = "Prompt", deserialize_with = "null_default")]
-    pub prompt: String,
-    #[serde(rename = "Headless", deserialize_with = "null_default")]
-    pub headless: bool,
-}
-
-/// Source: `internal/provider/launch.go`, `ResolvedLaunch`.
-/// Unresolved executable candidates and argv; never execute this DTO directly.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ResolvedLaunch {
-    #[serde(rename = "ExecutableCandidates", deserialize_with = "go_optional_vec")]
-    pub executable_candidates: Option<Vec<String>>,
-    #[serde(rename = "Args", deserialize_with = "go_optional_vec")]
-    pub args: Option<Vec<String>>,
-    #[serde(rename = "AllowedEnv", deserialize_with = "go_optional_vec")]
-    pub allowed_env: Option<Vec<String>>,
-    #[serde(rename = "Revision", deserialize_with = "null_default")]
-    pub revision: String,
 }
 
 /// Source: `internal/provider/adapters.go`, `AdapterDescriptor`.
