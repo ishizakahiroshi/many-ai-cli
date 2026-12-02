@@ -934,18 +934,17 @@ impl BoardSync {
                 true
             }
             pending @ (RunOutcome::Failed(_) | RunOutcome::NeedsReview { .. }) => {
+                let awaiting_review = matches!(pending, RunOutcome::NeedsReview { .. });
                 let (label, reason) = match pending {
                     RunOutcome::Failed(reason) => ("失敗", truncate(&mask_secrets(&reason), 300)),
                     _ => ("要検収", "処理結果を受け取りました。依頼に対する成果と必要な検査を確認してください。".into()),
                 };
-                self.event(
-                    target,
-                    item,
-                    "note",
-                    truncate(&format!("[{label}] {reason}"), TEXT_MAX),
-                    None,
-                )
-                .await;
+                let note = if run.is_some() && awaiting_review {
+                    "工程：成果検収待ち".to_owned()
+                } else {
+                    truncate(&format!("[{label}] {reason}"), TEXT_MAX)
+                };
+                self.event(target, item, "note", note, None).await;
                 let args = serde_json::json!({
                     "item_id": item, "state": "waiting",
                     "waiting_reason": truncate(&format!("手元の claude -p: {reason}"), 200),

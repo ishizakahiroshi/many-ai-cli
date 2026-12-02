@@ -2478,45 +2478,123 @@ fn the_result_is_the_last_line_even_after_a_long_tool_line() {
 
 #[tokio::test]
 async fn an_unverified_provider_receipt_waits_without_republishing_or_rerunning() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261117-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let receipt = taker::outcome_of(
-        br#"{"type":"result","result":"synthetic provider claim"}"#,
-        true,
-    );
-    let (runner, seen) = fake_runner(receipt);
-    f.sync.set_taker_runner(runner);
-    assert!(matches!(
-        f.sync.take_local_once().await,
-        Taken::Ran {
-            finished: false,
-            ..
+    for generations in [false, true] {
+        let (f, shelf) = linked().await;
+        shelf.generations.store(generations, Ordering::SeqCst);
+        f.list_repo_with_taker(6);
+        shelf.put(local_item(
+            "backlog/1",
+            "REQ-20261117-0a0b0c0d",
+            "page:owner",
+            "page:owner",
+            "local-claude",
+        ));
+        let receipt = taker::outcome_of(
+            br#"{"type":"result","result":"synthetic provider claim"}"#,
+            true,
+        );
+        let (runner, seen) = fake_runner(receipt);
+        f.sync.set_taker_runner(runner);
+        assert!(matches!(
+            f.sync.take_local_once().await,
+            Taken::Ran {
+                finished: false,
+                ..
+            }
+        ));
+        assert_eq!(f.sync.take_local_once().await, Taken::Nothing);
+        assert_eq!(lock(&seen).len(), 1);
+        let item = shelf.item("backlog/1").unwrap();
+        assert_eq!(item["state"], "waiting");
+        assert_eq!(item["handoff"]["state"], "accepted");
+        assert!(item["waiting_reason"].as_str().unwrap().contains("成果"));
+        let notes = shelf.events_of("backlog/1", "note");
+        assert_eq!(notes.len(), 1);
+        if generations {
+            assert_eq!(notes[0]["text"], "工程：成果検収待ち");
+            assert_eq!(item["handoff"]["generation"], GENERATION);
+        } else {
+            assert!(notes[0]["text"].as_str().unwrap().starts_with("[要検収]"));
         }
-    ));
-    assert_eq!(f.sync.take_local_once().await, Taken::Nothing);
-    assert_eq!(lock(&seen).len(), 1);
-    let item = shelf.item("backlog/1").unwrap();
-    assert_eq!(item["state"], "waiting");
-    assert_eq!(item["handoff"]["state"], "accepted");
-    assert!(item["waiting_reason"].as_str().unwrap().contains("成果"));
-    let notes = shelf.events_of("backlog/1", "note");
-    assert_eq!(notes.len(), 1);
-    assert!(notes[0]["text"].as_str().unwrap().starts_with("[要検収]"));
-    assert!(
-        !notes[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("synthetic provider claim")
-    );
-    let status = f.sync.local_taker_status();
-    assert_eq!(status.recent[0].outcome, "needs_review");
-    assert_eq!(status.recent[0].summary, "synthetic provider claim");
-    f.cancel.cancel();
+        assert!(
+            !notes[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("synthetic provider claim")
+        );
+        let status = f.sync.local_taker_status();
+        assert_eq!(status.recent[0].outcome, "needs_review");
+        assert_eq!(status.recent[0].summary, "synthetic provider claim");
+        f.cancel.cancel();
+    }
+}
+
+/// Driven by the Iris isolated-board acceptance test in a fresh process on
+/// every pass. Only the provider is replaced; selection, fencing, persistence
+/// and MCP writes all use the ordinary taker.
+#[tokio::test]
+#[ignore = "requires an isolated Iris board and disposable fixture directory"]
+async fn taker_review_on_isolated_iris() {
+    use std::io::Write;
+    let root = PathBuf::from(std::env::var_os("MANY_AI_TEST_IRIS_ROOT").unwrap());
+    assert!(root.is_absolute() && root.is_dir());
+    let port: u16 = std::env::var("MANY_AI_TEST_IRIS_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(port > 0);
+    let expected = std::env::var("MANY_AI_TEST_IRIS_EXPECT").unwrap();
+    assert!(matches!(expected.as_str(), "review" | "idle"));
+    let key = root.join("fixture.key");
+    let api_env = root.join("fixture.env");
+    if expected == "review" {
+        assert!(root.read_dir().unwrap().next().is_none());
+        let settings = serde_json::json!({
+            "schema_version": 1, "url": format!("http://127.0.0.1:{port}/board/mcp"),
+            "key_file": key, "repos":[{"path":root,"project":"cli-review-fixture"}],
+            "local_taker":{"key_file":key,"env_file":api_env}
+        });
+        let token = std::env::var("MANY_AI_TEST_IRIS_KEY").unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        std::fs::write(&key, token).unwrap();
+        std::fs::write(api_env, "ANTHROPIC_API_KEY=synthetic-fixture-only\n").unwrap();
+        std::fs::write(root.join(FILE_NAME), settings.to_string()).unwrap();
+    }
+    // Validate the target even on restart so the fixture only uses its own board.
+    let config = load(&root.join(FILE_NAME)).unwrap().unwrap();
+    assert_eq!(config.url, format!("http://127.0.0.1:{port}/board/mcp"));
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let sync = BoardSync::new(&root, false, owner.handle(), Arc::new(|_, _| {})).unwrap();
+    let expected_dir = root.clone();
+    sync.set_taker_runner(Arc::new(move |order| {
+        assert_eq!(order.folder, expected_dir);
+        let mut artifact =
+            std::fs::File::create_new(order.folder.join("review-artifact.txt")).unwrap();
+        artifact.write_all(b"verified synthetic work\n").unwrap();
+        Box::pin(async {
+            taker::outcome_of(
+                br#"{"type":"result","result":"synthetic self-report"}"#,
+                true,
+            )
+        })
+    }));
+    let taken = sync.take_local_once().await;
+    if expected == "review" {
+        assert!(
+            matches!(
+                taken,
+                Taken::Ran {
+                    finished: false,
+                    ..
+                }
+            ),
+            "{taken:?}"
+        );
+    } else {
+        assert_eq!(taken, Taken::Nothing);
+    }
+    let recent = sync.local_taker_status().recent;
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].outcome, "needs_review");
 }
