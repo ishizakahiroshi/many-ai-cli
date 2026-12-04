@@ -1630,8 +1630,6 @@ export function filterHubMarkersForDisplay(id, bytes) {
     escPhase: t.markerEscPhase ?? 0,
     csiColumn: t.markerCsiColumn ?? 0,
   });
-  // 観測の記録点（挙動は変えない）。隠す処理を通したのにタグが残った瞬間を、sink が拾う。
-  probe('marker.leak', () => ({ sessionId: id, input: bytes, out, before, after: { lineStart: state.lineStart, escPhase: state.escPhase, csiColumn: state.csiColumn, inDone: state.inDone, inMarker: state.inMarker, carry: state.carry.length } }));
   t.markerFilterCarry = state.carry;
   t.inDoneBlock = state.inDone;
   t.inMarkerBlock = state.inMarker;
@@ -2295,8 +2293,6 @@ export function writePTYChunk(id, term, bytes, onFlush) {
     // 代替画面への出入り（ESC[?1049h / l）は PTY 出力で起きるので、flush ごとに
     // 疑似レールの表示条件を取り直す。
     updateAltScrollRail(id);
-    // 観測の記録点（挙動は変えない）。描画が終わった画面にタグの文字が並んでいないかを、sink が見る。
-    probe('marker.screen', () => ({ sessionId: id, term }));
     if (onFlush) onFlush();
   };
   if (displayBytes.length === 0) {
