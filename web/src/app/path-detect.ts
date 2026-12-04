@@ -214,6 +214,15 @@ function reachesRightEdge(row: PathWrapRow, cols?: number): boolean {
   return row.contentWidth >= cols - 1;
 }
 
+// 右端に届いていない行の末尾の空白は、パスの一部ではない。行末まで空白で埋めて書く CLI の行は、
+// xterm の translateToString(true) でも空白が残るので、そのまま次の行へつなぐと
+// 「…2026-12-␣␣␣␣02.html」になり、空白を含むパスとして別の（存在しない）パスを送ってしまう。
+// 右端に届いた行（Program Files の空白が折り返し位置に当たる場合など）は落とさない。
+export function trimShortRowTail(text: string, contentWidth: number, cols?: number): string {
+  if (cols == null || cols <= 0 || contentWidth >= cols - 1) return text;
+  return String(text || '').replace(/[ \t]+$/, '');
+}
+
 // continues を差し替えると、パス以外（URL など）の折り返しも同じ手順で 1 本に戻せる。
 export function expandLogicalPathLine(
   getRow: (index: number) => PathWrapRow | null,
@@ -229,11 +238,13 @@ export function expandLogicalPathLine(
     const cur = getRow(start);
     const prev = getRow(start - 1);
     if (!cur || !prev) break;
-    if (cur.isWrapped) {
-      if (!reachesRightEdge(prev, cols)) break;
+    if (cur.isWrapped && reachesRightEdge(prev, cols)) {
       start -= 1;
       continue;
     }
+    // 印が付いていても右端に届いていない行は、印のない改行と同じに扱う（下の forward 側も同じ）。
+    // 行末まで空白で埋めて書く CLI（Codex）は、次の行にも自動折り返しの印が付き、
+    // ハイフンで割れたパスが先頭行だけで切れていた（2026-12-02）。続きの形をした行だけつなぐ。
     if (hardBack >= MAX_HARD_WRAP_EXTRA) break;
     if (continues(prev, cur, cols)) {
       start -= 1;
@@ -249,8 +260,7 @@ export function expandLogicalPathLine(
     const cur = getRow(end);
     const next = getRow(end + 1);
     if (!cur || !next) break;
-    if (next.isWrapped) {
-      if (!reachesRightEdge(cur, cols)) break;
+    if (next.isWrapped && reachesRightEdge(cur, cols)) {
       end += 1;
       continue;
     }
@@ -280,13 +290,15 @@ export function continuationIndentLength(prevText: string, text: string, isWrapp
   return lead >= 2 ? lead : 0;
 }
 
-export function joinPathWrapRowTexts(rows: PathWrapRow[]): string {
+export function joinPathWrapRowTexts(rows: PathWrapRow[], cols?: number): string {
   if (rows.length === 0) return '';
-  let out = String(rows[0].text || '');
+  const last = rows.length - 1;
+  const head = (i: number) => (i < last ? trimShortRowTail(String(rows[i].text || ''), rows[i].contentWidth, cols) : String(rows[i].text || ''));
+  let out = head(0);
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
     const text = String(row.text || '');
-    out += text.slice(continuationIndentLength(rows[i - 1].text, text, row.isWrapped));
+    out += (i < last ? trimShortRowTail(text, row.contentWidth, cols) : text).slice(continuationIndentLength(rows[i - 1].text, text, row.isWrapped));
   }
   return out;
 }

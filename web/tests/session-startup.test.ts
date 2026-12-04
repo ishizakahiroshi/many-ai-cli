@@ -171,7 +171,7 @@ test('old terminal flush cannot complete a reused session ID or replacement term
   const pass = (_id: number, bytes: unknown) => bytes, no = () => {};
   const context: any = { terminals: entries, sessions, sessionStartups: store, terminalHasVisibleContent, scanMouseModePure: () => ({}), initialMouseModeTrackerState: () => ({}),
     detectScreenClearSeqForAutoScroll: () => false, filterBareCarriageReturnForDisplay: pass, filterCursorHideShowBlocksForDisplay: pass, filterEraseScrollbackForDisplay: pass,
-    filterReverseVideoForDisplay: pass, filterHubMarkersForDisplay: pass, primeScrollbarVisibility: no, hasPendingAltScrollNotch: () => false, updateAltScrollRail: no };
+    filterReverseVideoForDisplay: pass, filterHubMarkersForDisplay: pass, primeScrollbarVisibility: no, hasPendingAltScrollNotch: () => false, updateAltScrollRail: no, probe: no };
   runInNewContext(compile(text.slice(start, end)) + '\nglobalThis.write=writePTYChunk;', context);
   context.write(7, terminal, new Uint8Array([65]), null);
   entries.set(7, {}); sessions.set(7, { started_at: identity.startedAt }); flush();

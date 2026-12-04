@@ -263,6 +263,19 @@ Release artifacts are published at
   next recording: a space goes in only between two English words or numbers
   (`hello` `world`), so two Japanese utterances join as one sentence, as in
   the vtype browser extension.
+- A path a CLI wrote wrapped across two lines no longer breaks after its
+  first line when the CLI pads every line with spaces up to the right edge,
+  as Codex does. The padding made the automatic-wrap marker appear on lines
+  that never reached the edge, so the joining rule cut a hyphen-split path
+  at the first line and clicking it sent a path that does not exist to the
+  Hub. A line that falls short of the edge is now joined when the next line
+  still looks like the rest of the path, and the trailing padding spaces are
+  dropped before joining so they cannot end up inside a different path.
+- **Codex's Sent history no longer mixes in inputs from an earlier
+  conversation or a child thread.** Rollout records written by a child
+  thread or a non-user source are skipped, and while waiting for the new
+  session's rollout to appear the Hub no longer falls back to binding an
+  older conversation from before the session started.
 
 ### Security
 

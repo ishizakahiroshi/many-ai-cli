@@ -21,6 +21,7 @@ import {
   expandLogicalPathLine,
   isLikelyRelPath,
   isTerminalPathStartBoundary,
+  trimShortRowTail,
   trimTerminalPathCandidate,
   type PathWrapRow,
 } from './path-detect.js';
@@ -321,7 +322,17 @@ export function ensureTerminal(id) {
               cellMap = cellMap.slice(lead);
             }
           }
-          physRows.push({ y1: i + 1, text, cellMap });
+          physRows.push({ y1: i + 1, text, cellMap, width: contentWidthOf(line) });
+        }
+        // 右端に届いていない行の末尾の空白（行末まで空白で埋める CLI の行）は、次の行へつなぐ前に落とす。
+        // 残すと空白入りの別のパスとして拾われる（path-detect.ts の trimShortRowTail）。
+        for (let k = 0; k < physRows.length - 1; k++) {
+          const r = physRows[k];
+          const trimmed = trimShortRowTail(r.text, r.width, term.cols);
+          if (trimmed.length !== r.text.length) {
+            r.text = trimmed;
+            r.cellMap = r.cellMap.slice(0, trimmed.length);
+          }
         }
         finishRows?.(() => ({ size: physRows.reduce((n, r) => n + r.text.length, 0) }));
         if (physRows.length === 0) { callback([]); return; }
@@ -1608,6 +1619,7 @@ export { hideCursorSeq, showCursorSeq };
 export function filterHubMarkersForDisplay(id, bytes) {
   const t = terminals.get(id);
   if (!t) return bytes;
+  const before = { lineStart: t.markerLineStart ?? true, escPhase: t.markerEscPhase ?? 0, csiColumn: t.markerCsiColumn ?? 0, inDone: t.inDoneBlock || false, inMarker: t.inMarkerBlock || false, carry: (t.markerFilterCarry || new Uint8Array(0)).length };
   const { out, state } = filterHubMarkersPure(bytes, {
     carry: t.markerFilterCarry || new Uint8Array(0),
     inDone: t.inDoneBlock || false,
