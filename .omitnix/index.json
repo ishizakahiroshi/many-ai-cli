@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "ca990c12718042ec9d7be0b48491571a664e42c9",
+    "commit": "81ce919fc705b793e1f7a164132e618f7151ecb0",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2180,
-    "analyzed": 1718,
+    "discovered": 2182,
+    "analyzed": 1720,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 445,
@@ -46822,6 +46822,36 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/history-lite-model.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "History-lite state that does not touch the DOM, so the open/select/export"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/history-lite.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -53126,6 +53156,36 @@
     },
     {
       "path": "web/tests/handoff-store.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/history-lite-model.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

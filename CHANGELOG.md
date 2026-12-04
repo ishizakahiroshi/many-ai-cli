@@ -276,6 +276,12 @@ Release artifacts are published at
   thread or a non-user source are skipped, and while waiting for the new
   session's rollout to appear the Hub no longer falls back to binding an
   older conversation from before the session started.
+- **The lightweight history no longer shows one session's conversation under
+  another session's name.** When two sessions were opened one after the other
+  and the first one answered last, its messages replaced those of the session
+  now selected, also in exports and in the text handed to a new session.
+  Exporting selected messages as JSON now writes only those, as Markdown and
+  plain text already did.
 
 ### Security
 
