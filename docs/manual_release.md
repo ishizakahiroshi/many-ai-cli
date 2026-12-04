@@ -427,7 +427,8 @@ GoReleaser の `release --clean` 成功後に、同一 job 内で以下を実行
 **unix の clippy をタグの前に通す（2026-12-04 追加）**: 日々の CI は Windows だけなので、unix だけで出るエラーはリリースの native ビルドで初めて出て止まる。v0.11.0（tray の import）と v0.12.0（unused_mut）で 2 版連続これに当たり、両方とも版を繰り上げる羽目になった。タグの前に次のどちらかを必ず通すこと。
 
 - rust-migration.yml（4 OS の候補 CI）を対象 SHA で動かして全緑を確かめる
-- または手元で `rustup target add x86_64-unknown-linux-gnu` のうえ `cargo clippy --locked --manifest-path rust/Cargo.toml --target x86_64-unknown-linux-gnu --all-targets` を通す（clippy はリンクしないのでクロス toolchain なしで動くはず。未実測なら前者を使う）
+
+手元（Windows）で linux target へ clippy を投げる近道は **使えない（2026-12-04 実測）**。rusqlite の bundled が SQLite の C を cc-rs でコンパイルし、clippy はリンクしなくても build script で `x86_64-linux-gnu-gcc` が無くて止まる。この方向で再調査しないこと。
 
 リリース前に、作業ツリーを確認する。
 
