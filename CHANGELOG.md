@@ -29,6 +29,17 @@ Release artifacts are published at
   and environment files, and every restart checks that the matching board item
   is still readable.
 
+### Security
+
+- When a session applies OpenCode permissions, the temporary `opencode.json`
+  no longer keeps the project's looser rules: allow entries, including agent
+  overrides, are raised to the session's level, stricter rules are kept, and
+  the denied bash patterns (such as `git push*` in the bounded tier) are
+  repeated wherever a later rule could override them. Rules in the user's
+  global OpenCode config and in agent Markdown files are not changed.
+- A headless prompt passed to a provider as an argument that starts with `-`
+  now gets a leading space, so the provider's CLI cannot read it as an option.
+
 ## [0.12.1] - 2026-12-04
 
 (v0.12.0 was tagged but never published: the native Linux and macOS builds

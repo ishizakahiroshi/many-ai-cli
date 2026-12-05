@@ -242,7 +242,7 @@ pub fn resolve_launch(
     {
         args.extend(headless.args.clone());
         if !request.prompt.is_empty() && headless.prompt_via == "arg" {
-            args.push(request.prompt.clone());
+            args.push(argument_prompt(&request.prompt));
         }
     }
     if !request.model.is_empty() {
@@ -263,6 +263,17 @@ pub fn resolve_launch(
     })
 }
 
+/// A prompt passed as an argument must not be read as an option by the
+/// provider's CLI, so one that starts with `-` gets a leading space. The prompt
+/// is otherwise passed unchanged.
+fn argument_prompt(prompt: &str) -> String {
+    if prompt.starts_with('-') {
+        format!(" {prompt}")
+    } else {
+        prompt.into()
+    }
+}
+
 /// Build the argv consumed by the headless runner. An empty argv prompt is
 /// significant here; registry planning separately models an omitted prompt.
 pub fn headless_argv(
@@ -273,7 +284,7 @@ pub fn headless_argv(
 ) -> Vec<String> {
     let mut args = args.to_vec();
     if prompt_via.trim() == "arg" {
-        args.push(prompt.into());
+        args.push(argument_prompt(prompt));
     }
     args.extend_from_slice(launch_args);
     args
