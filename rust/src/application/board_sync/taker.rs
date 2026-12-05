@@ -384,7 +384,8 @@ fn deny_rule_path(path: &Path) -> Option<String> {
     let raw = path.to_str()?;
     #[cfg(windows)]
     let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw).replace('\\', "/");
-    let raw = raw.as_ref() as &str;
+    #[cfg(windows)]
+    let raw = raw.as_str();
     if raw
         .chars()
         .any(|c| c.is_control() || "*?[](){}!\\`".contains(c))
