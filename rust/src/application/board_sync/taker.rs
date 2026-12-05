@@ -828,6 +828,7 @@ impl BoardSync {
         Taken::Nothing
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_taken(
         &self,
         target: &Target,
