@@ -513,6 +513,8 @@ impl ContainedRun {
             // starts can slip out in between.
             command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         }
+        #[allow(unused_mut)]
+        // cfg(windows) の start_kill でだけ変更する。unix では mut 不要の clippy に当たる
         let mut child = command.spawn()?;
         #[cfg(unix)]
         let run = Self { group: child.id() };

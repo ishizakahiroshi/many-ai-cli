@@ -10,6 +10,11 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-04
+
+(v0.12.0 was tagged but never published: the native Linux and macOS builds
+failed on a clippy lint, so no artifacts were released under that tag.)
+
 ### Added
 
 - **Approve all.** While you are at your desk, the Hub answers every approval
@@ -263,6 +268,9 @@ Release artifacts are published at
   next recording: a space goes in only between two English words or numbers
   (`hello` `world`), so two Japanese utterances join as one sentence, as in
   the vtype browser extension.
+- The native Linux and macOS release builds no longer stop on a clippy lint
+  about an unneeded `mut`: the variable is only mutated on Windows.
+  (This is the fix that unblocked the v0.12.x release.)
 - A path a CLI wrote wrapped across two lines no longer breaks after its
   first line when the CLI pads every line with spaces up to the right edge,
   as Codex does. The padding made the automatic-wrap marker appear on lines
@@ -276,6 +284,12 @@ Release artifacts are published at
   thread or a non-user source are skipped, and while waiting for the new
   session's rollout to appear the Hub no longer falls back to binding an
   older conversation from before the session started.
+- **The lightweight history no longer shows one session's conversation under
+  another session's name.** When two sessions were opened one after the other
+  and the first one answered last, its messages replaced those of the session
+  now selected, also in exports and in the text handed to a new session.
+  Exporting selected messages as JSON now writes only those, as Markdown and
+  plain text already did.
 
 ### Security
 
@@ -5232,7 +5246,8 @@ preparation, so v0.1.1 is the earliest version visible on GitHub.
 - Gemini CLI is intentionally out of scope for wrapping; see
   `docs/v0.2.0-any-ai-cli-design.md` for the rationale.
 
-[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.11.1...v0.12.1
 [0.11.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.10.0...v0.11.1
 [0.10.0]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.9.0...v0.10.0
 [0.10.0-rc.2]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.9.0...v0.10.0-rc.2

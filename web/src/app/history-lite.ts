@@ -4,13 +4,14 @@ import { apiFetch, showToast } from './util.js';
 import { t } from '../i18n.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { requestMainWindow } from './window-channel.js';
+import { buildHistoryExport, createHistorySessionState, pickMessages } from './history-lite-model.js';
+import type { HistoryMessage } from './history-lite-model.js';
 
 type Overview = Record<string, any>;
-type Message = { id: number; ts: string; role: string; rawText?: string; normalizedText?: string };
+type Message = HistoryMessage;
 let root: HTMLElement | null = null;
 let all: Overview[] = [];
-let selected: Overview | null = null;
-let messages: Message[] = [];
+const session = createHistorySessionState<Overview>(() => render(), () => showToast('保存済み transcript を取得できませんでした'));
 let historyLoaded = false;
 let historyLoading: Promise<void> | null = null;
 
@@ -25,36 +26,35 @@ async function load() {
   all = Array.isArray(data.sessions) ? data.sessions : [];
 }
 
-async function openSession(item: Overview) {
-  selected = item; messages = [];
-  render();
+async function fetchMessages(item: Overview): Promise<Message[]> {
   const params = new URLSearchParams({ session_db_id: String(item.id), limit: '500' });
-  try {
-    const res = await apiFetch(`/api/session-chat?${params}`);
-    if (!res.ok) throw new Error(`chat ${res.status}`);
-    const data = await res.json();
-    messages = Array.isArray(data.messages) ? data.messages : [];
-  } catch (_) { showToast('保存済み transcript を取得できませんでした'); }
-  render();
+  const res = await apiFetch(`/api/session-chat?${params}`);
+  if (!res.ok) throw new Error(`chat ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.messages) ? data.messages : [];
+}
+
+function openSession(item: Overview) { return session.open(item, fetchMessages); }
+
+function pickedMessages() {
+  const checked = Array.from(root?.querySelectorAll<HTMLInputElement>('.history-message-check:checked') || []);
+  return pickMessages(session.messages, checked.map(el => el.value));
 }
 
 function selectedText() {
-  const checked = Array.from(root?.querySelectorAll<HTMLInputElement>('.history-message-check:checked') || []);
-  const ids = new Set(checked.map(el => Number(el.value)));
-  const picked = messages.filter(m => ids.has(Number(m.id)));
-  return (picked.length ? picked : messages).map(m => `[${m.role}] ${text(m)}`).join('\n\n');
+  return pickedMessages().map(m => `[${m.role}] ${text(m)}`).join('\n\n');
 }
 
 function download(format: 'md' | 'txt' | 'json') {
+  const selected = session.selected;
   if (!selected) return;
-  const body = selectedText();
-  const payload = format === 'json' ? JSON.stringify({ session: selected, messages }, null, 2)
-    : format === 'md' ? `# ${selected.label || selected.title || 'Session history'}\n\n${body}` : body;
+  const payload = buildHistoryExport(format, selected, pickedMessages());
   const blob = new Blob([payload], { type: format === 'json' ? 'application/json' : 'text/plain;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `many-ai-cli-history-${selected.session_id}.${format}`; a.click(); URL.revokeObjectURL(a.href);
 }
 
 function sendToSpawn() {
+  const selected = session.selected;
   if (!selected) return;
   const prompt = selectedText();
   navigator.clipboard?.writeText(prompt).catch(() => {});
@@ -74,6 +74,8 @@ function sendToSpawn() {
 
 function render() {
   if (!root) return;
+  const selected = session.selected;
+  const messages = session.messages;
   const query = (root.querySelector<HTMLInputElement>('#history-filter')?.value || '').toLowerCase();
   const shown = all.filter(s => !query || [s.provider, s.label, s.title, s.cwd, s.first_message, s.last_message].join(' ').toLowerCase().includes(query));
   root.innerHTML = `<header class="history-lite-head"><div><strong>履歴ライト</strong><span>直近 30 日をすばやく辿る</span></div><button class="ui-button ui-button--quiet ui-button--compact" type="button" id="history-refresh">更新</button></header>
