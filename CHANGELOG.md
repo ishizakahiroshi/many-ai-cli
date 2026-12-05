@@ -10,6 +10,25 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Added
+
+- **`many-ai-cli provider inspect-core-receipt <run-id>`** reads a version 1
+  provider receipt from standard input, prints its outcome as JSON, and exits
+  with an error unless the receipt reports success for that run.
+
+### Changed
+
+- The built-in provider catalog, launch arguments, history and usage parsing
+  now come from a pinned copy of the shared provider contract in
+  [many-ai-core](https://github.com/ishizakahiroshi/many-ai-core); the pinned
+  revision is recorded in `rust/assets/provider/core-contract.rev`. The seven
+  built-in providers keep the arguments and settings they used before.
+- Board work handed to local Claude (`claude -p`) whose result cannot be
+  verified now waits for the owner's review on the board instead of being
+  reported as done. The run is denied read and edit access to the board's key
+  and environment files, and every restart checks that the matching board item
+  is still readable.
+
 ## [0.12.1] - 2026-12-04
 
 (v0.12.0 was tagged but never published: the native Linux and macOS builds
