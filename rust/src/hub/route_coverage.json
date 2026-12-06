@@ -10,8 +10,8 @@
       "check": "rust/src/hub/tests.rs::current_route_ledger_matches_router probes every route-shaped string literal in rust/src against the router: a path the router answers must be listed here, and every row must still be answered, keep its owner file and keep its main binding in serve.rs."
     },
     "counts": {
-      "http_registrations": 161,
-      "http_source_bound": 161,
+      "http_registrations": 159,
+      "http_source_bound": 159,
       "http_source_binding_missing": 0,
       "dynamic_operation_rows": 45,
       "dynamic_source_bound": 45,
@@ -1143,22 +1143,6 @@
         "path": "/api/iris-execution/mcp",
         "rust_owner": "rust/src/hub/iris_execution.rs",
         "main_binding": "with_iris_execution",
-        "state": "source_implemented_bound_unaccepted",
-        "source_index_json_pointer": null,
-        "origin": "rust_only"
-      },
-      {
-        "path": "/api/local-taker",
-        "rust_owner": "rust/src/hub/board_handoff_routes.rs",
-        "main_binding": "with_board_handoffs",
-        "state": "source_implemented_bound_unaccepted",
-        "source_index_json_pointer": null,
-        "origin": "rust_only"
-      },
-      {
-        "path": "/api/local-taker/stream",
-        "rust_owner": "rust/src/hub/board_handoff_routes.rs",
-        "main_binding": "with_board_handoffs",
         "state": "source_implemented_bound_unaccepted",
         "source_index_json_pointer": null,
         "origin": "rust_only"

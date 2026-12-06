@@ -3,6 +3,11 @@ pub mod acp;
 pub mod assets;
 pub mod cli;
 pub mod config;
+// A copy of the shared Core contract that another plan keeps in step, so its
+// content is not trimmed here. The Hub's own unattended `claude -p` taker was
+// its main user and is gone (the picker of Many Iris takes work now); only
+// `conflicting_auth_name` is still called (config/headless_billing.rs).
+#[allow(dead_code)]
 mod core_claude_launch;
 macro_rules! embedded_manifest {
     ($id:literal) => {

@@ -1577,349 +1577,131 @@ async fn a_start_is_tied_to_handed_over_work_only_when_the_board_and_the_folder_
     f.cancel.cancel();
 }
 
-// ---- The local-claude taker: work the owner handed to this machine. ----
+// ---- `local_taker` in board.json: the Hub takes nothing by itself. ----
+//
+// Taking work from the board without a person is done by the picker of Many
+// Iris. The Hub keeps the section readable and uses its `key_file` for the
+// work a person starts from the list.
 
-fn local_item(id: &str, request: &str, by: &str, set_by: &str, to: &str) -> serde_json::Value {
-    serde_json::json!({
-        "item_id": id, "project": "demo", "kind": "task", "title": "Tidy the notes folder (renamed later)",
-        "state": "planned",
-        "handoff": {
-            "state": "requested", "request_id": request, "requested_at": 1_700_000_000_000u64,
-            "to": to, "requested_by": by, "to_set_by": set_by, "title": "Tidy the notes folder",
-        },
-    })
-}
 impl Fixture {
-    fn list_repo_with_taker(&self, runs: u32) {
-        let taker_key = self.root.path().join("local-claude.key");
-        std::fs::write(&taker_key, "synthetic-local-claude-key-0123456789\n").unwrap();
-        let env = self.root.path().join("claude.env");
-        std::fs::write(
-            &env,
-            "# synthetic\nOTHER=1\nexport ANTHROPIC_API_KEY=\"sk-ant-synthetic-000\"\n",
-        )
-        .unwrap();
+    /// board.json with a `local_taker` section holding only the writer key for
+    /// `local-claude`.
+    fn list_repo_with_local_claude_key(&self) {
+        let key = self.root.path().join("local-claude.key");
+        std::fs::write(&key, "synthetic-local-claude-key-0123456789\n").unwrap();
+        self.write_local_taker(serde_json::json!({"key_file": key}));
+    }
+    fn write_local_taker(&self, section: serde_json::Value) {
         let settings = serde_json::json!({
             "schema_version": 1,
             "url": self.url,
             "key_file": self.root.path().join("writer.key"),
             "repos": [{"path": self.repo, "project": "demo"}],
-            "local_taker": {"key_file": taker_key, "env_file": env, "max_runs_per_day": runs},
+            "local_taker": section,
         });
         std::fs::write(self.root.path().join(FILE_NAME), settings.to_string()).unwrap();
     }
 }
-struct Seen {
-    folder: PathBuf,
-    prompt: String,
-    api_key: String,
-    mode: String,
-}
-fn fake_runner(outcome: RunOutcome) -> (Arc<Runner>, Arc<Mutex<Vec<Seen>>>) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = seen.clone();
-    let runner: Arc<Runner> = Arc::new(move |run: RunRequest| {
-        lock(&sink).push(Seen {
-            folder: run.folder.clone(),
-            prompt: run.prompt.clone(),
-            api_key: run.api_key.clone(),
-            mode: run.permission_mode.clone(),
-        });
-        let outcome = outcome.clone();
-        Box::pin(async move { outcome })
-    });
-    (runner, seen)
+
+fn routed_to_local_claude(shelf: &Shelf) {
+    let mut item = handed_item("backlog/4", "REQ-20261207-00000004", "requested");
+    item["handoff"]["to"] = "local-claude".into();
+    shelf.put(item);
 }
 
+/// A board.json written for the Hub that took work by itself, with the items
+/// the picker of Many Iris adds to the same section (`repo_roots`) and one
+/// nobody knows yet.
 #[tokio::test]
-async fn the_taker_runs_work_the_owner_handed_to_local_claude_and_writes_the_result() {
+async fn an_old_local_taker_section_with_every_item_is_read_not_refused() {
     let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
+    shelf.put(handed_item(
         "backlog/1",
-        "REQ-20261114-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
+        "REQ-20261207-00000001",
+        "requested",
     ));
-    let (runner, seen) = fake_runner(RunOutcome::Done {
-        result: "Sorted the notes into three folders.".into(),
-        turns: Some(4),
-        cost_usd: Some(0.123),
-    });
-    f.sync.set_taker_runner(runner);
-    let taken = f.sync.take_local_once().await;
-    assert_eq!(
-        taken,
-        Taken::Ran {
-            item_id: "backlog/1".into(),
-            finished: true
-        }
-    );
-    let runs = lock(&seen);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].folder, f.repo);
-    assert_eq!(runs[0].api_key, "sk-ant-synthetic-000");
-    assert_eq!(runs[0].mode, "acceptEdits");
-    // The title the owner handed over, not the one written later.
-    assert!(
-        runs[0].prompt.contains("題名: Tidy the notes folder\n"),
-        "{}",
-        runs[0].prompt
-    );
-    assert!(!runs[0].prompt.contains("renamed later"));
-    let item = shelf.item("backlog/1").unwrap();
-    assert_eq!(item["handoff"]["state"], "accepted");
-    assert_eq!(item["state"], "done");
-    assert_eq!(shelf.events_of("backlog/1", "session_start").len(), 1);
-    let note = &shelf.events_of("backlog/1", "note")[0]["text"];
-    assert_eq!(
-        note,
-        "[完了] Sorted the notes into three folders.（claude -p・4 ターン・$0.12）"
-    );
-    assert_eq!(shelf.events_of("backlog/1", "session_end").len(), 1);
+    routed_to_local_claude(&shelf);
+    let key = f.root.path().join("local-claude.key");
+    std::fs::write(&key, "synthetic-local-claude-key-0123456789\n").unwrap();
+    f.write_local_taker(serde_json::json!({
+        "key_file": key,
+        "env_file": f.root.path().join("claude.env"),
+        "interval_secs": 300,
+        "timeout_secs": 1800,
+        "max_runs_per_day": 6,
+        "permission_mode": "acceptEdits",
+        "repo_roots": [f.root.path().join("repos")],
+        "a_future_item": {"nested": [1, 2, 3]},
+    }));
+    let ids = f
+        .sync
+        .handed_work()
+        .await
+        .into_iter()
+        .map(|work| work.item_id)
+        .collect::<Vec<_>>();
+    // The board settings were read (no "board settings invalid"), and the key
+    // for `local-claude` is still known: its request is listed.
+    assert_eq!(ids, ["backlog/1", "backlog/4"]);
+    assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
+    // The session's own writes still go out.
+    f.sync.session_started(&details(81, &f.repo, Some(810)));
+    until("the session's item", || {
+        lock(&shelf.log)
+            .iter()
+            .any(|(_, tool, _)| tool == "board_upsert_item")
+    })
+    .await;
+    assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
     f.cancel.cancel();
 }
 
 #[tokio::test]
-async fn the_taker_leaves_work_a_writer_handed_or_routed_and_work_for_others() {
+async fn a_local_taker_section_without_a_usable_key_lists_no_local_claude_work_and_stops_nothing() {
     let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
+    shelf.put(handed_item(
         "backlog/1",
-        "REQ-20261114-11111111",
-        "muse",
-        "muse",
-        "local-claude",
+        "REQ-20261207-00000001",
+        "requested",
     ));
-    shelf.put(local_item(
-        "backlog/2",
-        "REQ-20261114-22222222",
-        "page:owner",
-        "muse",
-        "local-claude",
-    ));
-    shelf.put(local_item(
-        "backlog/3",
-        "REQ-20261114-33333333",
-        "page:owner",
-        "dispatcher",
-        "local-claude",
-    ));
-    shelf.put(local_item(
-        "backlog/4",
-        "REQ-20261114-44444444",
-        "page:owner",
-        "page:owner",
-        "devin",
-    ));
-    let mut untitled = local_item(
-        "backlog/5",
-        "REQ-20261114-55555555",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    );
-    untitled["handoff"]["title"] = serde_json::Value::Null;
-    shelf.put(untitled);
-    let (runner, seen) = fake_runner(RunOutcome::Failed("should not run".into()));
-    f.sync.set_taker_runner(runner);
-    assert_eq!(f.sync.take_local_once().await, Taken::Nothing);
-    assert!(lock(&seen).is_empty());
-    for id in [
-        "backlog/1",
-        "backlog/2",
-        "backlog/3",
-        "backlog/4",
-        "backlog/5",
-    ] {
-        assert_eq!(
-            shelf.item(id).unwrap()["handoff"]["state"],
-            "requested",
-            "{id}"
-        );
-    }
+    routed_to_local_claude(&shelf);
+    let ids = |work: Vec<HandedWork>| work.into_iter().map(|w| w.item_id).collect::<Vec<_>>();
+    // The picker's items only: no key for this Hub to take with.
+    f.write_local_taker(serde_json::json!({"env_file": "claude.env", "repo_roots": ["C:/work"]}));
+    assert_eq!(ids(f.sync.handed_work().await), ["backlog/1"]);
+    // A key this Hub cannot use (relative, or not a string) is not an error.
+    f.write_local_taker(serde_json::json!({"key_file": "relative.key"}));
+    assert_eq!(ids(f.sync.handed_work().await), ["backlog/1"]);
+    f.write_local_taker(serde_json::json!({"key_file": 7}));
+    assert_eq!(ids(f.sync.handed_work().await), ["backlog/1"]);
+    f.write_local_taker(serde_json::json!(null));
+    assert_eq!(ids(f.sync.handed_work().await), ["backlog/1"]);
+    assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
     f.cancel.cancel();
 }
 
 #[tokio::test]
-async fn without_a_local_taker_nothing_is_taken() {
-    let (f, shelf) = linked().await;
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261114-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let before = shelf.calls.load(Ordering::SeqCst);
-    assert_eq!(f.sync.take_local_once().await, Taken::Off);
-    assert_eq!(shelf.calls.load(Ordering::SeqCst), before);
+async fn the_hub_says_once_at_start_that_it_takes_no_work_by_itself() {
+    let said = |f: &Fixture| lock(&f.warnings).clone();
+    let f = fixture(false).await;
+    f.list_repo();
+    f.sync.note_unused_local_taker();
+    assert!(said(&f).is_empty(), "no local_taker, nothing to say");
+    f.list_repo_with_local_claude_key();
+    f.sync.note_unused_local_taker();
+    let lines = said(&f);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("board sync: board.json has local_taker"));
+    assert!(lines[0].contains("does not take work from the board by itself"));
+    assert!(lines[0].contains("picker of Many Iris"));
+    assert!(!lines[0].contains("synthetic-local-claude-key"));
     f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn a_failed_run_leaves_the_work_waiting_with_the_reason() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261114-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, _) = fake_runner(RunOutcome::Failed(
-        "claude -p が 30 分で終わらなかったので止めた".into(),
-    ));
-    f.sync.set_taker_runner(runner);
-    assert_eq!(
-        f.sync.take_local_once().await,
-        Taken::Ran {
-            item_id: "backlog/1".into(),
-            finished: false
-        }
-    );
-    let item = shelf.item("backlog/1").unwrap();
-    assert_eq!(item["state"], "waiting");
-    assert_eq!(
-        item["waiting_reason"],
-        "手元の claude -p: claude -p が 30 分で終わらなかったので止めた"
-    );
-    assert_eq!(
-        shelf.events_of("backlog/1", "note")[0]["text"],
-        "[失敗] claude -p が 30 分で終わらなかったので止めた"
-    );
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn without_an_api_key_the_run_does_not_start() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    std::fs::write(f.root.path().join("claude.env"), "OTHER=1\n").unwrap();
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261114-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, seen) = fake_runner(RunOutcome::Failed("should not run".into()));
-    f.sync.set_taker_runner(runner);
-    assert_eq!(
-        f.sync.take_local_once().await,
-        Taken::Ran {
-            item_id: "backlog/1".into(),
-            finished: false
-        }
-    );
-    assert!(lock(&seen).is_empty());
-    assert_eq!(shelf.item("backlog/1").unwrap()["state"], "waiting");
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn the_taker_stops_at_the_runs_of_the_day() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(1);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261114-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    shelf.put(local_item(
-        "backlog/2",
-        "REQ-20261114-11111111",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, seen) = fake_runner(RunOutcome::Done {
-        result: "ok".into(),
-        turns: None,
-        cost_usd: None,
-    });
-    f.sync.set_taker_runner(runner);
-    assert!(matches!(f.sync.take_local_once().await, Taken::Ran { .. }));
-    assert_eq!(f.sync.take_local_once().await, Taken::Capped);
-    assert_eq!(lock(&seen).len(), 1);
-    f.cancel.cancel();
-}
-
-#[test]
-fn the_taker_settings_are_checked() {
-    let parse = |extra: serde_json::Value| -> Result<(), &'static str> {
-        let mut base = serde_json::json!({"key_file": "/k/local.key", "env_file": "/k/claude.env"});
-        if cfg!(windows) {
-            base = serde_json::json!({"key_file": "C:\\k\\local.key", "env_file": "C:\\k\\claude.env"});
-        }
-        for (key, value) in extra.as_object().unwrap() {
-            base[key] = value.clone();
-        }
-        let config: taker::TakerConfig = serde_json::from_value(base).map_err(|_| "parse")?;
-        taker::check(&config)
-    };
-    assert!(parse(serde_json::json!({})).is_ok());
-    assert!(parse(serde_json::json!({"key_file": "relative.key"})).is_err());
-    assert!(parse(serde_json::json!({"interval_secs": 10})).is_err());
-    assert!(parse(serde_json::json!({"timeout_secs": 20_000})).is_err());
-    assert!(parse(serde_json::json!({"max_runs_per_day": 0})).is_err());
-    assert!(parse(serde_json::json!({"permission_mode": "bypassPermissions"})).is_err());
-    assert!(parse(serde_json::json!({"unknown": 1})).is_err());
-}
-
-#[test]
-fn the_api_key_is_the_only_value_read_from_the_env_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("claude.env");
-    std::fs::write(
-        &file,
-        "ANTHROPIC_BASE_URL=https://example.com\nANTHROPIC_API_KEY='sk-ant-synthetic-1'\n",
-    )
-    .unwrap();
-    assert_eq!(
-        taker::read_api_key(&file).as_deref(),
-        Some("sk-ant-synthetic-1")
-    );
-    std::fs::write(&file, "ANTHROPIC_API_KEY=\n").unwrap();
-    assert_eq!(taker::read_api_key(&file), None);
-    assert_eq!(taker::read_api_key(&dir.path().join("missing.env")), None);
-}
-
-#[test]
-fn a_run_result_is_read_from_the_json_of_claude_p() {
-    let done = br#"{"type":"result","subtype":"success","is_error":false,"result":" Done. ","num_turns":3,"total_cost_usd":0.5}"#;
-    assert_eq!(
-        taker::outcome_of(done, true),
-        RunOutcome::NeedsReview {
-            result: "Done.".into(),
-            turns: Some(3),
-            cost_usd: Some(0.5)
-        }
-    );
-    let failed = br#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}"#;
-    assert!(
-        matches!(taker::outcome_of(failed, true), RunOutcome::Failed(reason) if reason.contains("error_max_turns"))
-    );
-    assert!(matches!(
-        taker::outcome_of(b"not json", true),
-        RunOutcome::Failed(_)
-    ));
-    assert!(matches!(
-        taker::outcome_of(done, false),
-        RunOutcome::Failed(_)
-    ));
-}
-
-#[test]
-fn the_prompt_passes_the_title_as_data() {
-    let text = taker::prompt("demo", "Tidy the notes folder");
-    assert!(text.contains("看板（demo）"));
-    assert!(text.contains("題名: Tidy the notes folder\n"));
-    assert!(text.contains("push・公開・外への送信・削除はしないでください"));
+    // A trial runtime does not touch the board, so it says nothing.
+    let trial = fixture(true).await;
+    trial.list_repo_with_local_claude_key();
+    trial.sync.note_unused_local_taker();
+    assert!(said(&trial).is_empty());
+    trial.cancel.cancel();
 }
 
 // ---- The Hub's list follows the board's destinations. ----
@@ -1939,9 +1721,9 @@ async fn the_list_shows_only_requests_this_machine_can_take() {
     routed("backlog/3", "REQ-20261115-00000003", Some("hold"));
     routed("backlog/4", "REQ-20261115-00000004", Some("local-claude"));
     let ids = |work: Vec<HandedWork>| work.into_iter().map(|w| w.item_id).collect::<Vec<_>>();
-    // Without local_taker this machine has no key for local-claude.
+    // Without a key in local_taker this machine cannot take for local-claude.
     assert_eq!(ids(f.sync.handed_work().await), ["backlog/1"]);
-    f.list_repo_with_taker(6);
+    f.list_repo_with_local_claude_key();
     let work = f.sync.handed_work().await;
     assert_eq!(ids(work.clone()), ["backlog/1", "backlog/4"]);
     assert_eq!(work[1].to.as_deref(), Some("local-claude"));
@@ -1951,7 +1733,7 @@ async fn the_list_shows_only_requests_this_machine_can_take() {
 #[tokio::test]
 async fn a_request_for_local_claude_started_from_the_list_is_taken_with_its_key() {
     let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
+    f.list_repo_with_local_claude_key();
     let mut item = handed_item("backlog/1", "REQ-20261115-0a0b0c0d", "requested");
     item["handoff"]["to"] = "local-claude".into();
     shelf.put(item);
@@ -1996,135 +1778,6 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     })
     .await
     .unwrap_or_else(|_| panic!("never: {what}"));
-}
-/// The tools called for `item`, in order (reads of the whole project excluded).
-fn tools_for(shelf: &Shelf, item: &str) -> Vec<String> {
-    lock(&shelf.log)
-        .iter()
-        .filter(|(_, _, args)| args["item_id"] == item)
-        .map(|(_, tool, _)| tool.clone())
-        .collect()
-}
-
-#[tokio::test]
-async fn on_a_board_with_generations_the_taker_writes_as_the_run_and_completes_it() {
-    let (f, shelf) = linked().await;
-    shelf.generations.store(true, Ordering::SeqCst);
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261117-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, _) = fake_runner(RunOutcome::Done {
-        result: "Sorted the notes.".into(),
-        turns: None,
-        cost_usd: None,
-    });
-    f.sync.set_taker_runner(runner);
-    assert_eq!(
-        f.sync.take_local_once().await,
-        Taken::Ran {
-            item_id: "backlog/1".into(),
-            finished: true
-        }
-    );
-    let item = shelf.item("backlog/1").unwrap();
-    assert_eq!(item["handoff"]["state"], "completed");
-    assert_eq!(item["state"], "done");
-    assert_eq!(shelf.events_of("backlog/1", "session_start").len(), 1);
-    assert_eq!(
-        shelf.events_of("backlog/1", "note")[0]["text"],
-        "[完了] Sorted the notes.（claude -p）"
-    );
-    assert_eq!(shelf.events_of("backlog/1", "session_end").len(), 1);
-    assert_eq!(
-        tools_for(&shelf, "backlog/1"),
-        [
-            "board_accept_handoff",
-            "board_progress_handoff",
-            "board_progress_handoff",
-            "board_progress_handoff",
-            "board_complete_handoff",
-        ]
-    );
-    assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn on_a_board_with_generations_a_failed_run_leaves_the_work_waiting() {
-    let (f, shelf) = linked().await;
-    shelf.generations.store(true, Ordering::SeqCst);
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261117-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, _) = fake_runner(RunOutcome::Failed("止めた".into()));
-    f.sync.set_taker_runner(runner);
-    assert!(matches!(
-        f.sync.take_local_once().await,
-        Taken::Ran {
-            finished: false,
-            ..
-        }
-    ));
-    let item = shelf.item("backlog/1").unwrap();
-    assert_eq!(item["state"], "waiting");
-    assert_eq!(item["waiting_reason"], "手元の claude -p: 止めた");
-    assert_eq!(item["handoff"]["state"], "accepted");
-    assert_eq!(
-        shelf.events_of("backlog/1", "note")[0]["text"],
-        "[失敗] 止めた"
-    );
-    assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn on_a_board_with_generations_a_long_run_is_heartbeated() {
-    let (f, shelf) = linked().await;
-    shelf.generations.store(true, Ordering::SeqCst);
-    *lock(&f.sync.heartbeat_every) = Duration::from_millis(30);
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261117-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let runner: Arc<Runner> = Arc::new(|_run: RunRequest| {
-        Box::pin(async {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            RunOutcome::Done {
-                result: "ok".into(),
-                turns: None,
-                cost_usd: None,
-            }
-        })
-    });
-    f.sync.set_taker_runner(runner);
-    assert!(matches!(
-        f.sync.take_local_once().await,
-        Taken::Ran { finished: true, .. }
-    ));
-    let beats = shelf.heartbeats.load(Ordering::SeqCst);
-    assert!(beats >= 3, "heartbeats while claude -p worked: {beats}");
-    // Beats stop with the run.
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(shelf.heartbeats.load(Ordering::SeqCst), beats);
-    assert_eq!(
-        shelf.item("backlog/1").unwrap()["handoff"]["state"],
-        "completed"
-    );
-    f.cancel.cancel();
 }
 
 #[tokio::test]
@@ -2235,7 +1888,7 @@ async fn on_a_board_with_generations_work_for_local_claude_from_the_list_is_comp
 {
     let (f, shelf) = linked().await;
     shelf.generations.store(true, Ordering::SeqCst);
-    f.list_repo_with_taker(6);
+    f.list_repo_with_local_claude_key();
     let mut item = handed_item("backlog/1", "REQ-20261117-0a0b0c0d", "requested");
     item["handoff"]["to"] = "local-claude".into();
     shelf.put(item);
@@ -2276,340 +1929,4 @@ async fn on_a_board_with_generations_work_for_local_claude_from_the_list_is_comp
     assert_eq!(shelf.item("backlog/1").unwrap()["state"], "done");
     assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
     f.cancel.cancel();
-}
-
-// ---- What the local-claude taker shows on the dashboard. ----
-
-#[tokio::test]
-async fn a_taken_run_is_recorded_with_its_stream_for_the_dashboard() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261121-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let runner: Arc<Runner> = Arc::new(|run: RunRequest| {
-        // What `claude -p --output-format stream-json` writes, line by line.
-        let path = run.stream.clone().expect("the stream is kept");
-        let mut writer = taker_log::StreamWriter::create(&path);
-        for line in [
-            r#"{"type":"system","subtype":"init"}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at the notes."},{"type":"tool_use","name":"Bash","input":{"command":"ls notes"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"a.md\nb.md"}]}}"#,
-            r#"{"type":"result","subtype":"success","result":"Sorted 2 notes. token=sk-ant-api03-SYNTHETICSYNTHETICSYNTHETIC"}"#,
-        ] {
-            writer.line(line.as_bytes());
-        }
-        Box::pin(async move {
-            RunOutcome::Done {
-                result: "Sorted 2 notes.".into(),
-                turns: Some(2),
-                cost_usd: None,
-            }
-        })
-    });
-    f.sync.set_taker_runner(runner);
-    assert!(matches!(
-        f.sync.take_local_once().await,
-        Taken::Ran { finished: true, .. }
-    ));
-    let status = f.sync.local_taker_status();
-    assert!(status.configured && !status.paused);
-    assert!(status.current.is_none());
-    assert_eq!(status.runs_today, 1);
-    assert_eq!(status.max_runs_per_day, 6);
-    assert_eq!(status.recent.len(), 1);
-    let run = &status.recent[0];
-    assert_eq!(run.request_id, "REQ-20261121-0a0b0c0d");
-    assert_eq!(run.item_id, "backlog/1");
-    assert_eq!(run.title, "Tidy the notes folder");
-    assert_eq!(run.outcome, "done");
-    assert_eq!(run.summary, "Sorted 2 notes.");
-    assert!(run.ended_at.unwrap() >= run.started_at);
-    let steps = f.sync.local_taker_stream("REQ-20261121-0a0b0c0d").unwrap();
-    let kinds: Vec<&str> = steps.iter().map(|s| s.kind).collect();
-    assert_eq!(kinds, ["text", "tool", "tool_result", "result"]);
-    assert_eq!(steps[1].text, "Bash: ls notes");
-    assert!(
-        !steps[3].text.contains("SYNTHETICSYNTHETIC"),
-        "{}",
-        steps[3].text
-    );
-    // Only runs this taker recorded can be read, whatever the name.
-    assert!(f.sync.local_taker_stream("REQ-20261121-ffffffff").is_none());
-    assert!(f.sync.local_taker_stream("../board").is_none());
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn a_paused_taker_reads_nothing_and_stays_paused_after_a_restart() {
-    let (f, shelf) = linked().await;
-    f.list_repo_with_taker(6);
-    shelf.put(local_item(
-        "backlog/1",
-        "REQ-20261121-0a0b0c0d",
-        "page:owner",
-        "page:owner",
-        "local-claude",
-    ));
-    let (runner, seen) = fake_runner(RunOutcome::Failed("should not run".into()));
-    f.sync.set_taker_runner(runner);
-    f.sync.set_local_taker_paused(true).unwrap();
-    assert_eq!(f.sync.take_local_once().await, Taken::Paused);
-    assert!(lock(&seen).is_empty());
-    assert_eq!(
-        shelf.item("backlog/1").unwrap()["handoff"]["state"],
-        "requested"
-    );
-    // A Hub started again on the same folder is still paused.
-    let again = BoardSync::new(
-        f.root.path(),
-        false,
-        f.sync.tasks.clone(),
-        Arc::new(|_: &str, _: &str| {}),
-    )
-    .unwrap();
-    assert!(again.local_taker_status().paused);
-    f.sync.set_local_taker_paused(false).unwrap();
-    assert!(!f.sync.local_taker_status().paused);
-    f.cancel.cancel();
-}
-
-#[tokio::test]
-async fn a_run_left_running_by_a_stopped_hub_shows_as_interrupted() {
-    let dir = tempfile::tempdir().unwrap();
-    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
-    let sync = BoardSync::new(
-        dir.path(),
-        false,
-        owner.handle(),
-        Arc::new(|_: &str, _: &str| {}),
-    )
-    .unwrap();
-    let logs = taker_log::dir_of(dir.path());
-    taker_log::write_record(
-        &logs,
-        &RunRecord {
-            request_id: "REQ-1".into(),
-            item_id: "backlog/1".into(),
-            project: "demo".into(),
-            title: "t".into(),
-            started_at: 1,
-            ended_at: None,
-            outcome: "running".into(),
-            summary: String::new(),
-        },
-    );
-    assert_eq!(sync.local_taker_status().recent[0].outcome, "interrupted");
-}
-
-#[test]
-fn only_the_newest_runs_are_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    for n in 0..(taker_log::KEEP + 3) {
-        let request = format!("REQ-{n:04}");
-        let record = RunRecord {
-            request_id: request.clone(),
-            item_id: "backlog/1".into(),
-            project: "demo".into(),
-            title: "t".into(),
-            started_at: n as i64,
-            ended_at: Some(n as i64),
-            outcome: "done".into(),
-            summary: String::new(),
-        };
-        taker_log::write_record(dir.path(), &record);
-        std::fs::write(taker_log::stream_path(dir.path(), &request), "{}\n").unwrap();
-    }
-    taker_log::prune(dir.path(), taker_log::KEEP);
-    let kept = taker_log::records(dir.path());
-    assert_eq!(kept.len(), taker_log::KEEP);
-    assert_eq!(kept.last().unwrap().request_id, "REQ-0003");
-    assert!(!taker_log::stream_path(dir.path(), "REQ-0002").exists());
-    assert!(taker_log::stream_path(dir.path(), "REQ-0003").exists());
-}
-
-#[test]
-fn a_request_id_becomes_a_plain_file_name() {
-    assert_eq!(
-        taker_log::stem_of("REQ-20261121-ba71cd89"),
-        "REQ-20261121-ba71cd89"
-    );
-    for odd in ["../board", "a/b", "..", "REQ 1", "依頼"] {
-        let stem = taker_log::stem_of(odd);
-        assert!(
-            !stem.is_empty()
-                && !stem.starts_with('.')
-                && stem
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')),
-            "{odd} -> {stem}"
-        );
-    }
-    assert_ne!(taker_log::stem_of("a/b"), taker_log::stem_of("a\\b"));
-}
-
-#[test]
-fn the_result_is_the_last_line_even_after_a_long_tool_line() {
-    let mut seen = Vec::new();
-    let mut lines = taker::LineSplitter::default();
-    let long = vec![b'x'; 600 * 1024];
-    lines.feed(b"{\"type\":\"system\"}\n", &mut |l| seen.push(l.len()));
-    lines.feed(&long, &mut |l| seen.push(l.len()));
-    lines.feed(b"\n{\"type\":\"result\",\"result\":\"ok\"}", &mut |l| {
-        seen.push(l.len())
-    });
-    let last = lines.finish(&mut |l| seen.push(l.len()));
-    assert_eq!(last, b"{\"type\":\"result\",\"result\":\"ok\"}");
-    assert_eq!(seen.len(), 3);
-    assert!(seen[1] <= 512 * 1024);
-    assert_eq!(
-        taker::outcome_of(&last, true),
-        RunOutcome::NeedsReview {
-            result: "ok".into(),
-            turns: None,
-            cost_usd: None
-        }
-    );
-}
-
-#[tokio::test]
-async fn an_unverified_provider_receipt_waits_without_republishing_or_rerunning() {
-    for generations in [false, true] {
-        let (f, shelf) = linked().await;
-        shelf.generations.store(generations, Ordering::SeqCst);
-        f.list_repo_with_taker(6);
-        shelf.put(local_item(
-            "backlog/1",
-            "REQ-20261117-0a0b0c0d",
-            "page:owner",
-            "page:owner",
-            "local-claude",
-        ));
-        let receipt = taker::outcome_of(
-            br#"{"type":"result","result":"synthetic provider claim"}"#,
-            true,
-        );
-        let (runner, seen) = fake_runner(receipt);
-        f.sync.set_taker_runner(runner);
-        assert!(matches!(
-            f.sync.take_local_once().await,
-            Taken::Ran {
-                finished: false,
-                ..
-            }
-        ));
-        assert_eq!(f.sync.take_local_once().await, Taken::Nothing);
-        assert_eq!(lock(&seen).len(), 1);
-        let item = shelf.item("backlog/1").unwrap();
-        assert_eq!(item["state"], "waiting");
-        assert_eq!(item["handoff"]["state"], "accepted");
-        assert!(item["waiting_reason"].as_str().unwrap().contains("成果"));
-        let notes = shelf.events_of("backlog/1", "note");
-        assert_eq!(notes.len(), 1);
-        if generations {
-            assert_eq!(notes[0]["text"], "工程：成果検収待ち");
-            assert_eq!(item["handoff"]["generation"], GENERATION);
-        } else {
-            assert!(notes[0]["text"].as_str().unwrap().starts_with("[要検収]"));
-        }
-        assert!(
-            !notes[0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("synthetic provider claim")
-        );
-        let status = f.sync.local_taker_status();
-        assert_eq!(status.recent[0].outcome, "needs_review");
-        assert_eq!(status.recent[0].summary, "synthetic provider claim");
-        f.cancel.cancel();
-    }
-}
-
-/// Driven by the Iris isolated-board acceptance test in a fresh process on
-/// every pass. Only the provider is replaced; selection, fencing, persistence
-/// and MCP writes all use the ordinary taker.
-#[tokio::test]
-#[ignore = "requires an isolated Iris board and disposable fixture directory"]
-async fn taker_review_on_isolated_iris() {
-    use std::io::Write;
-    let root = PathBuf::from(std::env::var_os("MANY_AI_TEST_IRIS_ROOT").unwrap());
-    assert!(root.is_absolute() && root.is_dir());
-    let port: u16 = std::env::var("MANY_AI_TEST_IRIS_PORT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(port > 0);
-    let expected = std::env::var("MANY_AI_TEST_IRIS_EXPECT").unwrap();
-    assert!(matches!(expected.as_str(), "review" | "idle"));
-    let key = root.join("fixture.key");
-    let api_env = root.join("fixture.env");
-    if expected == "review" {
-        assert!(root.read_dir().unwrap().next().is_none());
-        let settings = serde_json::json!({
-            "schema_version": 1, "url": format!("http://127.0.0.1:{port}/board/mcp"),
-            "key_file": key, "repos":[{"path":root,"project":"cli-review-fixture"}],
-            "local_taker":{"key_file":key,"env_file":api_env}
-        });
-        let token = std::env::var("MANY_AI_TEST_IRIS_KEY").unwrap();
-        assert_eq!(token.len(), 64);
-        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        std::fs::write(&key, token).unwrap();
-        std::fs::write(api_env, "ANTHROPIC_API_KEY=synthetic-fixture-only\n").unwrap();
-        std::fs::write(root.join(FILE_NAME), settings.to_string()).unwrap();
-    }
-    // Validate the target even on restart so the fixture only uses its own board.
-    let config = load(&root.join(FILE_NAME)).unwrap().unwrap();
-    assert_eq!(config.url, format!("http://127.0.0.1:{port}/board/mcp"));
-    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
-    let sync = BoardSync::new(
-        &root,
-        false,
-        owner.handle(),
-        Arc::new(|operation, detail| panic!("{operation}: {detail}")),
-    )
-    .unwrap();
-    let expected_dir = root.clone();
-    sync.set_taker_runner(Arc::new(move |order| {
-        assert_eq!(order.folder, expected_dir);
-        let mut artifact =
-            std::fs::File::create_new(order.folder.join("review-artifact.txt")).unwrap();
-        artifact.write_all(b"verified synthetic work\n").unwrap();
-        Box::pin(async {
-            taker::outcome_of(
-                br#"{"type":"result","result":"synthetic self-report"}"#,
-                true,
-            )
-        })
-    }));
-    let taken = sync.take_local_once().await;
-    if expected == "review" {
-        assert!(
-            matches!(
-                taken,
-                Taken::Ran {
-                    finished: false,
-                    ..
-                }
-            ),
-            "{taken:?}"
-        );
-    } else {
-        assert_eq!(taken, Taken::Nothing);
-    }
-    let recent = sync.local_taker_status().recent;
-    assert_eq!(recent.len(), 1);
-    assert_eq!(recent[0].outcome, "needs_review");
-    let reader = Target {
-        url: config.url,
-        key_file: key,
-        project: recent[0].project.clone(),
-        item_id: String::new(),
-        fence: None,
-    };
-    let items = sync.items(&reader).await.expect("read fixture board");
-    assert!(items.iter().any(|item| item.item_id == recent[0].item_id));
 }

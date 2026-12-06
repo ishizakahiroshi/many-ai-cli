@@ -314,7 +314,7 @@
     },
     "rust/src/core_claude_launch.rs": {
       "count": 1,
-      "reason": "vendor: 明示API課金のClaudeワーカーが起動する実行ファイル名。既存takerの指定を固定版Coreへ移した。"
+      "reason": "vendor: 明示API課金のClaudeワーカーが起動する実行ファイル名。固定版Coreの写し（Core側と同期するので中身は変えない）。"
     },
     "rust/src/core_provider_launch.rs": {
       "count": 3,

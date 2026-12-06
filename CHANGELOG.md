@@ -23,11 +23,25 @@ Release artifacts are published at
   [many-ai-core](https://github.com/ishizakahiroshi/many-ai-core); the pinned
   revision is recorded in `rust/assets/provider/core-contract.rev`. The seven
   built-in providers keep the arguments and settings they used before.
-- Board work handed to local Claude (`claude -p`) whose result cannot be
-  verified now waits for the owner's review on the board instead of being
-  reported as done. The run is denied read and edit access to the board's key
-  and environment files, and every restart checks that the matching board item
-  is still readable.
+- The `local_taker` section of `board.json` is now read for its `key_file`
+  only, which still takes a request for `local-claude` when you start it from
+  the list of work handed over from the board. Every other item in the section
+  (`env_file`, `interval_secs`, `timeout_secs`, `max_runs_per_day`,
+  `permission_mode`, and the items the Many Iris picker reads, such as
+  `repo_roots`) is accepted and ignored. Before, the Hub refused the whole
+  `board.json` over an item it did not know, which stopped every write to the
+  board. When the section is present the Hub logs once at start that it does
+  not take work by itself.
+
+### Removed
+
+- The Hub's own taker, which took work handed to `local-claude` from the board
+  and ran it unattended with `claude -p`, the "This PC's taker" button on the
+  dashboard, and `GET`/`POST /api/local-taker` and `GET /api/local-taker/stream`.
+  Taking board work without a person is done by the Many Iris picker
+  ([many-iris#46](https://github.com/ishizakahiroshi/many-iris/issues/46)).
+  The files the taker kept (`local-taker.json` and `logs/local-taker/` in the
+  data folder) are no longer read and can be deleted.
 
 ### Security
 

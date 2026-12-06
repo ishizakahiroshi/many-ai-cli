@@ -104,8 +104,7 @@ pub type Warning = dyn Fn(&str, &str) + Send + Sync;
 
 /// Unknown fields are refused, so a Hub that predates a field cannot read a
 /// board.json that has it and stops writing to the board altogether: add a
-/// new field (for example `local_taker`) only after the Hub that reads it is
-/// running (2026-11-15).
+/// new field only after the Hub that reads it is running (2026-11-15).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -113,10 +112,47 @@ struct FileConfig {
     url: String,
     key_file: PathBuf,
     repos: Vec<RepoEntry>,
-    /// Running work handed to `local-claude` with `claude -p` (see `taker`).
+    /// The section the unattended picker of Many Iris reads. The Hub takes
+    /// nothing by itself; it keeps this section readable (see `LocalTaker`).
     #[serde(default)]
-    local_taker: Option<taker::TakerConfig>,
+    local_taker: Option<LocalTaker>,
 }
+
+/// `local_taker` in board.json. The Hub no longer takes work by itself (the
+/// picker of Many Iris does), but a board.json that still has the section, or
+/// has the picker's own items in it (`env_file`, `repo_roots`, ...), must stay
+/// readable: this struct does not refuse unknown fields on purpose, and reads
+/// only `key_file`, the writer key for the actor `local-claude`, which takes a
+/// request for `local-claude` when the person at this machine starts it from
+/// the list.
+#[derive(Deserialize)]
+struct LocalTaker {
+    #[serde(default, deserialize_with = "lenient_path")]
+    key_file: Option<PathBuf>,
+}
+
+/// An absolute path, or `None` for anything else: the picker owns the other
+/// readings of this section, and a value this Hub cannot use must not stop the
+/// board.
+fn lenient_path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PathBuf>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .and_then(|value| value.as_str().map(PathBuf::from))
+        .filter(|path| path.is_absolute()))
+}
+
+impl FileConfig {
+    /// The writer key for `local-claude`, when the section gives a usable one.
+    fn local_claude_key(&self) -> Option<&Path> {
+        self.local_taker.as_ref()?.key_file.as_deref()
+    }
+}
+
+/// The destination whose requests this Hub lists when `local_taker` gives the
+/// key to take them with.
+const LOCAL_CLAUDE: &str = "local-claude";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RepoEntry {
@@ -210,7 +246,7 @@ struct Seat {
     /// the handed-over item.
     handoff: Option<String>,
     /// The writer key that takes the request, when it is not `target.key_file`
-    /// (a request for `local-claude` is taken with the `local_taker` key).
+    /// (a request for `local-claude` is taken with the `local_taker` key_file).
     handoff_key: Option<PathBuf>,
     /// The session's own item, used when the request cannot be taken.
     own_item: String,
@@ -260,15 +296,6 @@ struct ListedHandoff {
     /// The destination (`local-claude`, `devin`, ...); `None` = the board chooses.
     #[serde(default)]
     to: Option<String>,
-    /// Who handed the work over (`page:owner` from the board page).
-    #[serde(default)]
-    requested_by: Option<String>,
-    /// Who set the current destination.
-    #[serde(default)]
-    to_set_by: Option<String>,
-    /// The title as it was when the work was handed over.
-    #[serde(default)]
-    title: Option<String>,
 }
 
 /// The piece of work a session is on. Owned by the worker.
@@ -465,9 +492,6 @@ fn load(file: &Path) -> Result<Option<FileConfig>, &'static str> {
         return Err(
             "board settings: repos need absolute paths (and projects of 1 to 80 characters)",
         );
-    }
-    if let Some(taker) = &config.local_taker {
-        taker::check(taker)?;
     }
     Ok(Some(config))
 }
@@ -859,10 +883,6 @@ pub struct BoardSync {
     warned: Mutex<Option<&'static str>>,
     /// Start requests for handed-over work, by the request id of the start.
     claims: Mutex<HashMap<String, Claim>>,
-    /// The `local-claude` taker: runs today and whether one is going.
-    taker: Mutex<taker::TakerState>,
-    /// How a taken piece of work is run; `None` = `claude -p` (tests set one).
-    taker_runner: Mutex<Option<Arc<taker::Runner>>>,
     /// `HEARTBEAT_EVERY` (tests shorten it).
     heartbeat_every: Mutex<Duration>,
 }
@@ -916,8 +936,6 @@ impl BoardSync {
             running: AtomicBool::new(false),
             warned: Mutex::new(None),
             claims: Mutex::default(),
-            taker: Mutex::default(),
-            taker_runner: Mutex::new(None),
             heartbeat_every: Mutex::new(HEARTBEAT_EVERY),
         }))
     }
@@ -925,6 +943,23 @@ impl BoardSync {
     /// The folder board.json is in (`~/.many-ai-cli`).
     fn root(&self) -> &Path {
         self.file.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    /// Says once, at Hub start, that a `local_taker` section in board.json is
+    /// not acted on: the Hub takes no work by itself, and only `key_file` is
+    /// read (for a request the person at this machine starts from the list).
+    pub fn note_unused_local_taker(&self) {
+        if !self.enabled {
+            return;
+        }
+        if matches!(load(&self.file), Ok(Some(config)) if config.local_taker.is_some()) {
+            (self.warning)(
+                "board sync",
+                "board.json has local_taker: the Hub does not take work from the board by itself. \
+                 The unattended picker of Many Iris does that on this PC; the Hub reads only key_file, \
+                 for work you start from the handed-over list",
+            );
+        }
     }
 
     fn warn_once(&self, message: &'static str) {
@@ -1012,7 +1047,7 @@ impl BoardSync {
         // for `local-claude` when `local_taker` holds that writer's key. A
         // request for anyone else (devin, muse, owner, hold, ...) cannot be
         // taken here and is not listed.
-        let local = config.local_taker.is_some();
+        let local = config.local_claude_key().is_some();
         let mut asked: Vec<String> = Vec::new();
         for repo in &config.repos {
             let project = project_of(repo);
@@ -1043,7 +1078,7 @@ impl BoardSync {
                 let to = handoff.to.clone();
                 if to
                     .as_deref()
-                    .is_some_and(|to| !(local && to == taker::DESTINATION))
+                    .is_some_and(|to| !(local && to == LOCAL_CLAUDE))
                 {
                     continue;
                 }
@@ -1099,11 +1134,10 @@ impl BoardSync {
     /// `client_request_id`) is started for `work`.
     pub fn claim(&self, start_request: &str, work: &HandedWork) {
         // A request for `local-claude` is taken with that writer's key.
-        let accept_key = (work.to.as_deref() == Some(taker::DESTINATION))
+        let accept_key = (work.to.as_deref() == Some(LOCAL_CLAUDE))
             .then(|| load(&self.file).ok().flatten())
             .flatten()
-            .and_then(|config| config.local_taker)
-            .map(|taker| taker.key_file);
+            .and_then(|config| config.local_claude_key().map(Path::to_path_buf));
         let mut claims = lock(&self.claims);
         if claims.len() >= CLAIMS_MAX {
             // Starts that never registered; none of them is waited for.
@@ -1598,31 +1632,6 @@ impl BoardSync {
         });
     }
 
-    /// Runs `work` while heartbeating `run` (an unattended run can outlast
-    /// the board's lease). A refused beat stops the beats, not the work.
-    async fn beating<T>(
-        &self,
-        target: &Target,
-        run: &Run,
-        work: impl std::future::Future<Output = T>,
-    ) -> T {
-        let every = *lock(&self.heartbeat_every);
-        let beat = async {
-            loop {
-                tokio::time::sleep(every).await;
-                if matches!(self.heartbeat(target, run).await, Err(Failed::Refused)) {
-                    break;
-                }
-            }
-            std::future::pending::<()>().await;
-        };
-        tokio::select! {
-            biased;
-            outcome = work => outcome,
-            () = beat => unreachable!("the beat waits forever once it stops"),
-        }
-    }
-
     async fn event(
         &self,
         target: &Target,
@@ -1747,10 +1756,6 @@ impl BoardSync {
 }
 
 mod confirmations;
-mod taker;
-mod taker_log;
-pub use taker::{RunOutcome, RunRequest, Runner, Taken, TakerStatus};
-pub use taker_log::{RunRecord, StreamEntry};
 
 #[cfg(test)]
 mod tests;
