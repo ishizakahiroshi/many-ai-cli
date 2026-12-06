@@ -10,6 +10,8 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-07
+
 ### Added
 
 - **`many-ai-cli provider inspect-core-receipt <run-id>`** reads a version 1
@@ -5290,7 +5292,8 @@ preparation, so v0.1.1 is the earliest version visible on GitHub.
 - Gemini CLI is intentionally out of scope for wrapping; see
   `docs/v0.2.0-any-ai-cli-design.md` for the rationale.
 
-[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.11.1...v0.12.1
 [0.11.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.10.0...v0.11.1
 [0.10.0]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.9.0...v0.10.0
