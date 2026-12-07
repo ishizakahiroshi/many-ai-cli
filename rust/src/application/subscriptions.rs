@@ -621,11 +621,27 @@ impl SubscriptionService {
                 self.usage.set_account(provider, &resolved.id, None);
                 Ok(json!({"ok":true,"session_id":binding.session.0}))
             }
-            _ => Err(ServiceError::new(
-                500,
-                "spawn_error",
-                "login session spawn error: wrapper did not register",
-            )),
+            outcome => {
+                // Say which way it failed. Folding every outcome into one
+                // sentence hid the real reason from the person who clicked.
+                let reason = match outcome {
+                    SpawnWaitOutcome::Failed(reason) if !reason.trim().is_empty() => {
+                        format!("launch failed: {}", reason.trim())
+                    }
+                    SpawnWaitOutcome::Failed(_) => "launch failed (no reason reported)".into(),
+                    SpawnWaitOutcome::TimedOut => {
+                        "wrapper did not register within 20 seconds".into()
+                    }
+                    SpawnWaitOutcome::WaiterCancelled => "request was cancelled".into(),
+                    SpawnWaitOutcome::HubStopped => "Hub is shutting down".into(),
+                    SpawnWaitOutcome::Registered(_) => "unexpected registration".into(),
+                };
+                Err(ServiceError::new(
+                    500,
+                    "spawn_error",
+                    format!("login session spawn error: {reason}"),
+                ))
+            }
         }
     }
 }
