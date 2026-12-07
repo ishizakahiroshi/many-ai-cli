@@ -2,7 +2,9 @@
 # ルート archive/ は使わない（誤って git 管理に載るのを防ぐ）。
 # 過去のリリース系 archive も v0.4.x / v0.6.x / v0.7.x / v0.8.x と `.x` 付きで揃えてある。
 # **リリースを打ったらここを次の系列へ進める**（v0.9.0 リリース後の 2026-09-27 に v0.9.x → v0.10.x へ）。
-archive_dir: docs/local/archive/v0.10.x
+# v0.10.0〜v0.12.1 では進め忘れ、v0.13.0 リリース後の 2026-12-07 に v0.10.x → v0.14.x へ進めた
+# （v0.11.x〜v0.13.x の箱は、同じ日の docs/local の整理で名指しの Move で作ってある）。
+archive_dir: docs/local/archive/v0.14.x
 
 # **`docsweep sweep` を素で走らせないこと（2026-09-11 実測）。**
 # sweep は docs/local 配下を再帰で見て、`done` / `discarded` のものを「既に archive の中にあっても」
