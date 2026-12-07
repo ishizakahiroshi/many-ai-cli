@@ -800,3 +800,59 @@ async fn usage_get_reads_synthetic_profile_logs_into_memory_without_provider_cal
     assert_eq!(std::fs::read(config_path).unwrap(), config_bytes);
     assert!(f.service.core.snapshots().is_empty());
 }
+
+type MakeOutcome = fn() -> SpawnWaitOutcome;
+struct LoginOutcome(MakeOutcome);
+impl WrappedSessionSpawner for LoginOutcome {
+    fn spawn_and_wait<'a>(
+        &'a self,
+        spec: WrappedSpawnSpec,
+        wait: Duration,
+        _: &'a HttpWaitCancellation,
+    ) -> CoreFuture<'a, SpawnWaitOutcome> {
+        let outcome = (self.0)();
+        Box::pin(async move {
+            assert!(spec.subscription_login);
+            assert_eq!(wait, Duration::from_secs(20));
+            outcome
+        })
+    }
+}
+
+#[tokio::test]
+async fn login_spawn_error_names_the_way_the_launch_failed() {
+    let cases: [(MakeOutcome, &str); 5] = [
+        (
+            || SpawnWaitOutcome::Failed("  synthetic startup failure \n".into()),
+            "launch failed: synthetic startup failure",
+        ),
+        (
+            || SpawnWaitOutcome::Failed(" ".into()),
+            "launch failed (no reason reported)",
+        ),
+        (
+            || SpawnWaitOutcome::TimedOut,
+            "wrapper did not register within 20 seconds",
+        ),
+        (
+            || SpawnWaitOutcome::WaiterCancelled,
+            "request was cancelled",
+        ),
+        (|| SpawnWaitOutcome::HubStopped, "Hub is shutting down"),
+    ];
+    for (outcome, reason) in cases {
+        let f = fixture_with_spawner(Arc::new(LoginOutcome(outcome)));
+        f.service
+            .add("claude", "p1", "synthetic")
+            .unwrap_or_else(|e| panic!("{}", e.detail));
+        let error = f
+            .service
+            .login("claude", "p1", &TaskCancellation::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "spawn_error");
+        assert_eq!(error.detail, format!("login session spawn error: {reason}"));
+    }
+}

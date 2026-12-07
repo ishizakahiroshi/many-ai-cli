@@ -10,6 +10,14 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Fixed
+
+- When signing in to a subscription profile failed to open its login session,
+  the error always said the wrapper did not register. It now says which way it
+  failed: the launch failed (with the reason the launcher gave), the session
+  did not register within 20 seconds, the request was cancelled, or the Hub was
+  shutting down.
+
 ## [0.13.0] - 2026-12-07
 
 ### Added
