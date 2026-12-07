@@ -18,6 +18,14 @@ Release artifacts are published at
   did not register within 20 seconds, the request was cancelled, or the Hub was
   shutting down.
 
+### Security
+
+- **CI and release builds use Bun 1.4.5.** Bun 1.4.5 is a security release
+  that updates lsquic, c-ares, SQLite, llhttp and BoringSSL, with fixes in
+  HTTP/3, TLS and DNS handling. The release jobs run `bun install` with Bun
+  before building the web assets embedded in every binary, so the pinned
+  version, the toolchain checks and the README toolchain table move to 1.4.5.
+
 ## [0.13.0] - 2026-12-07
 
 ### Added
