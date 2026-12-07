@@ -5,6 +5,7 @@ pub mod assets;
 pub mod auth;
 pub(crate) mod child_token;
 pub mod http;
+pub mod hub_proof;
 pub mod network;
 pub mod pin;
 pub mod router;

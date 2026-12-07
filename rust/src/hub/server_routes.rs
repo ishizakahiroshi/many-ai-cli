@@ -13,9 +13,10 @@ pub fn methods(path: &str) -> Option<&'static [&'static str]> {
     match path {
         "/api/servers" => Some(&["GET", "POST"]),
         "/api/servers/connect/status" => Some(&["GET"]),
-        "/api/servers/connect" | "/api/servers/disconnect" | "/api/profiles/fetch" => {
-            Some(&["POST"])
-        }
+        "/api/servers/connect"
+        | "/api/servers/disconnect"
+        | "/api/servers/open"
+        | "/api/profiles/fetch" => Some(&["POST"]),
         _ => None,
     }
 }
@@ -80,6 +81,13 @@ impl ServerHttp {
                 }
                 ("/api/servers/connect/status", "GET") => {
                     Ok(Response::json(200, &self.manager.status().await))
+                }
+                // The address of a running connection is made when it is
+                // opened, after its port is checked to be this user's (K18).
+                ("/api/servers/open", "POST") => {
+                    let body: ConnectRequest = decode_json(request).map_err(decode_error)?;
+                    let url = self.manager.open_url(body.name.trim()).await?;
+                    Ok(Response::json(200, &json!({"ok":true,"url":url})).no_store())
                 }
                 ("/api/profiles/fetch", "POST") => {
                     let mut body: crate::launcher::FetchParams = decode_json(request).map_err(decode_error)?;
@@ -178,6 +186,80 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(value["error"], "invalid_profile");
         assert_eq!(manager.status().await["status"], "idle");
+        manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn audit_k18_the_server_screen_opens_a_connection_with_a_launch_code_made_when_opened() {
+        // A stand-in for the forwarded Hub on a port this test (this OS user) holds.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Cancellation::default();
+        let stopped = stop.clone();
+        let hub = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(axum::routing::any(
+                |request: axum::extract::Request| async move {
+                    if request.uri().path() == "/api/auth/launch-code" {
+                        r#"{"code":"beef5678","expires_in":60}"#
+                    } else {
+                        "{}"
+                    }
+                },
+            ));
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move { stopped.cancelled().await })
+                .await
+                .unwrap();
+        });
+        let root = tempfile::tempdir().unwrap();
+        let installed = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::trial(root.path(), 49318, installed.path()).unwrap();
+        let store = LauncherStore::open(paths.clone()).unwrap();
+        store
+            .register_active(
+                "remote",
+                &format!(
+                    "http://127.0.0.1:{port}/?token=synthetic-servers-token&via=ssh#local=ab12"
+                ),
+            )
+            .unwrap();
+        let manager =
+            ConnectionManager::new(store, ConnectorConfig::new(paths, root.path().into()));
+        let http = ServerHttp::new(manager.clone());
+        let cancel = Cancellation::default();
+        let list = http
+            .handle_authenticated(
+                &Request {
+                    method: "GET".into(),
+                    path: "/api/servers".into(),
+                    ..Default::default()
+                },
+                &cancel,
+            )
+            .await;
+        let text = String::from_utf8(list.body).unwrap();
+        assert!(!text.contains("synthetic-servers-token"), "{text}");
+        assert!(!text.contains("ab12"), "{text}");
+        let open = |name: &'static str| Request {
+            method: "POST".into(),
+            path: "/api/servers/open".into(),
+            body: format!(r#"{{"name":"{name}"}}"#).into_bytes(),
+            ..Default::default()
+        };
+        let response = http.handle_authenticated(&open(" remote "), &cancel).await;
+        assert_eq!(response.status, 200);
+        let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            value["url"],
+            format!("http://127.0.0.1:{port}/?launch=beef5678&via=ssh")
+        );
+        // Once the forward ends, there is nothing to open.
+        stop.cancel();
+        hub.await.unwrap();
+        let response = http.handle_authenticated(&open("remote"), &cancel).await;
+        assert_eq!(response.status, 404);
+        let value: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(value["error"], "not_active");
         manager.close_all().await;
     }
 }

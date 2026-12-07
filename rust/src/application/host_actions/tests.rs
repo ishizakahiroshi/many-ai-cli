@@ -145,8 +145,100 @@ fn fixed_windows_picker_scripts_preserve_owner_dialog_and_exact_executable_filte
     );
     assert_eq!(
         terminal_description("synthetic-terminal"),
-        "synthetic-terminal <dir>"
+        "synthetic-terminal (working directory: <dir>)"
     );
+}
+
+/// A folder whose name carries a statement after `;` that creates `marker`
+/// in the current folder, as a repository author can name one (audit K03).
+fn statement_folder(root: &Path, marker: &str) -> PathBuf {
+    let folder = root.join(format!("work;New-Item -ItemType File -Path {marker};#"));
+    std::fs::create_dir(&folder).unwrap();
+    folder
+}
+
+#[tokio::test]
+async fn audit_k03_a_configured_terminal_starts_in_the_folder_and_never_gets_it_as_an_argument() {
+    let root = tempfile::tempdir().unwrap();
+    let hub = root.path().join("hub");
+    std::fs::create_dir(&hub).unwrap();
+    let folder = statement_folder(root.path(), "k03-marker");
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let native = NativeHostDispatch::new(
+        RuntimePaths::production(root.path()).unwrap(),
+        hub.clone(),
+        synthetic_environment(root.path()),
+        owner.handle(),
+    )
+    .unwrap();
+    // Any program the user names; this test binary stands in, unstarted.
+    let app = std::env::current_exe().unwrap();
+    let command = native.terminal_in(app.to_str().unwrap(), &folder).unwrap();
+    assert_eq!(command.get_args().count(), 0);
+    assert_eq!(command.get_current_dir(), Some(folder.as_path()));
+    assert!(
+        command
+            .get_envs()
+            .all(|(_, value)| value.is_none_or(|value| value != folder.as_os_str())),
+        "the folder is not passed in the environment either"
+    );
+}
+
+/// Windows PowerShell 5.1 reads arguments after its options as a command
+/// (`-Command`). Started the way the Hub starts a configured terminal app, it
+/// must create no file from a folder's name.
+#[cfg(windows)]
+#[tokio::test]
+async fn audit_k03_windows_powershell_as_the_terminal_app_runs_nothing_from_the_folder_name() {
+    let root = tempfile::tempdir().unwrap();
+    let hub = root.path().join("hub");
+    std::fs::create_dir(&hub).unwrap();
+    let folder = statement_folder(root.path(), "k03-marker");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system directory"));
+    let mut environment = synthetic_environment(root.path());
+    environment.extend([
+        format!(
+            "PATH={};{}",
+            system
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .display(),
+            system.join("System32").display()
+        ),
+        format!("APPDATA={}", root.path().display()),
+        format!("LOCALAPPDATA={}", root.path().display()),
+    ]);
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let native = NativeHostDispatch::new(
+        RuntimePaths::production(root.path()).unwrap(),
+        hub.clone(),
+        environment,
+        owner.handle(),
+    )
+    .unwrap();
+    let mut child = native
+        .terminal_in("powershell.exe", &folder)
+        .unwrap()
+        .spawn()
+        .unwrap();
+    // Harness bound only: the stdin the Hub gives it is empty, so it ends.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for place in [&hub, &folder, &root.path().to_path_buf()] {
+        assert!(
+            !place.join("k03-marker").exists(),
+            "PowerShell ran a statement from the folder name in {}",
+            place.display()
+        );
+    }
 }
 
 /// Windows Terminal starts another command at every `;` that matches

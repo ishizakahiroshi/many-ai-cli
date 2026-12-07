@@ -100,10 +100,46 @@ impl ConnectionManager {
                 .map(|connection| ActiveResponse {
                     owned: connection.pid == i64::from(std::process::id())
                         && state.connections.contains_key(&connection.profile),
-                    connection,
+                    // A screen keeps this list for as long as it stays open.
+                    // It gets neither the token nor the local proof (K18):
+                    // opening goes through `open_url` at that moment.
+                    connection: ActiveConnection {
+                        hub_url: super::network::display_url(&connection.hub_url),
+                        ..connection
+                    },
                 })
                 .collect(),
         })
+    }
+    /// The address to open the active connection `name` with, made when it is
+    /// opened (audit K18). The registry is read again, and a record is kept
+    /// only while its forwarded port is held by this OS user
+    /// (`active_pruned`). The token is then traded through that port for a
+    /// one-time launch code, and left out when that cannot be done
+    /// (`browser_url`, which checks the port's owner once more just before it
+    /// sends the token). The answer carries neither the token nor the proof.
+    pub async fn open_url(&self, name: &str) -> Result<String, LauncherError> {
+        if name.is_empty() {
+            return Err(LauncherError::new(400, "bad_request", "name is required"));
+        }
+        let active = self
+            .store
+            .active_pruned()
+            .await
+            .map_err(|e| LauncherError::new(500, "active_failed", e.to_string()))?;
+        let owned = self.owns(name).await;
+        let record = select_active_connection(&active, name, owned).ok_or_else(|| {
+            LauncherError::new(
+                404,
+                "not_active",
+                format!("profile {} is not connected", super::quote(name)),
+            )
+        })?;
+        let url = super::network::display_url(&super::network::browser_url(&record.hub_url).await);
+        if url.is_empty() {
+            return Err(LauncherError::new(500, "invalid_url", "invalid Hub URL"));
+        }
+        Ok(url)
     }
     pub async fn replace_profiles(
         &self,
@@ -192,7 +228,8 @@ impl ConnectionManager {
             (Some(name), None) => json!({"ok":true,"status":"connecting","name":name}),
             (_, Some(Err(error))) => json!({"ok":false,"status":"error","error":error}),
             (_, Some(Ok(url))) => {
-                json!({"ok":true,"status":"connected","hub_url":super::network::without_local_proof(url)})
+                // Shown, not opened: a screen opens the Hub through `open_url`.
+                json!({"ok":true,"status":"connected","hub_url":super::network::display_url(url)})
             }
         }
     }
@@ -541,6 +578,33 @@ mod assurance_tests {
         launcher::{ProfilesFile, UiServer},
     };
     use axum::{Router, extract::Request as HttpRequest, routing::any};
+
+    #[tokio::test]
+    async fn audit_k18_connect_status_shows_the_address_without_the_token_or_proof() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("candidate");
+        let installed = temporary.path().join("installed");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&installed).unwrap();
+        let store =
+            LauncherStore::open(RuntimePaths::trial(&root, 49001, &installed).unwrap()).unwrap();
+        let manager = ConnectionManager::new(
+            store.clone(),
+            ConnectorConfig::new(store.paths.clone(), temporary.path().into()),
+        );
+        {
+            let mut state = manager.state.lock().await;
+            state.request = Some("remote".into());
+            state.result = Some(Ok(
+                "http://127.0.0.1:47777/?token=synthetic-status-token&via=ssh#local=ab12".into(),
+            ));
+        }
+        let status = manager.status().await;
+        assert_eq!(status["status"], "connected");
+        // The screens poll this; they open the Hub through `open_url`.
+        assert_eq!(status["hub_url"], "http://127.0.0.1:47777/?via=ssh");
+        manager.close_all().await;
+    }
 
     #[tokio::test]
     async fn launcher_unowned_disconnect_keeps_registry_and_owned_cancellation_untouched() {

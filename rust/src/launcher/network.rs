@@ -57,6 +57,30 @@ pub fn with_local_proof(hub_url: &str, proof: Option<&str>) -> String {
 pub fn without_local_proof(hub_url: &str) -> String {
     with_local_proof(hub_url, None)
 }
+/// `hub_url` with neither the token nor the proof: all a screen may keep about
+/// a connection (audit K18). A screen that opens the Hub asks for the address
+/// at that moment instead ([`browser_url`] through the connection manager), so
+/// a list read earlier cannot send the token to whoever holds the port later.
+/// An address that does not parse is shown as nothing.
+pub fn display_url(hub_url: &str) -> String {
+    let Ok(mut url) = url::Url::parse(hub_url) else {
+        return String::new();
+    };
+    url.set_fragment(None);
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| key != "token")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.set_query(None);
+    if !pairs.is_empty() {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in &pairs {
+            query.append_pair(key, value);
+        }
+    }
+    url.into()
+}
 fn proof_headers(proof: Option<&str>) -> reqwest::header::HeaderMap {
     crate::application::hub_runtime::local_proof_headers(proof)
 }

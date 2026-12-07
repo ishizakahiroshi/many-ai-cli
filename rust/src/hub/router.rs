@@ -227,6 +227,11 @@ impl ServiceRouter {
             auth::require_host(request, config, port)?;
             return auth::require_origin(request, config, port);
         }
+        if request.path == super::hub_proof::PATH {
+            // Asked before the page sends anything secret (audit K06).
+            super::http::require_method(request, &["GET"])?;
+            return auth::require_host(request, config, port);
+        }
         if request.path == "/api/auth/launch" {
             // The launch code stands in for the token here (U04).
             super::http::require_method(request, &["POST"])?;
@@ -1576,6 +1581,15 @@ impl ServiceRouter {
                 .and_then(|_| auth::require_origin(request, config, port));
             match guard {
                 Ok(()) => self.auth.launch(request, config, self.bound_port, now),
+                Err(error) => error,
+            }
+        } else if request.path == super::hub_proof::PATH {
+            // No credential: the page asks this before it sends one (audit K06).
+            // The port is the listener's own, never the Host header's.
+            match super::http::require_method(request, &["GET"])
+                .and_then(|_| auth::require_host(request, config, port))
+            {
+                Ok(()) => super::hub_proof::answer(request, &config.token, self.bound_port),
                 Err(error) => error,
             }
         } else {

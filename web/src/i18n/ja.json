@@ -590,7 +590,7 @@
   "settings_ntfy_event_done": "タスク完了",
   "settings_ntfy_include_body": "通知本文",
   "settings_ntfy_include_body_label": "本文を含める",
-  "settings_ntfy_include_body_note": "既定では件名のみ送ります。有効にすると承認質問文・完了サマリーが外部サービスへ送られます（送信前にシークレットはマスクされます）。",
+  "settings_ntfy_include_body_note": "既定では件名のみ送ります。有効にすると承認質問文・完了サマリーの先頭（200 バイトまで）が外部サービスへ送られます。よくある形のシークレット（API キー・トークン・パスワード・認証ヘッダーなど）は送信前に伏せますが、すべての形を見分けられるわけではありません。秘密を扱う作業では有効にしないでください。",
   "settings_ntfy_action_links_note": "ntfy の承認待ちの通知には、Hub token も PIN も無しに 120 秒だけ承認・却下できる Approve と Reject のボタンが付きます（危険度が高い承認は Reject だけ）。通知を他人に見せないでください。送り先が http の場合は Open ボタンだけになります。",
   "signed_out_title": "このブラウザは Hub にサインインしていません。",
   "signed_out_body": "many-ai-cli（またはタスクバーの小さい窓）からダッシュボードを開くか、?token= の付いた Hub の URL を一度開いてください。その URL の QR コードは、設定の「モバイル接続」に出ます。",
@@ -2685,5 +2685,8 @@
   "headless_billing_invalid": "API キーの課金は、実行モード「画面なし」・取り出し方・0 より大きくその取り出し方の上限以下の金額がそろったときだけ選べます。",
   "headless_billing_budget_max": "{max} USD まで（この取り出し方に書いた上限）",
   "headless_billing_profile_changed": "この画面を開いた後に取り出し方の設定が変わりました。まだ何も起動していません。閉じると今の内容で開き直すので、確かめてから承認してください。",
-  "headless_billing_refused": "起動していません: {detail}"
+  "headless_billing_refused": "起動していません: {detail}",
+  "hub_proof_failed": "このポートの相手が自分の Hub だと確かめられなかったので、サインインの情報を送りませんでした。別のプログラムが Hub のポートを使っているか、全アクセス失効で token が変わった可能性があります。Hub を起動してから、many-ai-cli（またはタスクバーの小さい窓）からダッシュボードを開き直してください。",
+  "hub_proof_request_blocked": "送っていません: このポートの相手が自分の Hub だと確かめられませんでした。",
+  "server_open_failed": "接続先を開けませんでした"
 }

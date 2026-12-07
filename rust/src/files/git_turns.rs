@@ -731,24 +731,51 @@ impl<'a> Git<'a> {
             let index = git_index_path(&dir, "index")
                 .map_err(|_| "Git cannot represent the private index path".to_owned())?;
             let env = BTreeMap::from([("GIT_INDEX_FILE".into(), Some(index.as_os_str().into()))]);
-            let head = self
+            // One tree for both reads below, so a commit in between cannot
+            // bring in a submodule the second read did not list.
+            let head = match self
                 .run(root, &["rev-parse", "--verify", "HEAD^{tree}"])
                 .await
-                .is_ok();
+            {
+                Ok(tree) if valid_revision(tree.trim()) => Some(tree.trim().to_owned()),
+                Ok(_) => return Err("git rev-parse returned an invalid tree id".into()),
+                Err(_) => None,
+            };
             self.env(
                 root,
-                &if head {
-                    vec!["read-tree", "HEAD"]
-                } else {
-                    vec!["read-tree", "--empty"]
+                &match &head {
+                    Some(tree) => vec!["read-tree", tree.as_str()],
+                    None => vec!["read-tree", "--empty"],
                 },
                 env.clone(),
                 false,
                 false,
             )
             .await?;
-            self.env(root, &["add", "-A", "--", "."], env.clone(), false, false)
-                .await?;
+            // Audit K02: `add` looks inside every submodule it is given whose
+            // checked-out commit did not change, through a Git started there
+            // that reads the submodule's own config (a clean filter it names
+            // runs). `add` has no option against that, so the submodules stay
+            // out of it and keep HEAD's commit in the snapshot. A repository
+            // nested in the work tree that HEAD does not have is added without
+            // looking inside it.
+            let submodules = match &head {
+                Some(tree) => self.submodules(root, tree).await?,
+                None => Vec::new(),
+            };
+            let mut add = vec!["add".to_owned(), "-A".into(), "--".into(), ".".into()];
+            add.extend(
+                submodules
+                    .iter()
+                    .map(|path| format!(":(exclude,literal){path}")),
+            );
+            let mut add_env = env.clone();
+            if !submodules.is_empty() {
+                // Pathspec magic must stay on for the exclusions to exclude.
+                add_env.insert("GIT_LITERAL_PATHSPECS".into(), None);
+            }
+            let add: Vec<&str> = add.iter().map(String::as_str).collect();
+            self.env(root, &add, add_env, false, false).await?;
             let out = self.env(root, &["write-tree"], env, false, false).await?;
             let tree = out.trim();
             if !valid_revision(tree) {
@@ -763,6 +790,31 @@ impl<'a> Git<'a> {
             return Err(super::super::io_error(e, "snapshot_cleanup_failed"));
         }
         result.map_err(command_error)
+    }
+    /// The paths of the submodules (gitlinks) in `tree`, as Git spells them
+    /// from the repository root. `-d` leaves files out of the listing.
+    async fn submodules(
+        &self,
+        root: &Path,
+        tree: &str,
+    ) -> std::result::Result<Vec<String>, String> {
+        let listed = self.run(root, &["ls-tree", "-r", "-d", "-z", tree]).await?;
+        let mut paths = Vec::new();
+        for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+            let (meta, path) = entry
+                .split_once('\t')
+                .ok_or_else(|| "git ls-tree returned an unreadable entry".to_owned())?;
+            if !meta.starts_with("160000 ") {
+                continue;
+            }
+            // A name that is not UTF-8 arrives changed and would exclude
+            // nothing: no snapshot rather than one that looks inside.
+            if path.is_empty() || path.contains(char::REPLACEMENT_CHARACTER) {
+                return Err("git ls-tree returned a submodule path that is not UTF-8".into());
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(paths)
     }
 }
 const OPEN: &str = "[MANY-AI-CLI-COMMIT]";

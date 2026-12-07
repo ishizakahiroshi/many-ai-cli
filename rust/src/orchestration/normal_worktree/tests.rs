@@ -7,6 +7,8 @@ use tempfile::TempDir;
 struct Fixture {
     root: PathBuf,
     lifecycle: NormalWorktreeLifecycle,
+    git_executable: PathBuf,
+    git_env: BTreeMap<OsString, Option<OsString>>,
     // Last: fields drop in this order, and on Windows the folder cannot be
     // removed while a field above still holds a file inside it.
     _root: TempDir,
@@ -69,13 +71,59 @@ impl Fixture {
             .map(|path| path.join(if cfg!(windows) { "git.exe" } else { "git" }))
             .find(|path| path.is_file())
             .expect("functional normal-worktree fixtures require Git on PATH");
-        let lifecycle =
-            NormalWorktreeLifecycle::new(root.clone(), WorktreeGit::new(executable, env));
+        let lifecycle = NormalWorktreeLifecycle::new(
+            root.clone(),
+            WorktreeGit::new(executable.clone(), env.clone()),
+        );
         Self {
             _root: temp,
             root,
             lifecycle,
+            git_executable: executable,
+            git_env: env,
         }
+    }
+    /// Git run as the user's own action (their own Git, or the Git tab's
+    /// fetch, pull or push): the transport between the synthetic clones. The
+    /// Hub's own Git allows no transport (audit K01), so `git` below cannot
+    /// stand in for it.
+    async fn user_run(&self, cwd: &Path, argv: &[&str]) -> Result<String, String> {
+        let plan = crate::process::git::GitCommand {
+            executable: self.git_executable.clone(),
+            args: [
+                vec![OsString::from("-C"), cwd.as_os_str().to_owned()],
+                args(argv),
+            ]
+            .concat(),
+            cwd: self.root.clone(),
+            env: self.git_env.clone(),
+            stdin: Vec::new(),
+            timeout: Duration::from_secs(10),
+            output_cap: usize::MAX,
+            pipe_drain_timeout: Duration::from_secs(1),
+            user_action: true,
+        }
+        .plan()
+        .map_err(|error| error.to_string())?;
+        let output = crate::process::run_capped(&plan, &Cancellation::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match output.outcome {
+            ExitOutcome::Exited { code: Some(0), .. } => Ok(text),
+            outcome => Err(format!("{outcome:?}: {text}")),
+        }
+    }
+    async fn user_git(&self, cwd: &Path, argv: &[&str]) -> String {
+        self.user_run(cwd, argv)
+            .await
+            .unwrap_or_else(|error| panic!("synthetic user Git {argv:?}: {error}"))
+            .trim()
+            .to_owned()
     }
     async fn git(&self, cwd: &Path, argv: &[&str]) -> String {
         self.lifecycle
@@ -138,10 +186,10 @@ impl Fixture {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         )
         .await;
-        self.git(&repo, &["push", "-q", "-u", "origin", "develop"])
+        self.user_git(&repo, &["push", "-q", "-u", "origin", "develop"])
             .await;
         let other = self.root.join(format!("{name}-other"));
-        self.git(
+        self.user_git(
             &self.root,
             &[
                 "clone",
@@ -168,7 +216,7 @@ impl Fixture {
     /// Commit, then publish the branch the way a session pushes its work.
     async fn publish(&self, tree: &NormalWorktree, file: &str) {
         self.commit(tree, file).await;
-        self.git(
+        self.user_git(
             Path::new(&tree.path),
             &["push", "-q", "origin", &tree.branch],
         )
@@ -177,7 +225,8 @@ impl Fixture {
     /// A merge commit on origin's develop, made in the other clone, so this
     /// clone's local develop and its `origin/develop` both stay behind.
     async fn merge_on_origin(&self, tracked: &Tracked, branch: &str) {
-        self.git(&tracked.other, &["fetch", "-q", "origin"]).await;
+        self.user_git(&tracked.other, &["fetch", "-q", "origin"])
+            .await;
         self.git(
             &tracked.other,
             &[
@@ -190,7 +239,7 @@ impl Fixture {
             ],
         )
         .await;
-        self.git(&tracked.other, &["push", "-q", "origin", "develop"])
+        self.user_git(&tracked.other, &["push", "-q", "origin", "develop"])
             .await;
     }
     async fn is_ancestor(&self, repo: &Path, branch: &str, target: &str) -> bool {
@@ -682,7 +731,7 @@ async fn upstream_merge_removes_the_tree_once_fetched_while_local_develop_stays_
     );
     assert!(Path::new(&tree.path).is_dir());
     // The user's own fetch (the Git tab, or their Git).
-    f.git(&t.repo, &["fetch", "-q", "origin"]).await;
+    f.user_git(&t.repo, &["fetch", "-q", "origin"]).await;
     f.lifecycle.cleanup(&tree, "delete").await.unwrap();
     assert!(!Path::new(&tree.path).exists());
     assert_eq!(f.git(&t.repo, &["rev-parse", "develop"]).await, develop);
@@ -715,7 +764,7 @@ async fn merged_after_close_is_removed_by_the_startup_recheck() {
     f.merge_on_origin(&t, &tree.branch).await;
     // Merged on the remote only: still listed until the user fetches.
     assert_eq!(f.recheck(&store).await.retained, 1);
-    f.git(&t.repo, &["fetch", "-q", "origin"]).await;
+    f.user_git(&t.repo, &["fetch", "-q", "origin"]).await;
     assert_eq!(
         f.recheck(&store).await,
         RecheckReport {
@@ -807,7 +856,7 @@ async fn audit_n11_cleanup_never_fetches_so_the_remotes_programs_do_not_run() {
     assert!(Path::new(&tree.path).is_dir());
     assert_eq!(store.load().unwrap().len(), 1);
     assert!(!marker.exists(), "cleanup ran the remote's upload-pack");
-    // Control: a fetch in the same parent runs it.
+    // Even a fetch through the Hub's own Git starts no transport (audit K01).
     let fetched = f
         .lifecycle
         .run(
@@ -818,6 +867,13 @@ async fn audit_n11_cleanup_never_fetches_so_the_remotes_programs_do_not_run() {
         )
         .await;
     assert!(fetched.is_err());
+    assert!(!marker.exists(), "the Hub's own fetch ran upload-pack");
+    // Control: the user's own fetch in the same parent runs it.
+    assert!(
+        f.user_run(&t.repo, &["fetch", "-q", "origin"])
+            .await
+            .is_err()
+    );
     assert!(marker.exists(), "upload-pack control");
 }
 
@@ -881,7 +937,7 @@ async fn every_record_of_a_parent_is_judged_against_the_fetched_upstream() {
     f.publish(&second, "second.txt").await;
     f.merge_on_origin(&t, &first.branch).await;
     f.merge_on_origin(&t, &second.branch).await;
-    f.git(&t.repo, &["fetch", "-q", "origin"]).await;
+    f.user_git(&t.repo, &["fetch", "-q", "origin"]).await;
     let store = f.store();
     store.remember(&first).unwrap();
     store.remember(&second).unwrap();

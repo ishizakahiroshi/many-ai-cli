@@ -121,6 +121,17 @@ impl NativeHostDispatch {
         args: Argv,
         extra: Option<(&str, &std::ffi::OsStr)>,
     ) -> io::Result<()> {
+        let command = self.detached_command(name, args, extra, &self.cwd)?;
+        spawn_detached(command)
+    }
+    /// The command `start_detached` starts, in `directory`.
+    fn detached_command(
+        &self,
+        name: &str,
+        args: Argv,
+        extra: Option<(&str, &std::ffi::OsStr)>,
+        directory: &Path,
+    ) -> io::Result<Command> {
         let executable = self.lookup(name)?;
         #[cfg(windows)]
         {
@@ -131,14 +142,6 @@ impl NativeHostDispatch {
                 return Err(io::Error::from_raw_os_error(193));
             }
         }
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<std::process::Child>(1);
-        std::thread::Builder::new()
-            .name("many-ai-host-reaper".into())
-            .spawn(move || {
-                if let Ok(mut child) = receiver.recv() {
-                    let _ = child.wait();
-                }
-            })?;
         let mut cmd = Command::new(executable);
         match args {
             Argv::Quoted(args) => {
@@ -150,7 +153,7 @@ impl NativeHostDispatch {
                 cmd.raw_arg(raw);
             }
         }
-        cmd.current_dir(&self.cwd)
+        cmd.current_dir(directory)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -163,11 +166,15 @@ impl NativeHostDispatch {
         if let Some((key, value)) = extra {
             cmd.env(key, value);
         }
-        let child = cmd.spawn()?;
-        sender
-            .send(child)
-            .map_err(|_| io::Error::other("host dispatch reaper ended"))?;
-        Ok(())
+        Ok(cmd)
+    }
+    /// A terminal app started in `folder` (audit K03). The folder is its
+    /// working directory and never an argument: what a program does with an
+    /// argument is its own choice, and Windows PowerShell 5.1 runs it as a
+    /// command, so a `;` in a folder name started a command of the folder
+    /// author's choosing. Every terminal starts in its working directory.
+    fn terminal_in(&self, app: &str, folder: &Path) -> io::Result<Command> {
+        self.detached_command(app, Argv::Quoted(Vec::new()), None, folder)
     }
     #[cfg(not(windows))]
     fn linux_open(&self, path: &Path) -> io::Result<()> {
@@ -266,7 +273,7 @@ impl HostDispatch for NativeHostDispatch {
             if is_windows_terminal(app) {
                 return self.detached(app, vec!["-d".into(), wt_directory(path)]);
             }
-            return self.detached(app, vec![path.as_os_str().to_owned()]);
+            return spawn_detached(self.terminal_in(app, path)?);
         }
         #[cfg(windows)]
         {
@@ -300,14 +307,32 @@ impl HostDispatch for NativeHostDispatch {
                 return self.detached("open", macos_open_args(kind, path));
             }
             match kind {
+                // What the emulator behind this name does with an argument
+                // varies (xterm runs it as the program), so it gets none.
                 OpenKind::Terminal => {
-                    self.detached("x-terminal-emulator", vec![path.as_os_str().to_owned()])
+                    spawn_detached(self.terminal_in("x-terminal-emulator", path)?)
                 }
                 OpenKind::Reveal => self.linux_open(path.parent().unwrap_or(Path::new("."))),
                 _ => self.linux_open(path),
             }
         }
     }
+}
+/// Starts `command` with its own OS lifetime; a thread only reaps it.
+fn spawn_detached(mut command: Command) -> io::Result<()> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<std::process::Child>(1);
+    std::thread::Builder::new()
+        .name("many-ai-host-reaper".into())
+        .spawn(move || {
+            if let Ok(mut child) = receiver.recv() {
+                let _ = child.wait();
+            }
+        })?;
+    let child = command.spawn()?;
+    sender
+        .send(child)
+        .map_err(|_| io::Error::other("host dispatch reaper ended"))?;
+    Ok(())
 }
 /// Retained effect work owns the picker even after its HTTP observer disappears.
 async fn pick_owned(plan: ProcessPlan, tasks: &HubTaskHandle) -> io::Result<String> {
@@ -438,14 +463,14 @@ pub fn terminal_description(app: &str) -> String {
         if is_windows_terminal(app) {
             return format!("{app} -d <dir>");
         }
-        return format!("{app} <dir>");
+        return format!("{app} (working directory: <dir>)");
     }
     if cfg!(windows) {
         "wt.exe -d <dir> (fallback: PowerShell with the directory passed as a literal environment value)".into()
     } else if cfg!(target_os = "macos") {
         "open -a Terminal <dir>".into()
     } else {
-        "x-terminal-emulator <dir>".into()
+        "x-terminal-emulator (working directory: <dir>)".into()
     }
 }
 #[cfg(test)]

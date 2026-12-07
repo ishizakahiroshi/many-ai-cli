@@ -386,6 +386,7 @@ many-ai-cli-launcher.exe --ui
 - Forward chỉ local `127.0.0.1`↔`127.0.0.1` (không `-g` / `GatewayPorts`)  
 - Không lưu password / passphrase; bắt buộc key auth  
 - Token từ `token_command` chỉ dùng phiên hiện tại, **không** ghi vào `launcher-profiles.yaml`  
+- Danh sách kết nối trong màn hình chọn **không** chứa token; khi bấm Open, launcher xin Hub một mã khởi chạy dùng một lần  
 
 Chi tiết schema: struct `Profile` trong [internal/launcher/profile.go](internal/launcher/profile.go); luồng kết nối: [internal/launcher/connect.go](internal/launcher/connect.go).
 

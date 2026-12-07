@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "399da55bbaeeccf8f2a5d6630b4ac742d534ee74",
+    "commit": "a0f48cdb172856a44070ff78cac9412e24a674b2",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2187,
-    "analyzed": 1723,
+    "discovered": 2191,
+    "analyzed": 1727,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 447,
@@ -31600,6 +31600,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/hub/hub_proof.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "`GET /api/hub-proof`: lets an open dashboard confirm that the server on its"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/hub/icon_routes.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -33845,7 +33874,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Authenticated five-route selection UI using the frozen embedded HTML."
+          "value": "Authenticated six-route selection UI using the frozen embedded HTML."
         },
         "authentication": {
           "state": "not_configured"
@@ -51125,6 +51154,10 @@
       "unresolved": [
         {
           "code": "dynamic_endpoint",
+          "detail": "the address of this request is a run-time value: url"
+        },
+        {
+          "code": "dynamic_endpoint",
           "detail": "the address of this request is a run-time value: path"
         }
       ]
@@ -53348,7 +53381,67 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/hub-proof.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/input-icon-position.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/launcher-open.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -53949,6 +54042,36 @@
     },
     {
       "path": "web/tests/save-leftover-notice.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/server-modal-open.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

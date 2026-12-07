@@ -147,6 +147,7 @@ pub fn classify_risk(command: &str) -> &'static str {
         || FIND_EFFECT.is_match(&value)
         || GIT_OUTPUT.is_match(&value)
         || EXTERNAL.is_match(&value)
+        || names_network_device(&value)
         || ["$(", "`", "<(", "=(", "@("]
             .iter()
             .any(|s| value.contains(s))
@@ -172,7 +173,9 @@ pub fn classify_risk(command: &str) -> &'static str {
     ];
     // Audit N07: `split_segments` only knows plain quoting. Low is an allowlist:
     // anything it cannot be sure to cut the way the shell does is not low.
-    if !plain_shell(&value) {
+    // Audit K10: nor a blank bash keeps inside a word, read on the text before
+    // `trim`; without one, every blank left below is a space.
+    if !plain_shell(&value) || has_ambiguous_blank(command) {
         return "mid";
     }
     // Audit U3-S1: the option patterns above read the text as written, but the
@@ -192,6 +195,7 @@ pub fn classify_risk(command: &str) -> &'static str {
         || FIND_EFFECT.is_match(&words.text)
         || GIT_OUTPUT.is_match(&words.text)
         || EXTERNAL.is_match(&words.text)
+        || names_network_device(&words.text)
     {
         return "mid";
     }
@@ -258,6 +262,22 @@ fn plain_shell(value: &str) -> bool {
     }
     quote == 0
 }
+/// Audit K10: whether the text holds a blank that `char::is_whitespace` (so
+/// `trim`, `split_whitespace` and the word checks here) reads as a word break
+/// but bash does not: U+00A0, U+3000 and the other Unicode blanks, and VT, FF
+/// and CR. bash splits words only at space, tab and line feed.
+pub(crate) fn has_ambiguous_blank(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t' | '\n'))
+}
+/// Audit K12: bash opens a TCP or UDP connection, with a name lookup, for a
+/// redirection to or from `/dev/tcp/HOST/PORT` or `/dev/udp/HOST/PORT`. Read in
+/// any case, on the text as written and on the words after quote removal.
+pub(crate) fn names_network_device(text: &str) -> bool {
+    text.as_bytes().windows(8).any(|window| {
+        window.eq_ignore_ascii_case(b"/dev/tcp") || window.eq_ignore_ascii_case(b"/dev/udp")
+    })
+}
 /// The words of a command after POSIX quote removal (audit U3-S1), joined by one
 /// space, with `;`, `|`, `&` and redirection operators outside quotes kept as
 /// words of their own.
@@ -269,8 +289,10 @@ pub(crate) struct ShellWords {
     /// (`*`, `?`, `[` outside quotes) in a word that starts with `-` or at the
     /// start of a word can match a file named like an option, and a parameter
     /// expansion (`$@`, `$9`, `$name` outside single quotes) can be empty and
-    /// join the two halves of an option word, or hold one. The target of a
-    /// redirection (`>"$null"`) is not a word the program receives.
+    /// join the two halves of an option word, or hold one. The target of an
+    /// output redirection (`>"$null"`) is not a word the program receives. The
+    /// target of an input redirection is the file the shell opens, and with an
+    /// expansion or a glob it can be any file, `/dev/tcp/...` too (audit K12).
     pub(crate) unknown: bool,
 }
 /// Whether the character after a `$` (outside single quotes) starts an expansion.
@@ -317,13 +339,18 @@ pub(crate) fn shell_words(command: &str) -> ShellWords {
             self.text.push(c);
         }
     }
+    #[derive(Clone, Copy)]
+    enum Redirect {
+        Input,
+        Output,
+    }
     #[derive(Default)]
     struct Words {
         done: Vec<String>,
         segments: Vec<String>,
         current: Vec<String>,
         unknown: bool,
-        redirect_target: bool,
+        redirect_target: Option<Redirect>,
     }
     impl Words {
         fn finish(&mut self, word: &mut Word) {
@@ -331,11 +358,14 @@ pub(crate) fn shell_words(command: &str) -> ShellWords {
             if !word.started {
                 return;
             }
-            if !std::mem::take(&mut self.redirect_target)
-                && (word.expansion
-                    || word.leading_glob
-                    || (word.glob && word.text.starts_with('-')))
-            {
+            let unknown = match std::mem::take(&mut self.redirect_target) {
+                Some(Redirect::Output) => false,
+                Some(Redirect::Input) => word.expansion || word.glob,
+                None => {
+                    word.expansion || word.leading_glob || (word.glob && word.text.starts_with('-'))
+                }
+            };
+            if unknown {
                 self.unknown = true;
             }
             self.push(word.text);
@@ -345,7 +375,7 @@ pub(crate) fn shell_words(command: &str) -> ShellWords {
             self.current.push(text);
         }
         fn end_segment(&mut self) {
-            self.redirect_target = false;
+            self.redirect_target = None;
             let current = std::mem::take(&mut self.current);
             if !current.is_empty() {
                 self.segments.push(current.join(" "));
@@ -400,7 +430,8 @@ pub(crate) fn shell_words(command: &str) -> ShellWords {
             }
             '>' | '<' => {
                 // `2>` keeps the descriptor as its own word; the next word is
-                // where the output goes, not an argument.
+                // where the output goes (or the input comes from), not an
+                // argument.
                 out.finish(&mut word);
                 let mut operator = c.to_string();
                 while let Some(&n) = chars.peek() {
@@ -410,8 +441,12 @@ pub(crate) fn shell_words(command: &str) -> ShellWords {
                     operator.push(n);
                     chars.next();
                 }
+                out.redirect_target = Some(if operator.contains('>') {
+                    Redirect::Output
+                } else {
+                    Redirect::Input
+                });
                 out.push(operator);
-                out.redirect_target = true;
             }
             c if c.is_whitespace() => out.finish(&mut word),
             '$' => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   ASSET_TICKET_STORAGE_KEY, TOKEN_STORAGE_KEY, isHandheld, isLoopbackHost, keepsTokenInTabOnly,
@@ -157,13 +158,25 @@ async function bootDashboard(
   put('localStorage', lasting);
   put('sessionStorage', tab);
   put('fetch', async (url: string, init: RequestInit = {}) => {
-    sent.push({ url, authorization: new Headers(init.headers).get('Authorization') || '' });
+    sent.push({ url: url.split('?')[0], authorization: new Headers(init.headers).get('Authorization') || '' });
+    // 画面は token を送る前に、相手が同じ token を持つ Hub かを確かめる（監査 K06。hub-proof.test.ts）。
+    // ここでは Hub として答える（token は URL の値）。
+    if (url.startsWith('/api/hub-proof?')) {
+      const query = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+      const mac = createHmac('sha256', new URLSearchParams(search).get('token') || '')
+        .update(`many-ai-cli/hub-proof/v1\n${query.get('nonce')}\n47777\n${query.get('origin_port')}`)
+        .digest('hex');
+      return new Response(JSON.stringify({ ok: true, v: 1, hub_port: 47777, mac }), { status: 200 });
+    }
     return new Response(JSON.stringify({ ticket: '9999999999.synthetic-ticket' }), { status: 200 });
   });
   put('setInterval', () => 0);
   try {
     const util = await import(`../src/app/util.ts?case=${++utilCase}`);
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    for (let round = 0; round < 5; round++) {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
     return { token: util.token as string, tabOnly: util.tokenTabOnly as boolean, bar, sent };
   } finally {
     for (const [name, descriptor] of saved) {
@@ -181,7 +194,11 @@ describe('画面の起動', () => {
     expect(boot.token).toBe('synthetic-token');
     expect(boot.tabOnly).toBe(true);
     expect(boot.bar).toEqual(['/?via=ssh']);
-    expect(boot.sent).toEqual([{ url: '/api/asset-ticket', authorization: 'Bearer synthetic-token' }]);
+    // 確かめ（token を付けない）の後でだけ token を付けて送る（監査 K06）。
+    expect(boot.sent).toEqual([
+      { url: '/api/hub-proof', authorization: '' },
+      { url: '/api/asset-ticket', authorization: 'Bearer synthetic-token' },
+    ]);
     expect(tab.getItem(TOKEN_STORAGE_KEY)).toBe('synthetic-token');
     expect(tab.getItem(ASSET_TICKET_STORAGE_KEY)).toBe('9999999999.synthetic-ticket');
     expect(lasting.items.size).toBe(0);

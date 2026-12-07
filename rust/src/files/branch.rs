@@ -270,6 +270,9 @@ impl GitBranchSource for FilesService {
 
 impl FilesService {
     /// Changed files and line counts, and whether both Git answers arrived.
+    /// A submodule counts when its checked-out commit changed, not for changes
+    /// inside it: looking inside starts a Git there that reads the submodule's
+    /// own config (`process::git`, audit K02).
     async fn count_changes(&self, cwd: &str) -> ((i64, i64, i64), bool) {
         if cwd.trim().is_empty() {
             return ((0, 0, 0), false);
@@ -1066,11 +1069,16 @@ mod tests {
         assert_eq!(first.cwd, fixture.service.hub_cwd);
         let mut expected_env = fixture.service.git_environment.clone();
         expected_env.insert("GIT_OPTIONAL_LOCKS".into(), Some("0".into()));
+        // Audit K01: no lazy fetch, and no transport for an older Git.
+        expected_env.insert("GIT_NO_LAZY_FETCH".into(), Some("1".into()));
+        expected_env.insert("GIT_ALLOW_PROTOCOL".into(), Some("".into()));
         // Audit U13: the forced settings follow the fixture's own three.
         for (offset, (key, value)) in [
             ("core.fsmonitor", std::ffi::OsStr::new("false")),
             ("core.hooksPath", crate::process::git::no_hooks_path()),
             ("log.showSignature", std::ffi::OsStr::new("false")),
+            // Audit K02.
+            ("diff.submodule", std::ffi::OsStr::new("short")),
         ]
         .into_iter()
         .enumerate()
@@ -1084,7 +1092,7 @@ mod tests {
                 Some(value.into()),
             );
         }
-        expected_env.insert("GIT_CONFIG_COUNT".into(), Some("6".into()));
+        expected_env.insert("GIT_CONFIG_COUNT".into(), Some("7".into()));
         assert_eq!(first.env, expected_env);
         assert_eq!(first.output_cap, OUTPUT_CAP);
         assert_eq!(first.pipe_drain_timeout, LOOKUP_TIMEOUT);

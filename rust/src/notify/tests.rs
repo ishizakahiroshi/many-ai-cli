@@ -357,6 +357,139 @@ async fn production_runtime_retains_all_notification_delivery_paths() {
     }
 }
 
+/// Synthetic values only, built at run time so no scanner reads the test
+/// source as a credential.
+fn synthetic(seed: &str, len: usize) -> String {
+    seed.repeat(len / seed.len() + 1)[..len].to_owned()
+}
+
+#[test]
+fn audit_k16_outbound_body_hides_common_secret_forms_and_keeps_ordinary_text() {
+    let mixed = synthetic("Q7w9Ze3R", 36);
+    let lower = synthetic("q7w9ze3r", 36);
+    let curl = "curl";
+    // Forms the shared `mask_secrets` table leaves as they are.
+    let hidden = [
+        format!("echo npm_{mixed}"),
+        format!("GH_TOKEN={lower} gh release create v1"),
+        format!("GITHUB_TOKEN={lower}"),
+        format!("NPM_TOKEN={lower} npm publish"),
+        format!("TOKEN={lower}"),
+        format!("{curl} -H 'x-api-key: {lower}' https://synthetic.example"),
+        format!("{curl} -H 'Authorization: Basic {lower}'"),
+        format!("{curl} -H 'Authorization: token {lower}'"),
+        format!("eyJ{lower}.eyJ{lower}.{lower}"),
+        format!("gh auth login --token {lower}"),
+        format!("mysql --password {lower}"),
+        format!("stripe sk_{}_{mixed}", "live"),
+        format!(
+            "https://hooks.slack.com/services/T{}/B{}/{lower}",
+            "0".repeat(8),
+            "1".repeat(8)
+        ),
+        format!("{curl} -u synthetic:{lower} https://synthetic.example"),
+        format!(r#"{{"accessToken":"{lower}"}}"#),
+        format!("login with {mixed}"),
+    ];
+    for input in &hidden {
+        assert_ne!(mask_secrets(input), mask_outbound(input), "{input}");
+        let masked = mask_outbound(input);
+        assert!(
+            !masked.contains(&lower) && !masked.contains(&mixed),
+            "{masked}"
+        );
+        assert!(masked.contains("***"), "{masked}");
+    }
+    // The name, header, or URL prefix stays, so the notification still says
+    // what was hidden, and the marker is not split by another rule.
+    for (input, expected) in [
+        (
+            format!("GH_TOKEN={lower} gh release create v1"),
+            "GH_TOKEN=*** gh release create v1",
+        ),
+        (
+            format!("{curl} -H 'x-api-key: {lower}' https://synthetic.example"),
+            "curl -H 'x-api-key: ***' https://synthetic.example",
+        ),
+        (
+            format!("{curl} -H 'Authorization: Basic {lower}'"),
+            "curl -H 'Authorization: ***'",
+        ),
+        (
+            format!(
+                "https://hooks.slack.com/services/T{}/B/{lower}",
+                "0".repeat(8)
+            ),
+            "https://hooks.slack.com/services/***",
+        ),
+    ] {
+        assert_eq!(mask_outbound(&input), expected);
+    }
+    // Ordinary approval and completion text is sent as it is.
+    let ordinary = [
+        "cargo test --locked --offline --manifest-path rust/Cargo.toml -- notify::tests",
+        "Edit rust/src/hub/child_token.rs:157 and web/src/app/chat-normalize.ts:52",
+        "git commit -m 'fix: keep token counts' && git push -u origin develop",
+        "usage: input_tokens=1200 max_tokens: 4096 commit 3f2a9c1",
+        "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && ssh-add --key ~/.ssh/id_ed25519",
+        r"Read C:\work\example\docs\report_audit_app_whole-repo_2026-12-07.md",
+        "audit_u32_one_tap_links_go_only_to_an_https_ntfy_server TestApprovalSuppressionStateIsSingleSource",
+    ];
+    for input in ordinary {
+        assert_eq!(mask_outbound(input), input);
+    }
+    // Masking again changes nothing: no rule matches what another one wrote.
+    for input in hidden.iter().map(String::as_str).chain(ordinary) {
+        let once = mask_outbound(input);
+        assert_eq!(mask_outbound(&once), once, "{input}");
+    }
+}
+
+#[tokio::test]
+async fn audit_k16_ntfy_and_webhook_bodies_do_not_carry_common_secret_forms() {
+    let secret = synthetic("q7w9ze3r", 32);
+    let curl = "curl";
+    for backend in ["ntfy", "webhook"] {
+        let (manager, owner, state, cancel, server) = fixture(backend, 2, None).await;
+        assert!(
+            manager
+                .send_approval(ApprovalPayload {
+                    id: format!("k16-approval-{backend}"),
+                    session_id: 3,
+                    title: "approval".into(),
+                    body: format!(
+                        "{curl} -H 'x-api-key: {secret}' -H 'Authorization: Basic {secret}' https://synthetic.example"
+                    ),
+                    ..Default::default()
+                })
+                .unwrap()
+        );
+        assert!(
+            manager
+                .send_done(DonePayload {
+                    id: format!("k16-done-{backend}"),
+                    session_id: 3,
+                    title: "done".into(),
+                    summary: format!("Published with NPM_TOKEN={secret} and --token {secret}"),
+                    kind: "success".into(),
+                })
+                .unwrap()
+        );
+        owner.drain_effects().await;
+        {
+            let bodies = lock(&state.bodies);
+            assert_eq!(bodies.len(), 2, "{backend}");
+            for (_, body) in bodies.iter() {
+                let text = String::from_utf8_lossy(body);
+                assert!(!text.contains(&secret), "{backend}: {text}");
+                assert!(text.contains("***"), "{backend}: {text}");
+            }
+        }
+        cancel.cancel();
+        server.await.unwrap();
+    }
+}
+
 #[test]
 fn labels_actions_utf8_and_random_topics_follow_source_contract() {
     assert_eq!(kind_label(" needs_action "), "要判断");

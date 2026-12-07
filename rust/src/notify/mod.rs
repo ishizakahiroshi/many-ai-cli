@@ -6,11 +6,92 @@ use crate::{
     proto::{core::SessionError, time::Timestamp},
     storage::mask_secrets,
 };
+use regex::Regex;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
+
+/// Forms hidden on top of `mask_secrets` in a body that leaves the machine
+/// (audit K16). The shared table lists fixed prefixes only, and other callers
+/// compare its output with its input to refuse or keep a value, so it is not
+/// widened there. Here hiding too much only makes a notification harder to
+/// read, while a missed form reaches the notification service and anyone who
+/// reads the topic. Group 1, when present, is kept and the rest becomes `***`.
+static OUTBOUND_SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        // Fixed prefixes that `mask_secrets` does not list.
+        r"npm_[A-Za-z0-9]{20,}",
+        r"pypi-[A-Za-z0-9_\-]{20,}",
+        r"ya29\.[A-Za-z0-9_\-]{20,}",
+        r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}",
+        r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}",
+        r"whsec_[A-Za-z0-9]{20,}",
+        r"(?:xox[a-z]|xapp)-[A-Za-z0-9\-]{10,}",
+        r"(?:dop|doo|dor)_v1_[A-Za-z0-9]{20,}",
+        // JSON Web Token: base64url of a JSON header, then the payload.
+        r"eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}(?:\.[A-Za-z0-9_\-]*)?",
+        // Incoming webhook URLs carry their credential in the path.
+        r"(?i)(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_\-/]+",
+        r"(?i)(discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_\-/]+",
+        // An Authorization header, whatever its scheme (Basic, token, ...).
+        r#"(?i)((?:proxy-)?authorization["']?[\t ]*[:=][\t ]*["']?)(?:[A-Za-z][A-Za-z0-9_\-]*[\t ]+)?[^\t\n\f\r "',;]+"#,
+        // `NAME=value` / `name: value` / `"name":"value"` where the name ends
+        // in a secret word (GH_TOKEN, x-api-key, client_secret, Set-Cookie).
+        // A value starting with `:` or `=` is a path (`a::b`) or `==`.
+        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|pwd|credentials?|cookie|key|auth|signature|sig)["']?[\t ]*[:=][\t ]*["']?)[^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*"#,
+        // `--token value` / `--password value`. A value that looks like a
+        // path, a variable, a redirection, or the next option is kept.
+        r#"(?i)((?:^|[\t "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+["']?)[^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]*"#,
+        // `-u user:password` / `--user=user:password` (curl and similar).
+        r#"((?:^|[\t ])(?:-u|--user)(?:[\t ]+|=)["']?[^\t\n\f\r "':]+:)[^\t\n\f\r "']+"#,
+    ]
+    .iter()
+    .map(|p| Regex::new(p).expect("fixed outbound secret regex"))
+    .collect()
+});
+/// A long unbroken run of letters and digits, hidden by `looks_random`.
+static LONG_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9]{24,}").expect("fixed long run regex"));
+/// A key with no known prefix: mixed case with digits, or 32+ hex digits.
+/// Words, snake_case names, paths, and short commit ids are not such runs.
+fn looks_random(run: &str) -> bool {
+    let any = |test: fn(&u8) -> bool| run.as_bytes().iter().any(test);
+    let digit = any(u8::is_ascii_digit);
+    let upper = any(u8::is_ascii_uppercase);
+    let lower = any(u8::is_ascii_lowercase);
+    let hex = run.bytes().all(|byte| byte.is_ascii_hexdigit());
+    digit && ((upper && lower) || (hex && run.len() >= 32 && (upper || lower)))
+}
+/// Mask a notification body before it is sent to an ntfy server or webhook.
+fn mask_outbound(value: &str) -> String {
+    let mut out = mask_secrets(value);
+    for regex in OUTBOUND_SECRETS.iter() {
+        out = regex
+            .replace_all(&out, |captures: &regex::Captures<'_>| {
+                let complete = captures.get(0).expect("matched regex has capture zero");
+                match captures.get(1) {
+                    Some(prefix) => format!(
+                        "{}***",
+                        &complete.as_str()[..prefix.end() - complete.start()]
+                    ),
+                    None => "***".to_owned(),
+                }
+            })
+            .into_owned();
+    }
+    LONG_RUN
+        .replace_all(&out, |captures: &regex::Captures<'_>| {
+            let run = &captures[0];
+            if looks_random(run) {
+                "***".to_owned()
+            } else {
+                run.to_owned()
+            }
+        })
+        .into_owned()
+}
 
 #[derive(Clone, Default)]
 pub struct ApprovalPayload {
@@ -117,7 +198,7 @@ impl Manager {
             return Ok(false);
         }
         let body = if config.include_body {
-            truncate(&mask_secrets(&payload.body), 200)
+            truncate(&mask_outbound(&payload.body), 200)
         } else {
             format!("session #{}: 承認要求", payload.session_id)
         };
@@ -140,7 +221,7 @@ impl Manager {
         let label = kind_label(&payload.kind);
         let title = format!("[{label}] {}", payload.title);
         let body = if config.include_body {
-            truncate(&mask_secrets(&payload.summary), 200)
+            truncate(&mask_outbound(&payload.summary), 200)
         } else {
             format!("session #{}: {label}", payload.session_id)
         };

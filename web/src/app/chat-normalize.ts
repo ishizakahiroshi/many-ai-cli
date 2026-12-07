@@ -42,16 +42,39 @@ function trimNewlines(s: string): string {
   return s.slice(start, end);
 }
 
+// 承認の印と完了の印（この file の文字としては分けて書く。印をそのまま書くと、画面の filter が本物と区別できない）。
+const MARK = 'MANY-AI-CLI';
+const DONE_OPEN = `[${MARK}-DONE]`;
+const DONE_CLOSE = `[/${MARK}-DONE]`;
+const APPROVAL_OPEN = `[${MARK}]`;
+const APPROVAL_CLOSE = `[/${MARK}]`;
+
+// 開始の印から、その後ろで最初の閉じの印までを落とす（/開始[\s\S]*?閉じ/g と同じ結果）。
+// 監査 K08: 正規表現だと、閉じの無い開始の印ごとに末尾まで閉じを探し直し、開始の印が数万個並ぶと
+// 長さの二乗の時間がかかった。ある開始の印の後ろに閉じが無ければ、それより後ろの開始の印にも
+// 閉じは無いので、そこで残りをそのまま返す。前にだけ進むので、長さに比例する時間で終わる。
+function stripBlocks(s: string, open: string, close: string): string {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const start = s.indexOf(open, from);
+    if (start < 0) break;
+    const end = s.indexOf(close, start + open.length);
+    if (end < 0) break;
+    out += s.slice(from, start);
+    from = end + close.length;
+  }
+  return from === 0 ? s : out + s.slice(from);
+}
+
 // D15: 軽い正規化（行頭末 trim / prompt prefix 除去 / 連続空行圧縮）。
 // コードブロック内（```...```）の trim はあえてしない。
 export function normalizeChatText(raw: string | null | undefined): string {
   if (!raw) return '';
-  // [MANY-AI-CLI]...[/MANY-AI-CLI] / [MANY-AI-CLI-DONE]...[/MANY-AI-CLI-DONE] ブロックを除去
-  // （承認マーカー・完了サマリーマーカーはチャットに表示しない。DONE は -DONE 付きで
-  //  別リテラルのため、汎用の [MANY-AI-CLI] パターンに一致せず先に専用で除去する）
-  const s = raw
-    .replace(/\[MANY-AI-CLI-DONE\][\s\S]*?\[\/MANY-AI-CLI-DONE\]/g, '')
-    .replace(/\[MANY-AI-CLI\][\s\S]*?\[\/MANY-AI-CLI\]/g, '');
+  // 承認の印のブロックと完了の印のブロックを除去
+  // （承認マーカー・完了サマリーマーカーはチャットに表示しない。完了の印は -DONE 付きで
+  //  別の文字列のため、承認の印に一致せず先に専用で除去する）
+  const s = stripBlocks(stripBlocks(raw, DONE_OPEN, DONE_CLOSE), APPROVAL_OPEN, APPROVAL_CLOSE);
   const lines = s.split(/\r?\n/);
   const out: string[] = [];
   let inFence = false;

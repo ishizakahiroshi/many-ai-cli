@@ -3,7 +3,7 @@ import { noteSessionListTurnEnd, preserveSessionListSelection } from './session-
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { PROVIDERS_UPDATED_EVENT, providersUpdatedDetail } from './providers-updated.js';
-import { showToast, token, webSocketTicketQuery } from './util.js';
+import { ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
 import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
@@ -41,6 +41,11 @@ export let _wsRetryDelay = 500; // 初期バックオフ ms
 export const _wsRetryMax = 10000; // 上限 ms
 let _wsReconnectTimer = null;
 let _lastActiveSessionIdBeforeDisconnect = 0;
+// 監査 K06: WebSocket を開く前に、ポートの相手が本物の Hub かを確かめる（util.ts の
+// ensureHubVerified）。開くと読み取り専用の券を、開いた後は最初のメッセージで token を送るため。
+let _wsConnectSeq = 0;
+let _wsVerifying = false;
+let _hubProofWarned = false;
 
 // ---- WS 死活監視（モバイルの half-open / ゾンビ接続対策） ----
 // スマホは画面ロック・アプリ切替・Wi-Fi⇄モバイル回線のハンドオーバ等で、
@@ -61,7 +66,7 @@ const WS_WATCHDOG_INTERVAL_MS = 15000;
 export function wsConnectionState(): 'open' | 'connecting' | 'closed' {
   if (ws && ws.readyState === WebSocket.OPEN) return 'open';
   if (ws && ws.readyState === WebSocket.CONNECTING) return 'connecting';
-  if (_wsReconnectTimer) return 'connecting';
+  if (_wsReconnectTimer || _wsVerifying) return 'connecting';
   return 'closed';
 }
 
@@ -159,6 +164,8 @@ function _wsWatchdogTick() {
 // 死んでいれば即時に張り直す（ウォッチドッグの最大75秒待ちを回避）。
 function _ensureWsAlive() {
   if (_wsIntentionalClose) return;
+  // 相手を確かめている途中は、その結果で開く（二重に始めない）。
+  if (_wsVerifying) return;
   if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
     // 再接続待ちが入っていれば前倒しして即接続する。
     if (_wsReconnectTimer) { clearTimeout(_wsReconnectTimer); _wsReconnectTimer = null; }
@@ -247,6 +254,51 @@ function scheduleDeadSessionDismiss(sessionId: number): void {
 }
 
 export function _connectWs() {
+  // 監査 K06: Hub が止まっている間に同じポートで待ち受けた別のプログラムへ、券・token・PIN を
+  // 渡さない。相手が同じ token を持つと確かめられたときだけ WebSocket を開く。
+  const seq = ++_wsConnectSeq;
+  _wsVerifying = true;
+  void ensureHubVerified().then((proof) => {
+    if (seq !== _wsConnectSeq) return;
+    _wsVerifying = false;
+    if (_wsIntentionalClose) return;
+    if (proof.outcome === 'verified' || proof.outcome === 'no-token') {
+      _hubProofWarned = false;
+      _openWs();
+      return;
+    }
+    _retryUnverified(proof.outcome);
+  });
+}
+
+// 相手を確かめられなかった（届かない・答えが合わない・確かめの窓口が無い）。何も送らずに、
+// つなぎ直しと同じ間隔でもう一度確かめる。本物の Hub が同じポートに戻れば、そのままつながる。
+function _retryUnverified(outcome: string) {
+  if (outcome !== 'unreachable') {
+    const summary = document.getElementById('summary');
+    if (summary) summary.textContent = t('hub_proof_failed');
+    if (!_hubProofWarned) {
+      _hubProofWarned = true;
+      showToast(t('hub_proof_failed'), undefined, 6000);
+    }
+  }
+  // 新しいセッションの入力欄は初めから隠れていて、切断のとき（onclose）にも隠す。ここではボタンを
+  // 押せなくするだけで、つながるまで開けない。
+  const nsBtn = document.getElementById('new-session-btn') as HTMLButtonElement | null;
+  if (nsBtn) nsBtn.disabled = true;
+  const reconnectBtn = document.getElementById('reconnect-btn');
+  if (reconnectBtn) reconnectBtn.hidden = false;
+  const delay = Math.min(_wsRetryMax, _wsRetryDelay) + Math.random() * 200;
+  _wsRetryDelay = Math.min(_wsRetryMax, _wsRetryDelay * 2);
+  if (_wsReconnectTimer) clearTimeout(_wsReconnectTimer);
+  _wsReconnectTimer = setTimeout(() => {
+    _wsReconnectTimer = null;
+    if (_wsIntentionalClose) return;
+    _connectWs();
+  }, delay);
+}
+
+function _openWs() {
   // HTTPS（Tailscale serve / リモート公開）経由では平文 ws:// が mixed-content で
   // ブロックされ snapshot を受信できずセッションカードが出ない。ページの protocol に
   // 合わせて wss:// / ws:// を選ぶ。
@@ -256,6 +308,8 @@ export function _connectWs() {
   _ws.onerror = () => { document.getElementById('summary').textContent = t('ws_error'); };
   _ws.onclose = (e) => {
     if (ws !== _ws) return;
+    // 切れた後のポートの相手は、もう Hub とは限らない。次に token を送る前に確かめ直す（K06）。
+    resetHubProof();
     if (_wsWatchdog) { clearInterval(_wsWatchdog); _wsWatchdog = null; }
     if (_elapsedTimerInterval) { clearInterval(_elapsedTimerInterval); set__elapsedTimerInterval(null); }
     if (activeSessionId !== null) _lastActiveSessionIdBeforeDisconnect = activeSessionId;
@@ -870,15 +924,27 @@ export function _connectWs() {
   if (fastRenderSessionId !== null && renderSessionStateUpdate(fastRenderSessionId)) return;
   render();
   }; // end _ws.onmessage
-} // end _connectWs
+} // end _openWs
 
 document.getElementById('reconnect-btn').addEventListener('click', async () => {
   const btn = document.getElementById('reconnect-btn') as HTMLButtonElement;
   btn.disabled = true;
   btn.textContent = t('reconnect_checking') || '確認中...';
   try {
-    // トークン不要の疎通確認（401でも「Hub起動中」と判断）
-    await fetch('/', { signal: AbortSignal.timeout(2000) });
+    // 読み込み直すと、そのとき同じポートで待ち受ける相手が返すページがタブの中の token を
+    // 読める。相手が本物の Hub と確かめられたときだけ読み込み直す（K06）。
+    resetHubProof();
+    const proof = await ensureHubVerified();
+    if (proof.outcome === 'unreachable') throw proof.error;
+    if (proof.outcome === 'no-token') {
+      // 確かめる秘密が無い。今までどおり、トークン不要の疎通確認（401でも「Hub起動中」と判断）。
+      await fetch('/', { signal: AbortSignal.timeout(2000) });
+    } else if (proof.outcome !== 'verified') {
+      btn.textContent = '↺ ' + (t('reconnect') || '再接続');
+      btn.disabled = false;
+      document.getElementById('summary').textContent = t('hub_proof_failed');
+      return;
+    }
     location.reload();
   } catch (_) {
     btn.textContent = '↺ ' + (t('reconnect') || '再接続');

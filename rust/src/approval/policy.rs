@@ -4,7 +4,8 @@
 //! at 21d0bc7935a2c4696fb89ccff2e324157a528c2d. All paths are supplied explicitly;
 //! no operation discovers a home or reads a provider configuration.
 use super::summary::{
-    has_external_command_option, has_write_redirect, mutates_branch_in_any_segment,
+    has_ambiguous_blank, has_external_command_option, has_write_redirect,
+    mutates_branch_in_any_segment, names_network_device,
 };
 use crate::{
     config::{RuntimePaths, YamlField, YamlSchema, decode_yaml_schema, private_io},
@@ -216,6 +217,7 @@ impl Policy {
         self.rules.len()
     }
     pub fn evaluate(&self, command: &str, cwd: &str, risk: &str) -> Decision {
+        let written = command;
         let command = command.trim();
         if command.is_empty() {
             return Decision::manual("コマンドを抽出できないため手動確認が必要です");
@@ -230,6 +232,12 @@ impl Policy {
         // that says "low" for several lines is not believed here either.
         if command.chars().any(char::is_control) {
             return Decision::manual("改行や制御文字を含むコマンドは自動承認できません");
+        }
+        // Audit K10: bash keeps U+00A0 and the other blanks `trim` and the word
+        // checks read as spaces inside a word, so the command can run something
+        // other than what a rule matches. Read on the text before trimming.
+        if has_ambiguous_blank(written) {
+            return Decision::manual("区切りの曖昧な空白を含むコマンドは自動承認できません");
         }
         for rule in &self.rules {
             if rule.command.is_match(command)
@@ -522,7 +530,9 @@ fn hard_blocked(value: &str) -> bool {
     // Audit U3-S1: also read the words after the shell removes quotes and
     // backslashes. Write redirection is only checked on the text as written. A
     // word the text cannot tell (an expansion, a glob that can start an option)
-    // and a branch change in any command of the line are blocked too.
+    // and a branch change in any command of the line are blocked too. Audit
+    // K12: so is `/dev/tcp/...` or `/dev/udp/...`, a network connection when
+    // the shell redirects from or to it.
     let words = super::summary::shell_words(value);
     let text = words.text;
     has_write_redirect(value)
@@ -530,6 +540,7 @@ fn hard_blocked(value: &str) -> bool {
         || mutates_branch_in_any_segment(value)
         || [value, text.as_str()].into_iter().any(|text| {
             has_external_command_option(text)
+                || names_network_device(text)
                 || HARD_BLOCKS.iter().any(|pattern| pattern.is_match(text))
         })
 }

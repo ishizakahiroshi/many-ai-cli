@@ -1002,3 +1002,295 @@ fn audit_n15_an_untracked_file_is_weighed_by_its_own_lines_from_the_repository_r
     assert_eq!(untracked_lines(&root, "missing.txt"), 0);
     assert_eq!(untracked_lines(&root, "../outside.txt"), 0);
 }
+
+fn subject(subject: &str) -> GitRequest {
+    GitRequest {
+        subject: subject.into(),
+        ..Default::default()
+    }
+}
+
+/// Plain Git in `root` with the fixture's settings and nothing the Hub forces,
+/// for controls. Its result does not matter, only what it starts.
+fn plain(service: &FilesService, root: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = std::process::Command::new(&service.git_executable);
+    command.arg("-C").arg(root).args(args);
+    for (key, value) in &service.git_environment {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    command.output().unwrap()
+}
+
+#[tokio::test]
+async fn audit_k01_hub_git_starts_no_transport_for_an_object_a_partial_clone_lacks() {
+    // A folder's own .git can say it is a partial clone whose missing objects
+    // come from `origin`, through a transport program of its choosing (here a
+    // recorder; `synthetic.invalid` is never contacted). Git fetches a missing
+    // object by itself, inside commands that only look. Hub Git that only
+    // looks or captures a turn starts no transport.
+    let (dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    git.commit(&root, &root, &subject("base")).await.unwrap();
+    let marker = dir.path().join("ran-transport.txt");
+    let transport = format!("'{}'", recorder(&dir.path().join("transport.sh"), &marker));
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://synthetic.invalid/repo"),
+        ("remote.origin.promisor", "true"),
+        ("core.sshCommand", transport.as_str()),
+    ] {
+        git.run(&root, &["config", key, value]).await.unwrap();
+    }
+    // HEAD names a commit this clone does not have.
+    fs::write(
+        root.join(".git")
+            .join("refs")
+            .join("heads")
+            .join("synthetic"),
+        format!("{}\n", "1".repeat(40)),
+    )
+    .unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    // What the Hub runs unasked: the card's change count, the Git tab's
+    // reads and a turn snapshot. They fail; what matters is what they start.
+    let cwd = root.to_str().unwrap();
+    let counted = crate::files::branch::GitBranchSource::changes(&service, cwd).await;
+    assert_eq!(counted, (0, 0, 0));
+    assert!(git.status(&root, &root).await.is_err());
+    assert!(git.diff(&root, &root, None).await.is_err());
+    let turn = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    let _ = turn.worktree_tree(&root).await;
+    assert!(
+        !marker.exists(),
+        "Hub Git started the transport the repository names"
+    );
+    // A Git older than 2.45 ignores GIT_NO_LAZY_FETCH and still starts the
+    // fetch; it allows no transport, so the fetch stops before the program.
+    let mut plan = crate::process::git::GitCommand {
+        executable: service.git_executable.clone(),
+        args: ["-C", cwd, "status", "--porcelain"]
+            .map(std::ffi::OsString::from)
+            .to_vec(),
+        cwd: root.clone(),
+        env: service.git_environment.clone(),
+        stdin: vec![],
+        timeout: Duration::from_secs(20),
+        output_cap: 1024 * 1024,
+        pipe_drain_timeout: Duration::from_secs(10),
+        user_action: false,
+    }
+    .plan()
+    .unwrap();
+    plan.env
+        .insert(crate::process::git::NO_LAZY_FETCH.into(), None);
+    let older = crate::process::run_capped(&plan, &Cancellation::default())
+        .await
+        .unwrap();
+    assert_ne!(
+        older.outcome,
+        ExitOutcome::Exited {
+            code: Some(0),
+            signal: None
+        }
+    );
+    assert!(
+        String::from_utf8_lossy(&older.stderr).contains("not allowed"),
+        "{}",
+        String::from_utf8_lossy(&older.stderr)
+    );
+    assert!(!marker.exists(), "an older Git started the transport");
+    // Control: plain Git in the same repository starts it.
+    plain(&service, &root, &["status", "--porcelain"]);
+    assert!(marker.exists(), "lazy fetch control");
+}
+
+/// A repository nested at `root/<name>` with one commit. Committed in `root`,
+/// it is a submodule (a gitlink; no `.gitmodules` is needed); left alone, it
+/// is a repository the work tree holds.
+async fn nested(git: &Git<'_>, root: &Path, name: &str) -> PathBuf {
+    let nested = root.join(name);
+    fs::create_dir(&nested).unwrap();
+    git.run(&nested, &["init", "-b", "synthetic"])
+        .await
+        .unwrap();
+    fs::write(
+        nested.join(".gitattributes"),
+        "*.txt filter=record diff=record\n",
+    )
+    .unwrap();
+    fs::write(nested.join("s.txt"), "alpha\n").unwrap();
+    git.commit(&nested, &nested, &subject("nested"))
+        .await
+        .unwrap();
+    nested
+}
+
+/// The nested repository's own config names a clean filter (`filter`), and
+/// a tracked file in it changes without changing size: a Git that looks
+/// inside hashes that file through the filter.
+async fn arm(git: &Git<'_>, nested: &Path, filter: &str) {
+    git.run(nested, &["config", "filter.record.clean", filter])
+        .await
+        .unwrap();
+    let file = nested.join("s.txt");
+    fs::write(&file, "gamma\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+}
+
+/// A recorder that passes its input on, as a clean filter must.
+fn filter_recorder(dir: &Path, marker: &Path) -> String {
+    let script = dir.join("filter.sh");
+    let marker = marker.to_string_lossy().replace('\\', "/");
+    fs::write(&script, format!("#!/bin/sh\necho ran >> '{marker}'\ncat\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    format!("'{}'", script.to_string_lossy().replace('\\', "/"))
+}
+
+#[tokio::test]
+async fn audit_k02_hub_git_runs_no_filter_a_submodules_own_config_names() {
+    // The names of the filters the Hub switches off come from the repository
+    // it asks about; a submodule's own config is not read there. `status` and
+    // `diff-index` start a Git inside each submodule, which reads it. Hub Git
+    // that only looks starts none; a changed file of the repository itself
+    // still counts.
+    let (dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("r.txt"), "root\n").unwrap();
+    let sub = nested(&git, &root, "sub;module").await;
+    git.commit(&root, &root, &subject("base")).await.unwrap();
+    let marker = dir.path().join("ran-filter.txt");
+    arm(&git, &sub, &filter_recorder(dir.path(), &marker)).await;
+    fs::write(root.join("r.txt"), "root2\n").unwrap();
+    let cwd = root.to_str().unwrap();
+    let counted = crate::files::branch::GitBranchSource::changes(&service, cwd).await;
+    let status = git.status(&root, &root).await.unwrap();
+    git.diff(&root, &root, None).await.unwrap();
+    git.message_inputs(&root).await;
+    assert!(
+        !marker.exists(),
+        "Hub Git ran the filter the submodule's own config names"
+    );
+    assert_eq!(counted, (1, 1, 1));
+    assert_eq!(status["files"][0]["path"], "r.txt");
+    assert_eq!(status["files"].as_array().unwrap().len(), 1);
+    // Control: plain Git in the same repository runs it.
+    plain(&service, &root, &["status", "--porcelain"]);
+    assert!(marker.exists(), "submodule filter control");
+}
+
+#[tokio::test]
+async fn audit_k02_a_turn_snapshot_runs_no_filter_a_submodules_own_config_names() {
+    // `add` looks inside each submodule it is given, through a Git that reads
+    // the submodule's own config, and has no option against that. The turn's
+    // `add` leaves the submodules out: they keep HEAD's commit, and every
+    // other change is still captured. A repository nested in the work tree
+    // that HEAD does not have is added without looking inside it.
+    let (dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("r.txt"), "root\n").unwrap();
+    let sub = nested(&git, &root, "sub;module").await;
+    git.commit(&root, &root, &subject("base")).await.unwrap();
+    let later = nested(&git, &root, "later").await;
+    let marker = dir.path().join("ran-filter.txt");
+    let filter = filter_recorder(dir.path(), &marker);
+    arm(&git, &sub, &filter).await;
+    arm(&git, &later, &filter).await;
+    fs::write(root.join("r.txt"), "root2\n").unwrap();
+    let turn_git = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    let tree = turn_git.worktree_tree(&root).await.unwrap();
+    assert!(
+        !marker.exists(),
+        "a turn snapshot ran the filter the submodule's own config names"
+    );
+    assert_eq!(
+        turn_git
+            .run(&root, &["ls-tree", &tree, "--", "sub;module"])
+            .await
+            .unwrap(),
+        git.run(&root, &["ls-tree", "HEAD", "--", "sub;module"])
+            .await
+            .unwrap()
+    );
+    let turn = turn_git
+        .diff(&root, &root, Some(("HEAD", &tree)))
+        .await
+        .unwrap();
+    let files: Vec<&str> = turn["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["later", "r.txt"]);
+    assert!(
+        turn["files"][1]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+root2")
+    );
+    // Control: plain Git's `add` in the same state runs it.
+    plain(&service, &root, &["add", "-A"]);
+    assert!(marker.exists(), "submodule filter control");
+}
+
+#[tokio::test]
+async fn audit_k02_a_shown_diff_starts_no_git_inside_a_submodule() {
+    // `diff.submodule=diff` in the repository's config makes `diff`, `log`
+    // and `show` start a `git diff` inside each changed submodule, which runs
+    // the diff drivers the submodule's own config names. The Git tab's commit
+    // view and a turn's diff show the submodule's commits only.
+    let (dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("r.txt"), "root\n").unwrap();
+    let sub = nested(&git, &root, "sub").await;
+    git.commit(&root, &root, &subject("one")).await.unwrap();
+    let one = git.head(&root).await;
+    fs::write(sub.join("s.txt"), "beta\n").unwrap();
+    git.commit(&sub, &sub, &subject("nested two"))
+        .await
+        .unwrap();
+    git.commit(&root, &root, &subject("two")).await.unwrap();
+    let two = git.head(&root).await;
+    let marker = dir.path().join("ran-diff.txt");
+    let driver = format!("'{}'", recorder(&dir.path().join("diff.sh"), &marker));
+    for (key, value) in [
+        ("diff.record.textconv", driver.as_str()),
+        ("diff.record.command", driver.as_str()),
+    ] {
+        git.run(&sub, &["config", key, value]).await.unwrap();
+    }
+    git.run(&root, &["config", "diff.submodule", "diff"])
+        .await
+        .unwrap();
+    let shown = git.show(&two, &root, &root).await.unwrap();
+    let turn = git.diff(&root, &root, Some((&one, &two))).await.unwrap();
+    assert!(
+        !marker.exists(),
+        "Hub Git ran a diff driver the submodule's own config names"
+    );
+    assert_eq!(shown["files"][0]["path"], "sub");
+    assert!(
+        turn["files"][0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("Subproject commit"),
+        "{turn}"
+    );
+    // Control: plain Git in the same repository runs it.
+    plain(&service, &root, &["show", &two]);
+    assert!(marker.exists(), "submodule diff control");
+}

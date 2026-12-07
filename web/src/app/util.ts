@@ -1,8 +1,10 @@
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import {
-  ASSET_TICKET_STORAGE_KEY, browserStores, currentPageKeepsTokenInTabOnly, loadToken, ticketStore,
+  ASSET_TICKET_STORAGE_KEY, browserStores, createHubProofGate, currentPageKeepsTokenInTabOnly, loadToken,
+  originPortOf, ticketStore,
 } from './token-store.js';
+import type { HubProofResult } from './token-store.js';
 
 // --- ESM shared token (generated; moved from settings.js) ---
 // token は初回ロード時に URL クエリから取得し、ブラウザの置き場へ退避したうえで
@@ -53,11 +55,48 @@ export const token = initToken();
 // キー名は writeReauthPage 側の reauthGuardKey と同じ値。片方だけ変えないこと。
 try { sessionStorage.removeItem('many-ai-cli-reauth'); } catch (_) { /* private mode 等は無視 */ }
 
+// ---- 相手が本物の Hub かを確かめてから送る（監査 K06。仕組みは token-store.ts）----
+// token・PIN・読み取り専用の券は、今の接続の相手が同じ token を持つと確かめてから送る。
+// 確かめは接続が切れるたびに（ws-client.ts が resetHubProof を呼ぶ）やり直す。
+const HUB_PROOF_TIMEOUT_MS = 5000;
+const hubProof = createHubProofGate({
+  token,
+  originPort: () => originPortOf(location),
+  // 答えない相手で、待っている要求が止まったままにならないよう打ち切る（届かない扱い）。
+  fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(HUB_PROOF_TIMEOUT_MS) }),
+  randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+});
+
+/** 今の接続の相手を確かめる（確かめ済みならすぐ返る）。 */
+export function ensureHubVerified(): Promise<HubProofResult> {
+  return hubProof.ensure();
+}
+
+/** 接続が切れた。次に token を送る前に確かめ直させる。 */
+export function resetHubProof(): void {
+  hubProof.reset();
+}
+
+/** 相手を確かめられなかったので送らなかった、という失敗。 */
+export class HubUnverifiedError extends Error {
+  readonly outcome: string;
+  constructor(outcome: string) {
+    super(t('hub_proof_request_blocked'));
+    this.name = 'HubUnverifiedError';
+    this.outcome = outcome;
+  }
+}
+
 // apiFetch は Hub の `/api/*` を Authorization header 付きで呼ぶ共通ヘルパ。
 // credentials 'same-origin' は遠隔の PIN の cookie を送るために残す。
 // URL に `?token=` を付けないので、ブラウザ history / server access log / crash
 // report へ token が出ない。
-export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+// 送る前に相手を確かめる（K06）。確かめられなければ何も送らず失敗にする。届かないときは
+// fetch と同じ失敗を返す。本文に token や PIN を入れる呼び出しも、ここを通るので守られる。
+export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const proof = await hubProof.ensure();
+  if (proof.outcome === 'unreachable') throw proof.error ?? new TypeError('Failed to fetch');
+  if (proof.outcome !== 'verified' && proof.outcome !== 'no-token') throw new HubUnverifiedError(proof.outcome);
   const headers = new Headers(init.headers);
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -92,8 +131,10 @@ function storedAssetTicket(): string {
 
 let assetTicket = token ? storedAssetTicket() : '';
 
+// 切れた後で相手をまだ確かめ直していない間は、券を付けない（K06。同じポートの別のプログラムへ
+// 券が渡らないように）。ページを読み込んだ直後は、ページを返した相手に付ける。
 export function withAssetTicket(url: string): string {
-  if (!assetTicket || typeof url !== 'string') return url;
+  if (!assetTicket || typeof url !== 'string' || hubProof.suspect()) return url;
   if (!ASSET_ROUTE_PREFIXES.some((prefix) => url.startsWith(prefix))) return url;
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}ticket=${encodeURIComponent(assetTicket)}`;
@@ -102,7 +143,7 @@ export function withAssetTicket(url: string): string {
 // WebSocket も header を付けられない。券を URL に載せると、Hub は認証済みの待ち枠へ入れる
 // （待ち枠を選ぶだけで、接続の認証は最初のメッセージの token で行う）。
 export function webSocketTicketQuery(): string {
-  return assetTicket ? `?ticket=${encodeURIComponent(assetTicket)}` : '';
+  return assetTicket && !hubProof.suspect() ? `?ticket=${encodeURIComponent(assetTicket)}` : '';
 }
 
 export async function refreshAssetTicket(): Promise<void> {

@@ -408,6 +408,75 @@ async fn audit_n01_a_command_whose_masked_value_holds_a_second_command_is_never_
     assert!(!last.decision.allowed);
 }
 
+fn write_rules(f: &Fixture, yaml: &str) {
+    let path = f.rules.policy.path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, yaml).unwrap();
+    f.rules.policy.reload().unwrap();
+    let policy = f.rules.policy.snapshot();
+    assert!(policy.warnings.is_empty(), "{:?}", policy.warnings);
+}
+
+#[tokio::test(start_paused = true)]
+async fn audit_k10_a_blank_the_shell_does_not_split_at_is_never_auto_approved() {
+    // bash runs `head<U+00A0>sub/synthetic.sh` as one word: a program in the
+    // working folder. Read with U+00A0 as a space, it matched a rule written
+    // for `head` and the literal rule of a harmless command.
+    for (full, approved) in [
+        ("head\u{a0}sub/synthetic.sh", false),
+        ("head sub/synthetic.sh", true),
+    ] {
+        let f = Fixture::build(true, Arc::new(Sink), transcript(&[full]));
+        let (id, record) = f.heading_candidate(&[full]).await;
+        write_rules(
+            &f,
+            "version: 1\nrules:\n - id: head\n   command: '^head '\n",
+        );
+        f.rules
+            .policy
+            .add_and_reload("head sub/synthetic.sh", "/synthetic/project")
+            .unwrap();
+        assert_eq!(f.rules.policy.snapshot().active_rules(), 2);
+        assert_eq!(
+            f.rules.try_apply(id, &record).await.unwrap(),
+            approved,
+            "{full:?}"
+        );
+        assert_eq!(sent(&f) > 0, approved, "{full:?}");
+        let last = f.rules.history().pop().unwrap();
+        assert_eq!(last.summary.command, full);
+        assert_eq!(last.summary.risk == "low", approved, "{full:?}");
+        assert_eq!(last.decision.allowed, approved, "{full:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn audit_k12_an_input_redirection_from_a_network_device_is_never_auto_approved() {
+    // bash opens a socket to the host for `< /dev/tcp/HOST/PORT`; a rule that
+    // fixes only the start of `git status` matched it.
+    for (full, approved) in [
+        ("git status < /dev/tcp/synthetic.invalid/80", false),
+        ("git status < ./synthetic.txt", true),
+    ] {
+        let f = Fixture::build(true, Arc::new(Sink), transcript(&[full]));
+        let (id, record) = f.heading_candidate(&[full]).await;
+        write_rules(
+            &f,
+            "version: 1\nrules:\n - id: status\n   command: '^git status'\n",
+        );
+        assert_eq!(
+            f.rules.try_apply(id, &record).await.unwrap(),
+            approved,
+            "{full}"
+        );
+        assert_eq!(sent(&f) > 0, approved, "{full}");
+        let last = f.rules.history().pop().unwrap();
+        assert_eq!(last.summary.command, full);
+        assert_eq!(last.summary.risk == "low", approved, "{full}");
+        assert_eq!(last.decision.allowed, approved, "{full}");
+    }
+}
+
 fn transcript(commands: &[&str]) -> Option<PendingShellLookup> {
     let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
     Some(Arc::new(move |_| {

@@ -55,6 +55,42 @@ Release artifacts are published at
   global OpenCode config and in agent Markdown files are not changed.
 - A headless prompt passed to a provider as an argument that starts with `-`
   now gets a leading space, so the provider's CLI cannot read it as an option.
+- The Git commands the Hub runs on its own (change counts, the Git tab's
+  status and diff, turn snapshots) no longer fetch objects missing from a
+  partial clone and no longer start any transport, and no longer look inside
+  submodules, so commands named by a submodule's own configuration (filters,
+  diff drivers) do not run. In a partial clone these reads now fail instead of
+  fetching, and a submodule whose content alone changed no longer shows in the
+  counts, the status or a turn's diff (a submodule checked out at a different
+  commit still shows). Git operations you start yourself are unchanged.
+- "Open in terminal" no longer passes the folder to a terminal app you set
+  (other than Windows Terminal) as an argument; the app starts with the folder
+  as its working directory, so a folder name cannot be read as a command.
+- The dashboard now confirms that the program listening on the Hub's port holds
+  the same Hub secret (through the new `GET /api/hub-proof`) before it sends
+  the token, a PIN or a ticket, and before it opens or reconnects the
+  WebSocket. If the check fails it sends nothing and says so. A tab opened from
+  this version cannot reconnect to an older Hub; open the dashboard again from
+  many-ai-cli.
+- The launcher's settings page and the dashboard's Server dialog no longer keep
+  a remote Hub's token in the list of connections. "Open" asks for a one-time
+  launch code at the moment you press it, after checking who listens on the
+  forwarded port. Older remote Hubs without launch codes open signed out.
+- Approval risk and rule matching now split a command the way the shell does.
+  A command containing a blank other than space, tab or newline (for example a
+  no-break space or a carriage return) is never rated low or approved by a
+  rule, and a command that mentions `/dev/tcp` or `/dev/udp`, or reads input
+  from a redirection whose target contains an expansion, always asks you.
+- Notification bodies sent to ntfy or a webhook now hide more secret forms
+  (common token prefixes, JWTs, `Authorization` values, `NAME=value` and
+  `--option value` pairs whose name ends in token, secret, password, key and
+  similar, and long random-looking strings). The setting's note now says that
+  only common forms are hidden.
+
+### Fixed
+
+- The chat view no longer slows down quadratically on a message with many
+  unclosed approval or completion markers; the text it shows is unchanged.
 
 ## [0.12.1] - 2026-12-04
 

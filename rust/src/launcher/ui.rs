@@ -1,4 +1,6 @@
-//! Authenticated five-route selection UI using the frozen embedded HTML.
+//! Authenticated six-route selection UI using the frozen embedded HTML.
+//! `POST /api/open` hands out the address of a running connection only when it
+//! is opened, after checking that this OS user still holds its port (K18).
 use super::{
     ConnectionManager, LauncherError, Profile,
     profile::SCHEMAS,
@@ -113,7 +115,11 @@ impl UiServer {
         }
         if !matches!(
             request.path.as_str(),
-            "/api/profiles" | "/api/connect" | "/api/connect/status" | "/api/disconnect"
+            "/api/profiles"
+                | "/api/connect"
+                | "/api/connect/status"
+                | "/api/disconnect"
+                | "/api/open"
         ) {
             return Err(text_error(404, "404 page not found"));
         }
@@ -156,6 +162,11 @@ impl UiServer {
                 }
                 ("/api/connect/status", "GET") => {
                     Ok(Response::json(200, &self.manager.status().await))
+                }
+                ("/api/open", "POST") => {
+                    let request: ConnectRequest = decode(request, 4 * 1024)?;
+                    let url = self.manager.open_url(&request.name).await?;
+                    Ok(Response::json(200, &json!({"ok":true,"url":url})).no_store())
                 }
                 ("/api/disconnect", "POST") => {
                     let request: DisconnectRequest = decode(request, 4 * 1024)?;
@@ -609,6 +620,209 @@ mod peer_tests {
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
         running.cancel();
         running.wait().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+    use crate::{
+        config::RuntimePaths,
+        launcher::{ConnectorConfig, LauncherStore},
+    };
+    use std::sync::Mutex;
+
+    const UI_TOKEN: &str = "synthetic-ui-token";
+    const HUB_TOKEN: &str = "synthetic-remote-token";
+
+    /// What the fake Hub was asked: (method, path, Authorization, local proof).
+    type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
+
+    /// A stand-in for the forwarded Hub on a port this test (this OS user)
+    /// holds. It answers the launcher's probe and gives out a launch code.
+    async fn fake_hub() -> (u16, Seen, Cancellation, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Seen = Arc::default();
+        let recorded = seen.clone();
+        let stop = Cancellation::default();
+        let stopped = stop.clone();
+        let task = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(axum::routing::any(
+                move |request: axum::extract::Request| {
+                    let recorded = recorded.clone();
+                    async move {
+                        let header = |name: &str| {
+                            request
+                                .headers()
+                                .get(name)
+                                .and_then(|value| value.to_str().ok())
+                                .unwrap_or_default()
+                                .to_owned()
+                        };
+                        let path = request.uri().path().to_owned();
+                        recorded.lock().unwrap().push((
+                            request.method().to_string(),
+                            path.clone(),
+                            header("authorization"),
+                            header("x-many-ai-cli-local"),
+                        ));
+                        if path == "/api/auth/launch-code" {
+                            r#"{"code":"abcd1234","expires_in":60}"#
+                        } else {
+                            "{}"
+                        }
+                    }
+                },
+            ));
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move { stopped.cancelled().await })
+                .await
+                .unwrap();
+        });
+        (port, seen, stop, task)
+    }
+
+    fn server() -> (tempfile::TempDir, LauncherStore, Arc<UiServer>) {
+        let root = tempfile::tempdir().unwrap();
+        let trial = root.path().join("trial");
+        std::fs::create_dir(&trial).unwrap();
+        let paths = RuntimePaths::trial(&trial, 49001, &root.path().join("installed")).unwrap();
+        let store = LauncherStore::open(paths.clone()).unwrap();
+        let manager = ConnectionManager::new(
+            store.clone(),
+            ConnectorConfig::new(paths, root.path().into()),
+        );
+        let server = UiServer::from_token(manager, UI_TOKEN.into(), 49001).unwrap();
+        (root, store, server)
+    }
+
+    fn call(method: &str, path: &str, body: &str) -> Request {
+        Request {
+            method: method.into(),
+            path: path.into(),
+            query: format!("token={UI_TOKEN}"),
+            host: "127.0.0.1:49001".into(),
+            body: body.as_bytes().to_vec(),
+            ..Request::default()
+        }
+    }
+
+    fn hub_url(port: u16) -> String {
+        format!(
+            "http://127.0.0.1:{port}/?token={HUB_TOKEN}&via=ssh&host_label=box&env_kind=remote-tunnel#local=fe9876"
+        )
+    }
+
+    #[tokio::test]
+    async fn audit_k18_the_connection_list_carries_neither_the_token_nor_the_proof() {
+        let (port, _seen, stop, hub) = fake_hub().await;
+        let (_root, store, server) = server();
+        store.register_active("remote", &hub_url(port)).unwrap();
+        let response = server
+            .handle(&call("GET", "/api/profiles", ""), &Cancellation::default())
+            .await;
+        assert_eq!(response.status, 200);
+        let text = String::from_utf8(response.body).unwrap();
+        // The page keeps this list for as long as it is open.
+        assert!(!text.contains(HUB_TOKEN), "{text}");
+        assert!(
+            !text.contains("fe9876") && !text.contains("#local"),
+            "{text}"
+        );
+        let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            body["active"][0]["hub_url"],
+            format!("http://127.0.0.1:{port}/?via=ssh&host_label=box&env_kind=remote-tunnel")
+        );
+        stop.cancel();
+        hub.await.unwrap();
+        server.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn audit_k18_open_checks_the_port_when_pressed_and_hands_out_only_a_launch_code() {
+        let (port, seen, stop, hub) = fake_hub().await;
+        let (_root, store, server) = server();
+        store.register_active("remote", &hub_url(port)).unwrap();
+        let response = server
+            .handle(
+                &call("POST", "/api/open", r#"{"name":"remote"}"#),
+                &Cancellation::default(),
+            )
+            .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.headers.get("Cache-Control").map(String::as_str),
+            Some("no-store")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            body["url"],
+            format!(
+                "http://127.0.0.1:{port}/?launch=abcd1234&via=ssh&host_label=box&env_kind=remote-tunnel"
+            )
+        );
+        // The token and the proof went to the port this user holds, as a
+        // header, and only to ask for the code.
+        let asked = seen.lock().unwrap().clone();
+        assert!(
+            asked
+                .iter()
+                .any(|(method, path, auth, proof)| method == "POST"
+                    && path == "/api/auth/launch-code"
+                    && auth == &format!("Bearer {HUB_TOKEN}")
+                    && proof == "fe9876"),
+            "{asked:?}"
+        );
+
+        // The forward ends; its port is free (and anybody could take it).
+        stop.cancel();
+        hub.await.unwrap();
+        let response = server
+            .handle(
+                &call("POST", "/api/open", r#"{"name":"remote"}"#),
+                &Cancellation::default(),
+            )
+            .await;
+        assert_eq!(response.status, 404);
+        let text = String::from_utf8(response.body).unwrap();
+        assert!(
+            !text.contains(HUB_TOKEN) && !text.contains("launch="),
+            "{text}"
+        );
+        // The record of the ended forward is gone, so a later list shows it idle.
+        assert!(store.active_snapshot().unwrap().is_empty());
+        server.manager.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn audit_k18_open_needs_the_page_token_and_a_name() {
+        let (_root, _store, server) = server();
+        let mut request = call("POST", "/api/open", r#"{"name":"remote"}"#);
+        request.query.clear();
+        assert_eq!(
+            server
+                .handle(&request, &Cancellation::default())
+                .await
+                .status,
+            401
+        );
+        let response = server
+            .handle(
+                &call("POST", "/api/open", r#"{"name":""}"#),
+                &Cancellation::default(),
+            )
+            .await;
+        assert_eq!(response.status, 400);
+        let response = server
+            .handle(
+                &call("POST", "/api/open", r#"{"name":"missing"}"#),
+                &Cancellation::default(),
+            )
+            .await;
+        assert_eq!(response.status, 404);
+        server.manager.close_all().await;
     }
 }
 

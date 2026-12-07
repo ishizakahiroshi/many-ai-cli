@@ -286,6 +286,7 @@ const I18N = {
     error_connect_start: 'Failed to start connection: {message}',
     error_connect_timeout: 'Connection timed out',
     error_connect_failed: 'Connection failed: {message}',
+    error_open_failed: 'Could not open: {message}',
     error_stop_failed: 'Stop failed: {message}',
     confirm_delete: 'Delete "{name}"?',
     error_delete_failed: 'Delete failed: {message}',
@@ -368,6 +369,7 @@ const I18N = {
     error_connect_start: '接続開始に失敗しました: {message}',
     error_connect_timeout: '接続がタイムアウトしました',
     error_connect_failed: '接続に失敗しました: {message}',
+    error_open_failed: '開けませんでした: {message}',
     error_stop_failed: '停止に失敗しました: {message}',
     confirm_delete: '「{name}」を削除しますか?',
     error_delete_failed: '削除に失敗しました: {message}',
@@ -381,7 +383,7 @@ const I18N = {
 
 let profiles = [];
 let lastUsed = '';
-let activeMap = {};   // profile name -> hub_url（検証済みの稼働中接続）
+let activeMap = {};   // profile name -> 表示用の hub_url（token と proof を含まない。開く URL は /api/open で受け取る）
 let activeInfoMap = {}; // profile name -> active entry（owned 判定用）
 let selectedIdx = -1; // index in profiles[]
 let editingIdx = -1;  // -1 = new, >=0 = editing
@@ -556,13 +558,32 @@ function esc(s) {
 async function startConnect() {
   if (selectedIdx < 0) return;
   const p = profiles[selectedIdx];
-  // 稼働中なら新規接続せず既存の Hub URL を開く。
+  // 稼働中なら新規接続せず既存の接続を開く。
   if (activeMap[p.name]) {
     showStatus(t('status_open_existing', {name: p.name}), 'success');
-    location.href = activeMap[p.name];
+    await openActive(p.name);
     return;
   }
   await reconnect();
+}
+
+// 開く URL は、開くそのときに launcher から受け取る（監査 K18）。一覧を読んだ後に SSH が切れ、
+// 同じ PC の別の利用者がそのポートを取っていることがあるため、前に読んだ URL へは移らない。
+// launcher は記録を読み直してポートの持ち主を確かめ、token を 1 回限りの番号に替えた URL を返す。
+async function openActive(name) {
+  try {
+    const data = await apiFetch('/api/open', {
+      method: 'POST',
+      body: JSON.stringify({name}),
+    });
+    if (!data.url) throw new Error(t('unknown_error'));
+    location.href = data.url;
+  } catch (e) {
+    showStatus(t('error_open_failed', {message: e.message}), 'error');
+    document.getElementById('btn-connect').disabled = selectedIdx < 0;
+    // 切れていれば、一覧も「-」に戻る。
+    await loadProfiles();
+  }
 }
 
 // reconnect always establishes a new connection (server side tears down a
@@ -601,7 +622,8 @@ async function reconnect() {
         clearInterval(timer);
         showStatus(t('status_connected_redirect'), 'success');
         lastUsed = p.name;
-        setTimeout(() => { location.href = st.hub_url; }, 600);
+        // st.hub_url は表示用。開く URL はここで受け取る（K18）。
+        setTimeout(() => { void openActive(p.name); }, 600);
       } else if (st.status === 'error') {
         clearInterval(timer);
         showStatus(t('error_connect_failed', {message: st.error || t('unknown_error')}), 'error');

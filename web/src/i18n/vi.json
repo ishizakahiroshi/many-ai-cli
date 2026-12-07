@@ -590,7 +590,7 @@
   "settings_ntfy_event_done": "Hoàn thành task",
   "settings_ntfy_include_body": "Nội dung thông báo",
   "settings_ntfy_include_body_label": "Bao gồm nội dung",
-  "settings_ntfy_include_body_note": "Mặc định chỉ gửi tiêu đề. Khi bật, câu hỏi phê duyệt và tóm tắt hoàn thành sẽ được gửi tới dịch vụ bên ngoài (thông tin bí mật được che trước khi gửi).",
+  "settings_ntfy_include_body_note": "Mặc định chỉ gửi tiêu đề. Khi bật, 200 byte đầu của câu hỏi phê duyệt và tóm tắt hoàn thành sẽ được gửi tới dịch vụ bên ngoài. Các dạng bí mật thường gặp (khóa API, token, mật khẩu, header xác thực, v.v.) được che trước khi gửi, nhưng không thể nhận ra mọi dạng. Hãy để tắt tùy chọn này khi công việc có xử lý thông tin bí mật.",
   "settings_ntfy_action_links_note": "Thông báo phê duyệt qua ntfy có nút Approve và Reject trả lời được trong 120 giây mà không cần token Hub hay PIN (phê duyệt rủi ro cao chỉ có Reject). Đừng để người khác thấy thông báo của bạn. Nếu đích là http, chỉ gửi nút Open.",
   "signed_out_title": "Trình duyệt này chưa đăng nhập vào Hub.",
   "signed_out_body": "Hãy mở bảng điều khiển từ many-ai-cli (hoặc cửa sổ nhỏ trên thanh tác vụ), hoặc mở một lần URL của Hub có ?token=. Mã QR của URL đó nằm trong Cài đặt > Kết nối di động.",
@@ -2685,5 +2685,8 @@
   "headless_billing_invalid": "Thanh toán bằng khóa API cần chế độ chạy không giao diện, cách lấy khóa và ngân sách lớn hơn 0, không vượt giới hạn của cách lấy khóa đó.",
   "headless_billing_budget_max": "Tối đa {max} USD (giới hạn của cách lấy khóa này)",
   "headless_billing_profile_changed": "Cài đặt cách lấy khóa đã thay đổi sau khi mở hộp thoại này. Chưa có gì được khởi chạy. Hãy đóng để xem nội dung hiện tại rồi phê duyệt lại.",
-  "headless_billing_refused": "Chưa khởi chạy: {detail}"
+  "headless_billing_refused": "Chưa khởi chạy: {detail}",
+  "hub_proof_failed": "Không thể xác nhận máy chủ ở cổng này là Hub của bạn, nên thông tin đăng nhập chưa được gửi. Có thể một chương trình khác đang dùng cổng của Hub, hoặc mọi quyền truy cập đã bị thu hồi. Hãy khởi động Hub, rồi mở lại bảng điều khiển từ many-ai-cli (hoặc cửa sổ nhỏ trên thanh tác vụ).",
+  "hub_proof_request_blocked": "Chưa gửi: không thể xác nhận máy chủ ở cổng này là Hub của bạn.",
+  "server_open_failed": "Không thể mở kết nối"
 }

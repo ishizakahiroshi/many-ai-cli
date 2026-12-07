@@ -275,7 +275,7 @@ async fn picker_ignores_body_terminal_setting_publishes_before_failed_save() {
     };
     assert_eq!(
         value(f.http.handle_authenticated(&get).await.unwrap())["effective_terminal_app"],
-        "synthetic app.exe <dir>"
+        "synthetic app.exe (working directory: <dir>)"
     );
     get.method = "DELETE".into();
     assert_eq!(f.http.handle_authenticated(&get).await.unwrap().status, 405);

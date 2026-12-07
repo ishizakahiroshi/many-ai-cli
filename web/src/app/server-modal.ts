@@ -28,6 +28,7 @@ interface ServerProfile {
 interface ActiveConn {
   profile: string;
   pid: number;
+  /** 表示用。token も PIN 用の proof も含まない（開く URL は openURL で受け取る）。 */
   hub_url: string;
   owned: boolean;
 }
@@ -160,7 +161,8 @@ function buildRow(p: ServerProfile, conn: ActiveConn | null): HTMLLIElement {
     openBtn.type = 'button';
     openBtn.className = 'ui-button ui-button--primary ui-button--compact server-btn-primary server-row-btn';
     openBtn.textContent = t('server_open');
-    openBtn.addEventListener('click', () => { window.open(conn.hub_url, '_blank', 'noopener'); });
+    // 一覧の conn.hub_url は表示用（token を含まない）。開く URL は押したときに Hub から受け取る（K18）。
+    openBtn.addEventListener('click', () => { void openProfile(p.name, openBtn); });
     actions.appendChild(openBtn);
 
     if (conn.owned) {
@@ -191,6 +193,35 @@ function sshTarget(p: ServerProfile): string {
 
 // ── 接続 / 切断 ────────────────────────────────────────────────────────────────
 
+// 監査 K18: 開く URL は、開くそのときに Hub から受け取る。Hub は接続の記録を読み直し、転送の
+// ポートを今もこの OS 利用者が持っていると確かめてから、token を 1 回限り・1 分の番号に替えた
+// URL を返す（転送が切れていれば返さない）。前に読んだ一覧の URL へは移らない。
+async function openURL(name: string): Promise<string> {
+  const data = await apiPost('/api/servers/open', { name });
+  const url = typeof data?.url === 'string' ? data.url : '';
+  if (!url) throw new Error(t('server_open_failed'));
+  return url;
+}
+
+async function openProfile(name: string, btn: HTMLButtonElement): Promise<void> {
+  // ポップアップブロック回避は connectProfile と同じ（クリックの同期内で空タブを開いておく）。
+  const pending = window.open('about:blank', '_blank');
+  if (pending) pending.opener = null;
+  btn.disabled = true;
+  try {
+    const url = await openURL(name);
+    if (pending && !pending.closed) pending.location.href = url;
+    else window.open(url, '_blank', 'noopener');
+  } catch (err) {
+    if (pending && !pending.closed) pending.close();
+    setStatus(t('server_open_failed') + ': ' + String((err as Error)?.message || err), true);
+    // 転送が切れていれば、一覧も「未接続」に変わる。
+    await loadServers();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function connectProfile(name: string, btn: HTMLButtonElement): Promise<void> {
   // ポップアップブロック回避: クリック（ユーザー操作）の同期内で空タブを開いておき、
   // 接続成功後にその URL へ遷移させる。失敗時は閉じる。
@@ -203,13 +234,14 @@ async function connectProfile(name: string, btn: HTMLButtonElement): Promise<voi
   setStatus(t('server_connecting').replace('{name}', name));
   try {
     await apiPost('/api/servers/connect', { name });
-    const hubURL = await pollConnectStatus();
-    if (hubURL) {
+    const connected = await pollConnectStatus();
+    if (connected) {
+      const hubURL = await openURL(name);
       if (pending && !pending.closed) pending.location.href = hubURL;
       else window.open(hubURL, '_blank', 'noopener');
       setStatus(t('server_connected').replace('{name}', name));
     } else {
-      // hubURL が空 = status が idle に戻った（接続要求が破棄された／上書きされた）。
+      // status が idle に戻った（接続要求が破棄された／上書きされた）。
       // connectAbort（モーダルを閉じた）時は何も出さない。それ以外は「接続中…」の
       // 残留を避けるため失敗表示にする。
       if (pending && !pending.closed) pending.close();
@@ -225,14 +257,15 @@ async function connectProfile(name: string, btn: HTMLButtonElement): Promise<voi
 }
 
 // pollConnectStatus は接続完了まで /api/servers/connect/status をポーリングし、
-// 成功で hub_url を返す。失敗は例外、未完了タイムアウトは空文字を返す。
-async function pollConnectStatus(): Promise<string> {
+// つながったら true を返す（status の hub_url は表示用で、開く URL は openURL で受け取る）。
+// 失敗は例外、要求が破棄された・モーダルを閉じたときは false を返す。
+async function pollConnectStatus(): Promise<boolean> {
   for (let i = 0; i < CONNECT_POLL_MAX; i++) {
-    if (connectAbort) return '';
+    if (connectAbort) return false;
     const data = await apiGet('/api/servers/connect/status');
-    if (data.status === 'connected') return String(data.hub_url || '');
+    if (data.status === 'connected') return true;
     if (data.status === 'error') throw new Error(data.error || 'connection error');
-    if (data.status === 'idle') return '';
+    if (data.status === 'idle') return false;
     await sleep(CONNECT_POLL_MS);
   }
   throw new Error(t('server_connect_timeout'));

@@ -27,11 +27,28 @@
 //!   ([`named_programs_query`]) and overrides each ([`without_named_programs`]).
 //!   If the names cannot be read, the command does not run.
 //!
+//! - A transport the config names (audit K01): `core.sshCommand`,
+//!   `remote.<name>.uploadpack`, a remote helper. A Hub Git never fetches on
+//!   its own (audit N11), but Git fetches a missing object from a promisor
+//!   remote by itself, inside `status`, `diff-index`, `read-tree` and the
+//!   like, when the config says the repository is a partial clone. The plan
+//!   turns that off ([`NO_LAZY_FETCH`], Git 2.45 and later); for an older Git,
+//!   which ignores that setting, it allows no transport ([`ALLOW_PROTOCOL`]),
+//!   so the fetch Git still starts stops before any transport program runs.
+//!   Both are environment values, which every Git that Git starts inherits.
+//! - A submodule's own config (audit K02): the names above are looked up in
+//!   the repository the Hub asked about, but `status` and the `diff-*`
+//!   commands that read the work tree start a Git inside each submodule to
+//!   see whether it holds changes, and that Git reads the submodule's config.
+//!   They get `--ignore-submodules=dirty`, so no Git starts inside a submodule;
+//!   a submodule whose checked-out commit changed still counts. A diff shown
+//!   as `diff.submodule=diff` starts one as well; the plan forces `short`.
+//!   `add` has no such option: a turn snapshot leaves the submodules out of
+//!   its `add` (`files::git_turns`).
+//!
 //! What this does not cover: a kind of program-naming setting that is not
-//! listed here, a name added between the lookup and the command (a process
-//! that can write `.git/config` while the Hub looks), and a submodule's own
-//! config. A Hub Git never fetches on its own (audit N11): a transport is a
-//! program the repository's config names as well.
+//! listed here, and a name added between the lookup and the command (a
+//! process that can write `.git/config` while the Hub looks).
 //!
 //! `git_processes_are_planned_only_here` fails when production code builds a
 //! Git `ProcessPlan` directly instead of coming through [`GitCommand::plan`].
@@ -47,6 +64,14 @@ use std::{
 
 pub const OPTIONAL_LOCKS: &str = "GIT_OPTIONAL_LOCKS";
 pub const CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+/// Git 2.45 and later: a missing object is an error, not a fetch.
+pub const NO_LAZY_FETCH: &str = "GIT_NO_LAZY_FETCH";
+/// Empty: no transport is allowed, over any `protocol.*` setting.
+pub const ALLOW_PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
+
+/// Environment forced on a Hub Git that is not the user's own action (audit
+/// K01). A caller cannot change these values.
+const FORCED_ENVIRONMENT: [(&str, &str); 2] = [(NO_LAZY_FETCH, "1"), (ALLOW_PROTOCOL, "")];
 
 /// `core.hooksPath` for a Hub Git: a path below this program's own file. A
 /// file has no entries, so Git finds no hook there (neither `.git/hooks` nor a
@@ -63,11 +88,15 @@ pub fn no_hooks_path() -> &'static OsStr {
 }
 
 /// Settings forced on a Hub Git that is not the user's own action.
-fn forced_config() -> [(&'static str, &'static OsStr); 3] {
+/// `diff.submodule=short` (audit K02): with `diff`, `log` or `show`, `diff`
+/// in the repository's config starts a `git diff` inside each changed
+/// submodule, which runs the diff drivers the submodule's own config names.
+fn forced_config() -> [(&'static str, &'static OsStr); 4] {
     [
         ("core.fsmonitor", OsStr::new("false")),
         ("core.hooksPath", no_hooks_path()),
         ("log.showSignature", OsStr::new("false")),
+        ("diff.submodule", OsStr::new("short")),
     ]
 }
 
@@ -133,6 +162,7 @@ fn unattended(plan: &ProcessPlan) -> bool {
 const PROGRAM_FREE: &[&str] = &[
     "check-ignore",
     "for-each-ref",
+    "ls-tree",
     "merge-base",
     "rev-list",
     "rev-parse",
@@ -296,6 +326,20 @@ fn no_external_diff(args: &mut Vec<OsString>) {
     }
 }
 
+/// Subcommands that compare with the work tree and, for each submodule, start
+/// a Git inside it that reads the submodule's own config (audit K02). They get
+/// `--ignore-submodules=dirty` right after the subcommand: only a submodule's
+/// checked-out commit is compared, and no Git starts inside it.
+const LOOKS_INSIDE_SUBMODULES: &[&str] = &["diff-files", "diff-index", "status"];
+
+fn no_submodule_content(args: &mut Vec<OsString>) {
+    if let Some((index, name)) = subcommand(args)
+        && LOOKS_INSIDE_SUBMODULES.contains(&name.as_str())
+    {
+        args.insert(index + 1, OsString::from("--ignore-submodules=dirty"));
+    }
+}
+
 /// Whether a command may lock or rewrite the index, work tree, refs or config.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -446,6 +490,10 @@ impl GitCommand {
         env.insert(OPTIONAL_LOCKS.into(), Some("0".into()));
         if !self.user_action {
             force_config(&mut env);
+            for (key, value) in FORCED_ENVIRONMENT {
+                env.insert(key.into(), Some(value.into()));
+            }
+            no_submodule_content(&mut args);
             no_external_diff(&mut args);
         }
         Ok(ProcessPlan {
@@ -637,11 +685,13 @@ mod tests {
         ]);
         let plan = diff.plan().unwrap();
         let config = forced(&plan);
-        assert_eq!(config.len(), 4);
+        assert_eq!(config.len(), 5);
         assert_eq!(config[OsStr::new("core.quotePath")], "false");
         assert_eq!(config[OsStr::new("core.fsmonitor")], "false");
         assert_eq!(config[OsStr::new("log.showSignature")], "false");
         assert_eq!(config[OsStr::new("core.hooksPath")], no_hooks_path());
+        // Audit K02: no `git diff` started inside a submodule.
+        assert_eq!(config[OsStr::new("diff.submodule")], "short");
         assert_eq!(
             plan.args,
             argv(&[
@@ -650,6 +700,7 @@ mod tests {
                 "diff-index",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=dirty",
                 "--numstat",
                 "HEAD",
                 "--"
@@ -659,10 +710,18 @@ mod tests {
         let mut status = command(&["-C", "repo", "-c", "a=b", "status", "--porcelain"]);
         status.env.insert(CONFIG_COUNT.into(), None);
         let plan = status.plan().unwrap();
-        assert_eq!(forced(&plan).len(), 3);
+        assert_eq!(forced(&plan).len(), 4);
         assert_eq!(
             plan.args,
-            argv(&["-C", "repo", "-c", "a=b", "status", "--porcelain"])
+            argv(&[
+                "-C",
+                "repo",
+                "-c",
+                "a=b",
+                "status",
+                "--ignore-submodules=dirty",
+                "--porcelain"
+            ])
         );
         for args in [
             &["log", "-1"][..],
@@ -695,6 +754,10 @@ mod tests {
                 .keys()
                 .any(|key| key.to_string_lossy().starts_with("GIT_CONFIG"))
         );
+        // The user's own fetch, pull or push reaches the remote (audit K01).
+        for key in [NO_LAZY_FETCH, ALLOW_PROTOCOL] {
+            assert!(!plan.env.contains_key(OsStr::new(key)), "{key}");
+        }
         assert_eq!(plan.args, argv(&["-C", "repo", "commit", "-m", "x"]));
         let mut diff = command(&["diff", "--cached", "--quiet"]);
         diff.user_action = true;
@@ -702,6 +765,115 @@ mod tests {
             diff.plan().unwrap().args,
             argv(&["diff", "--cached", "--quiet"])
         );
+        let mut status = command(&["status", "--porcelain"]);
+        status.user_action = true;
+        assert_eq!(
+            status.plan().unwrap().args,
+            argv(&["status", "--porcelain"])
+        );
+    }
+
+    #[test]
+    fn audit_k01_an_unattended_git_fetches_no_missing_object_and_allows_no_transport() {
+        // A missing object is an error, never a fetch from the promisor remote
+        // the repository's config names; an older Git that ignores that still
+        // refuses every transport. Every unattended plan, whatever it runs.
+        for args in [
+            &["-C", "repo", "status", "--porcelain"][..],
+            &["rev-parse", "--verify", "HEAD^{tree}"],
+            &["-C", "repo", "read-tree", "HEAD"],
+            &["--version"],
+        ] {
+            let plan = command(args).plan().unwrap();
+            assert_eq!(
+                plan.env.get(OsStr::new(NO_LAZY_FETCH)),
+                Some(&Some("1".into())),
+                "{args:?}"
+            );
+            assert_eq!(
+                plan.env.get(OsStr::new(ALLOW_PROTOCOL)),
+                Some(&Some("".into())),
+                "{args:?}"
+            );
+        }
+        // A caller cannot turn either back on.
+        let mut caller = command(&["status"]);
+        caller.env.extend([
+            (NO_LAZY_FETCH.into(), Some("0".into())),
+            (ALLOW_PROTOCOL.into(), Some("ssh:https:file".into())),
+        ]);
+        let plan = caller.plan().unwrap();
+        assert_eq!(
+            plan.env.get(OsStr::new(NO_LAZY_FETCH)),
+            Some(&Some("1".into()))
+        );
+        assert_eq!(
+            plan.env.get(OsStr::new(ALLOW_PROTOCOL)),
+            Some(&Some("".into()))
+        );
+        let mut removed = command(&["status"]);
+        removed
+            .env
+            .extend([(NO_LAZY_FETCH.into(), None), (ALLOW_PROTOCOL.into(), None)]);
+        let plan = removed.plan().unwrap();
+        assert_eq!(
+            plan.env.get(OsStr::new(NO_LAZY_FETCH)),
+            Some(&Some("1".into()))
+        );
+        assert_eq!(
+            plan.env.get(OsStr::new(ALLOW_PROTOCOL)),
+            Some(&Some("".into()))
+        );
+    }
+
+    #[test]
+    fn audit_k02_commands_that_read_the_work_tree_do_not_look_inside_submodules() {
+        for (args, expected) in [
+            (
+                &["-C", "repo", "-c", "core.quotePath=false", "status", "-z"][..],
+                &[
+                    "-C",
+                    "repo",
+                    "-c",
+                    "core.quotePath=false",
+                    "status",
+                    "--ignore-submodules=dirty",
+                    "-z",
+                ][..],
+            ),
+            (
+                &["diff-index", "-M", "--numstat", "HEAD"],
+                &[
+                    "diff-index",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=dirty",
+                    "-M",
+                    "--numstat",
+                    "HEAD",
+                ],
+            ),
+            (
+                &["diff-files", "--name-only"],
+                &[
+                    "diff-files",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=dirty",
+                    "--name-only",
+                ],
+            ),
+            // Commands that compare trees only, or do not compare at all.
+            (
+                &["diff", "--cached", "HEAD"],
+                &["diff", "--no-ext-diff", "--no-textconv", "--cached", "HEAD"],
+            ),
+            (&["add", "-A", "--", "."], &["add", "-A", "--", "."]),
+            (&["ls-files", "-s"], &["ls-files", "-s"]),
+            (&["--version"], &["--version"]),
+        ] {
+            assert_eq!(command(args).plan().unwrap().args, argv(expected));
+        }
     }
 
     fn listed(code: i32, stdout: &[u8]) -> crate::process::ProcessOutput {
@@ -770,6 +942,7 @@ mod tests {
         }
         for free in [
             &["rev-parse", "--show-toplevel"][..],
+            &["-C", "repo", "ls-tree", "-r", "-d", "-z", "HEAD"],
             &["-C", "repo", "merge-base", "--is-ancestor", "a", "b"],
             &["remote", "get-url", "origin"],
             &["check-ignore", "--stdin", "-z"],
@@ -805,7 +978,7 @@ mod tests {
             .ok()
             .unwrap();
         let config = forced(&off);
-        assert_eq!(config.len(), 3 + 2 * 2 + 2 * 4);
+        assert_eq!(config.len(), 4 + 2 * 2 + 2 * 4);
         assert_eq!(config[OsStr::new("core.hooksPath")], no_hooks_path());
         for hook in ["audit", "Two Words.v2"] {
             assert_eq!(config[OsStr::new(&format!("hook.{hook}.enabled"))], "false");
@@ -886,7 +1059,7 @@ mod tests {
     #[test]
     fn every_plan_skips_optional_locks_and_keeps_the_rest() {
         for args in [
-            &["-C", "repo", "status", "--porcelain"][..],
+            &["-C", "repo", "ls-files", "--stage"][..],
             &["-C", "repo", "-c", "core.quotePath=false", "add", "-A"],
             &["--version"],
         ] {
