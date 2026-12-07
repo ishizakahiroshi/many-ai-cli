@@ -56,7 +56,7 @@ Release artifacts are published at
 - A headless prompt passed to a provider as an argument that starts with `-`
   now gets a leading space, so the provider's CLI cannot read it as an option.
 - The Git commands the Hub runs on its own (change counts, the Git tab's
-  status and diff, turn snapshots) no longer fetch objects missing from a
+  status, diffs and history, turn snapshots) no longer fetch objects missing from a
   partial clone and no longer start any transport, and no longer look inside
   submodules, so commands named by a submodule's own configuration (filters,
   diff drivers) do not run. In a partial clone these reads now fail instead of
@@ -76,11 +76,12 @@ Release artifacts are published at
   a remote Hub's token in the list of connections. "Open" asks for a one-time
   launch code at the moment you press it, after checking who listens on the
   forwarded port. Older remote Hubs without launch codes open signed out.
-- Approval risk and rule matching now split a command the way the shell does.
-  A command containing a blank other than space, tab or newline (for example a
-  no-break space or a carriage return) is never rated low or approved by a
-  rule, and a command that mentions `/dev/tcp` or `/dev/udp`, or reads input
-  from a redirection whose target contains an expansion, always asks you.
+- Approval risk and rule matching now read a command exactly as the shell
+  receives it, without collapsing runs of spaces first. A command containing a
+  blank other than a space or a newline (for example a tab, a no-break space or
+  a carriage return) is never rated low or approved by a rule, and a command
+  that mentions `/dev/tcp` or `/dev/udp`, or reads input from a redirection
+  whose target contains an expansion, always asks you.
 - Notification bodies sent to ntfy or a webhook now hide more secret forms
   (common token prefixes, JWTs, `Authorization` values, `NAME=value` and
   `--option value` pairs whose name ends in token, secret, password, key and

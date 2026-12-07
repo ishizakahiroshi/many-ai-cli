@@ -325,23 +325,18 @@ pub fn authorize(
 }
 
 /// Keeps line breaks (each line is a separate command for `classify_risk`) and
-/// collapses runs of spaces and tabs inside a line.
+/// drops the lines that hold only spaces and tabs.
 ///
-/// Audit K10: only `\n` breaks a line and only spaces and tabs are collapsed,
-/// where bash splits words too. Any other blank (U+00A0, U+3000, VT, FF, a lone
-/// CR) is part of a word for bash, so it stays: what is classified and matched
-/// is the text the shell reads, and `classify_risk` and `Policy::evaluate` keep
-/// it from low and from rules.
+/// Audit K10: what is classified and matched is the text the shell reads. A
+/// line is kept as written: collapsing a run of spaces or tabs changes what
+/// bash reads when the first of them is escaped (`a\  -x` is the words `a ` and
+/// `-x`, `a\ -x` is the one word `a -x`) or quoted. Only `\n` breaks a line;
+/// any other blank (U+00A0, U+3000, VT, FF, a lone CR) stays, and
+/// `classify_risk` and `Policy::evaluate` keep it from low and from rules.
 fn compact_lines(command: &str) -> String {
     command
         .split('\n')
-        .map(|line| {
-            line.split([' ', '\t'])
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.chars().all(|c| matches!(c, ' ' | '\t')))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -714,18 +709,49 @@ mod tests {
                 "{full:?}"
             );
         }
-        // Spaces and tabs are where bash splits too: still low and matched.
-        for full in [
-            "head sub/synthetic.sh",
-            "head\tsub/synthetic.sh",
-            "head  sub/synthetic.sh",
-        ] {
+        // Spaces are where bash splits too: still low and matched, as written.
+        for full in ["head sub/synthetic.sh", "head  sub/synthetic.sh"] {
             let (summary, authority, allowed) = verified_decision(&policy, full);
             assert_eq!(authority, CommandAuthority::Verified, "{full:?}");
-            assert_eq!(summary.command, "head sub/synthetic.sh", "{full:?}");
+            assert_eq!(summary.command, full, "{full:?}");
             assert_eq!(summary.risk, "low", "{full:?}");
             assert!(allowed, "{full:?}");
         }
+        // A tab is no longer turned into a space first; `plain_shell` refuses
+        // control characters, so it is not low.
+        let full = "head\tsub/synthetic.sh";
+        let (summary, _, allowed) = verified_decision(&policy, full);
+        assert_eq!(summary.command, full);
+        assert_ne!(summary.risk, "low");
+        assert!(!allowed);
+    }
+
+    #[test]
+    fn audit_k10_blanks_after_an_escaped_blank_are_not_collapsed() {
+        // `x\` and two blanks: bash reads the words `x ` and `-*`, a glob that a
+        // file named like an option in the working folder turns into that
+        // option (`--output=<file>` makes `git log` and `git diff` write).
+        // Collapsed to one blank it would be the one word `x -*`.
+        let policy = crate::approval::policy::Policy::from_yaml(
+            b"version: 1\nrules:\n - id: log\n   command: '^git log'\n - id: diff\n   command: '^git diff'\n - id: grep\n   command: '^grep'\n",
+        );
+        assert!(policy.warnings.is_empty(), "{:?}", policy.warnings);
+        for full in [
+            "git log :/one\\  -*",
+            "git diff :/one\\  -*",
+            "git diff x\\  -*",
+            "grep -r synthetic x\\ \t-*",
+        ] {
+            let (summary, authority, allowed) = verified_decision(&policy, full);
+            assert_eq!(authority, CommandAuthority::Verified, "{full:?}");
+            assert_eq!(&summary.command, full, "{full:?}: classified as written");
+            assert_ne!(summary.risk, "low", "{full:?}");
+            assert!(!allowed, "{full:?}");
+        }
+        // Control: with one escaped blank, `x -*` is one word for bash too.
+        let (summary, _, allowed) = verified_decision(&policy, "git diff x\\ -*");
+        assert_eq!(summary.risk, "low");
+        assert!(allowed);
     }
 
     #[test]

@@ -773,6 +773,8 @@ impl<'a> Git<'a> {
             if !submodules.is_empty() {
                 // Pathspec magic must stay on for the exclusions to exclude.
                 add_env.insert("GIT_LITERAL_PATHSPECS".into(), None);
+                self.exclusions_select_themselves(root, &submodules, &add_env)
+                    .await?;
             }
             let add: Vec<&str> = add.iter().map(String::as_str).collect();
             self.env(root, &add, add_env, false, false).await?;
@@ -815,6 +817,38 @@ impl<'a> Git<'a> {
             paths.push(path.to_owned());
         }
         Ok(paths)
+    }
+    /// Audit K02: each exclusion must select its own gitlink in the index, as
+    /// Git spells it there. A pathspec is not always read as written: Git for
+    /// Windows reads `\` in one as `/`, so a gitlink named `a\b` (which a
+    /// repository whose config turns `core.protectNTFS` off can hold) would not
+    /// be left out, and `add` would look inside it. No snapshot rather than one
+    /// that looks inside.
+    async fn exclusions_select_themselves(
+        &self,
+        root: &Path,
+        submodules: &[String],
+        env: &BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>>,
+    ) -> std::result::Result<(), String> {
+        let mut args = vec!["ls-files".to_owned(), "-s".into(), "-z".into(), "--".into()];
+        args.extend(submodules.iter().map(|path| format!(":(literal){path}")));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let listed = self.env(root, &args, env.clone(), false, false).await?;
+        let selected: std::collections::HashSet<&str> = listed
+            .split('\0')
+            .filter_map(|entry| {
+                let (meta, path) = entry.split_once('\t')?;
+                meta.starts_with("160000 ").then_some(path)
+            })
+            .collect();
+        if submodules
+            .iter()
+            .all(|path| selected.contains(path.as_str()))
+        {
+            Ok(())
+        } else {
+            Err("a submodule path does not select itself, so it cannot be left out".into())
+        }
     }
 }
 const OPEN: &str = "[MANY-AI-CLI-COMMIT]";

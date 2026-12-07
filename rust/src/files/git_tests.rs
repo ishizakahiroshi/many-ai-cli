@@ -1247,6 +1247,92 @@ async fn audit_k02_a_turn_snapshot_runs_no_filter_a_submodules_own_config_names(
     assert!(marker.exists(), "submodule filter control");
 }
 
+/// `git mktree -z` with `input` on stdin, outside `process::git`.
+#[cfg(windows)]
+fn mktree(service: &FilesService, root: &Path, input: &[u8]) -> String {
+    use std::io::Write;
+    let mut command = std::process::Command::new(&service.git_executable);
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["mktree", "-z"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in &service.git_environment {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn audit_k02_a_gitlink_its_exclusion_does_not_select_stops_the_snapshot() {
+    // Git for Windows reads `\` in a pathspec as `/`. A gitlink named `a\b`
+    // (a repository whose config turns core.protectNTFS off can hold one),
+    // laid over the real submodule `a/b`, is not left out by
+    // `:(exclude,literal)a\b`, and `add` looks inside the folder through a Git
+    // that reads its own config. No snapshot is taken instead.
+    let (dir, service, root) = repo().await;
+    let git = Git::new(&service, 20);
+    fs::write(root.join("r.txt"), "root\n").unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    let sub = nested(&git, &root, "a/b").await;
+    git.commit(&root, &root, &subject("base")).await.unwrap();
+    let commit = porcelain(&service, &sub, &["rev-parse", "HEAD"]);
+    porcelain(&service, &root, &["config", "core.protectNTFS", "false"]);
+    let mut entries = porcelain(&service, &root, &["ls-tree", "-z", "HEAD"]).into_bytes();
+    entries.extend_from_slice(format!("160000 commit {}\ta\\b\0", commit.trim()).as_bytes());
+    let tree = mktree(&service, &root, &entries);
+    let crafted = porcelain(
+        &service,
+        &root,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            "HEAD",
+            "-m",
+            "synthetic gitlink",
+        ],
+    );
+    porcelain(&service, &root, &["update-ref", "HEAD", crafted.trim()]);
+    let marker = dir.path().join("ran-filter.txt");
+    arm(&git, &sub, &filter_recorder(dir.path(), &marker)).await;
+    let turn_git = git.for_turn(&root, "synthetic-turn", true).await.unwrap();
+    assert!(turn_git.worktree_tree(&root).await.is_err());
+    assert!(
+        !marker.exists(),
+        "a turn snapshot looked inside a gitlink its exclusion did not select"
+    );
+    // Control: the same exclusions, given to plain Git's `add`, run it.
+    porcelain(&service, &root, &["read-tree", "HEAD"]);
+    plain(
+        &service,
+        &root,
+        &[
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":(exclude,literal)a/b",
+            ":(exclude,literal)a\\b",
+        ],
+    );
+    assert!(marker.exists(), "backslash gitlink control");
+}
+
 #[tokio::test]
 async fn audit_k02_a_shown_diff_starts_no_git_inside_a_submodule() {
     // `diff.submodule=diff` in the repository's config makes `diff`, `log`

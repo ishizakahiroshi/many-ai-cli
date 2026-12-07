@@ -438,7 +438,10 @@ fn audit_k16_outbound_body_hides_common_secret_forms_and_keeps_ordinary_text() {
     for input in ordinary {
         assert_eq!(mask_outbound(input), input);
     }
-    // Masking again changes nothing: no rule matches what another one wrote.
+    // For these inputs masking again changes nothing. Not every input: the
+    // `***` one pass writes can make what is left long enough for the shared
+    // table's six-character minimum, which a second pass then hides. A body
+    // is masked once, so that only hides a little more of what stays.
     for input in hidden.iter().map(String::as_str).chain(ordinary) {
         let once = mask_outbound(input);
         assert_eq!(mask_outbound(&once), once, "{input}");
