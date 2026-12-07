@@ -20,6 +20,13 @@ Release artifacts are published at
 
 ### Security
 
+- **The first instruction is no longer typed into an approval prompt.** A
+  child that gets its first instruction typed in (every CLI except Claude Code
+  and Codex) had it pasted and Enter pressed even while it showed an approval
+  prompt, such as a folder-trust question at startup, so that Enter could
+  answer the prompt. The Hub now checks for an open approval before it types
+  and again at the moment it writes; when one is open it types nothing and
+  tells the board and the conductor that the instruction was not delivered.
 - **CI and release builds use Bun 1.4.5.** Bun 1.4.5 is a security release
   that updates lsquic, c-ares, SQLite, llhttp and BoringSSL, with fixes in
   HTTP/3, TLS and DNS handling. The release jobs run `bun install` with Bun

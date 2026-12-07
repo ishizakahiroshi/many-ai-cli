@@ -33,12 +33,8 @@ impl Session {
     /// answers one prompt, the next that reads the same (same question and
     /// options) gets no record, yet it would take the Enter all the same.
     pub(super) fn guarded_input_block(&self) -> Option<&'static str> {
-        if self.approval.record().is_some()
-            || self.native_prompt_visible
-            || self.snapshot.activity.awaiting_approval
-            || self.snapshot.activity.awaiting_user
-        {
-            Some(INPUT_BLOCKED_BY_APPROVAL)
+        if let Some(detail) = self.approval_input_block() {
+            Some(detail)
         } else if !self.connected
             || self.input.initial_prompt_phase()
             || self.input.pending_len() != 0
@@ -48,6 +44,19 @@ impl Session {
         } else {
             None
         }
+    }
+    /// The approval half of `guarded_input_block`: an open approval (with or
+    /// without a record) would take the Hub's Enter as its answer. The first
+    /// instruction (`InitialPrompt`) checks only this half, because it is the
+    /// input the startup gate is waiting for. Audit K14: it skipped the check,
+    /// so its paste and Enter could confirm a startup prompt such as a
+    /// folder-trust question.
+    pub(super) fn approval_input_block(&self) -> Option<&'static str> {
+        (self.approval.record().is_some()
+            || self.native_prompt_visible
+            || self.snapshot.activity.awaiting_approval
+            || self.snapshot.activity.awaiting_user)
+            .then_some(INPUT_BLOCKED_BY_APPROVAL)
     }
 }
 impl Drop for FrameReservationGuard<'_> {
@@ -68,6 +77,16 @@ impl SessionEngine {
             Ok(session) => session.guarded_input_block(),
             Err(_) => Some(INPUT_NOT_READY),
         }
+    }
+    /// `INPUT_BLOCKED_BY_APPROVAL` while this session shows an approval that
+    /// the first instruction's Enter would answer, else `None`. For the
+    /// driver's decision before it types; the write checks again under the lock.
+    pub fn approval_input_block(&self, binding: SessionBinding) -> Option<&'static str> {
+        let mut state = lock(&self.state);
+        state
+            .session(binding)
+            .ok()
+            .and_then(|session| session.approval_input_block())
     }
     pub(super) fn input_ticket(
         &self,
@@ -123,7 +142,29 @@ impl SessionEngine {
         {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
+        if matches!(authority, InputAuthority::InitialPrompt)
+            && let Some(detail) = s.approval_input_block()
+        {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
         Ok(())
+    }
+    /// The first instruction's frames (paste, Enter and the extra Enter) are
+    /// re-checked under the state lock through the synchronous dispatch, so an
+    /// approval that appeared after the driver looked still stops them (K14).
+    fn dispatch_initial_prompt(
+        &self,
+        binding: SessionBinding,
+        dispatch: &mut dyn FnMut() -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        let mut state = lock(&self.state);
+        let session = state.session(binding)?;
+        if let Some(detail) = session.approval_input_block() {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
+        let result = dispatch();
+        drop(state);
+        result
     }
     /// Re-checks under the state lock through the synchronous dispatch, so an
     /// approval recorded meanwhile stops the frame (paste, Enter or its resend).
@@ -257,6 +298,14 @@ impl SessionEngine {
                     binding,
                     message,
                     Box::new(move |dispatch| self.dispatch_guarded_internal(binding, dispatch)),
+                )
+                .await
+        } else if matches!(authority, InputAuthority::InitialPrompt) {
+            self.transport
+                .send_guarded(
+                    binding,
+                    message,
+                    Box::new(move |dispatch| self.dispatch_initial_prompt(binding, dispatch)),
                 )
                 .await
         } else {
@@ -480,6 +529,13 @@ impl SessionEngine {
         // turn below: orchestration text must neither answer nor dismiss it.
         if matches!(request.authority, InputAuthority::GuardedInternal)
             && let Some(detail) = s.guarded_input_block()
+        {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
+        // The first instruction must not close an open approval as a new turn
+        // either (K14); only the approval half applies to it.
+        if matches!(request.authority, InputAuthority::InitialPrompt)
+            && let Some(detail) = s.approval_input_block()
         {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
@@ -821,16 +877,24 @@ impl InputQueue for SessionEngine {
                 session.awaiting_submit_enter = false;
             }
             if !result.remainder.is_empty() {
+                let held = match &result.error {
+                    Some(SessionError::InvalidRequest(detail)) if guarded_input_held(detail) => {
+                        Some(detail.clone())
+                    }
+                    _ => None,
+                };
                 // Revoked/cancelled work is never silently resurrected on reconnect,
-                // and orchestration text stopped by an approval is never replayed
-                // later without that check (the caller retries instead).
+                // and orchestration text or a first instruction stopped by an
+                // approval is never replayed later without that check (the
+                // caller retries or reports instead; K14).
                 if !matches!(
                     request.authority,
                     InputAuthority::UiApproval { .. } | InputAuthority::GuardedInternal
                 ) && !matches!(
                     result.error,
                     Some(SessionError::AuthenticationExpired | SessionError::Cancelled)
-                ) {
+                ) && held.is_none()
+                {
                     let mut state = lock(&self.state);
                     if let Some(s) = state
                         .sessions
@@ -844,18 +908,14 @@ impl InputQueue for SessionEngine {
                         }
                     }
                 }
-                let held = match &result.error {
-                    Some(SessionError::InvalidRequest(detail)) if guarded_input_held(detail) => {
-                        Some(detail.clone())
-                    }
-                    _ => None,
-                };
+                let queued = held.is_none();
                 receipt.disposition = InputDisposition::Failed {
                     unsent_remainder: result.remainder,
                     detail: held.unwrap_or_else(|| format!("{:?}", result.error)),
                 };
-                // Guarded text is never queued, so there is no "deferred" notice.
-                if !matches!(request.authority, InputAuthority::GuardedInternal) {
+                // Guarded text and held input are never queued, so there is no
+                // "deferred" notice.
+                if !matches!(request.authority, InputAuthority::GuardedInternal) && queued {
                     let effects = self
                         .broadcast_ui(deferred_message(binding.session, DeferredReason::Wrapper));
                     if let Err(e) = self.apply_effects(effects).await {
