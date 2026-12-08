@@ -377,6 +377,8 @@
   "spawn_delegation_note": "セッション単位で切り替えられるのは claude と grok です。codex / copilot / cursor-agent / opencode はプロジェクト直下の AGENTS.md へ案内を書き込む方式なので、このチェックではなく設定（user_prefs.spawn.delegation_auto）に従います。このセッションのシステムプロンプトに短い案内を足し、AI が `many-ai-cli orchestrate` で子セッションを起こして指示できることを知る状態にします。これは安全策ではありません。子の起動は今までどおり確認ダイアログが出ますし、オフでもサブコマンド自体は動きます。",
   "spawn_initial_prompt_label": "最初に渡す指示（任意）",
   "spawn_initial_prompt_placeholder": "例: <planのパス> これやって",
+  "spawn_remember_prompt_label": "前回の指示を覚える（この起動先だけ）",
+  "spawn_remember_prompt_tooltip": "オンにすると、この起動先（Shell・Claude Code など）を選んだときに前回の指示が入った状態になります。ほかの起動先には入りません。指示は設定ファイルにそのまま保存されるので、パスワードは入れないでください。",
   "settings": "設定",
   "settings_language": "言語",
   "settings_theme": "テーマ",

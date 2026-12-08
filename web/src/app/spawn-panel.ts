@@ -15,6 +15,7 @@ import { commandMissingIds, isAiLaunchProvider, spawnLaunchBlockReason } from '.
 import { reconcileSpawnProviderOptions } from './spawn-provider-options.js';
 import { orchestrationCliOptions, ORCHESTRATION_ROLE_DEFS } from './orchestration-roles.js';
 import { DEFAULT_APPROVAL_FORM_SETTINGS, hasProviderBooleanSetting, isApprovalSettingsMemoryEnabled, mergeApprovalSettings, mergeProviderBooleanSetting, restoreApprovalSettings, restoreProviderBooleanSetting, type ProviderBooleanSettingName } from './spawn-approval-memory.js';
+import { EMPTY_PROMPT_FIELD, rememberedPrompt, switchPromptField, withRememberedPrompt, type PromptField } from './spawn-prompt-memory.js';
 import { compareCwdByBasename, filterCwdSubdirItems, joinCwdChild, splitCwdPath, splitCwdTypeahead } from './cwd-path.js';
 import { effortForSpawnBody, effortLevelsFor, permissionModesFor, resolveSpawnEffortSelection, setLaunchOptionChoices } from './spawn-confirm-store.js';
 import {
@@ -128,6 +129,11 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   const spawnDelegation = document.getElementById('spawn-delegation') as HTMLInputElement | null;
   // plan_session-handoff-board_c4_prompted-spawn.md C2: 最初に渡す指示（任意）。
   const spawnInitialPrompt = document.getElementById('spawn-initial-prompt') as HTMLTextAreaElement | null;
+  const spawnRememberPrompt = document.getElementById('spawn-remember-prompt') as HTMLInputElement | null;
+  // 欄の中身がどこから来たか（起動先ごとの記憶 / その場の入力 / 呼び出し元が入れた文）。
+  let promptField: PromptField = EMPTY_PROMPT_FIELD;
+  let promptShownFor = '';
+  let promptFromCaller = false;
   const spawnModelInput = document.getElementById('spawn-model');
   const spawnModelDatalist = document.getElementById('spawn-model-datalist');
   const spawnModelClearBtn = document.getElementById('spawn-model-clear');
@@ -378,6 +384,39 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   }
   spawnEffortSelect?.addEventListener('change', () => {
     void persistEffortSelection();
+  });
+
+  // ---- 最初に渡す指示の記憶（起動先ごと。spawn-prompt-memory.ts）----
+  // 呼び出し元（メモの「ここから起動」など）が入れた文は一回きりなので、
+  // 差し替えも保存もしない。
+  function syncPromptMemory(provider: string, reload = false): void {
+    if (!spawnInitialPrompt || !spawnRememberPrompt) return;
+    const remembered = rememberedPrompt(readSpawnDefaults(), provider);
+    spawnRememberPrompt.disabled = promptFromCaller;
+    if (promptFromCaller) {
+      spawnRememberPrompt.checked = false;
+      return;
+    }
+    if (!reload && provider === promptShownFor) return;
+    promptShownFor = provider;
+    spawnRememberPrompt.checked = remembered !== null;
+    const next = switchPromptField(promptField, spawnInitialPrompt.value, remembered);
+    promptField = next.field;
+    spawnInitialPrompt.value = next.value;
+  }
+
+  async function persistPromptMemory(): Promise<void> {
+    if (!spawnInitialPrompt || !spawnRememberPrompt || promptFromCaller) return;
+    const text = spawnRememberPrompt.checked ? spawnInitialPrompt.value : null;
+    promptField = { ...promptField, fromMemory: text !== null };
+    setUserPref('spawn.defaults', withRememberedPrompt(readSpawnDefaults(), spawnProviderEl.value, text));
+    await flushUserPrefsPut();
+  }
+  spawnRememberPrompt?.addEventListener('change', () => {
+    void persistPromptMemory();
+  });
+  spawnInitialPrompt?.addEventListener('change', () => {
+    if (spawnRememberPrompt?.checked) void persistPromptMemory();
   });
 
   function selectedSubscriptionID(): string {
@@ -1256,6 +1295,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     syncPermissionModeOptions(p);
     syncEffortField(p);
     refreshRemoteAttachLaunchRow(false);
+    syncPromptMemory(p);
   }
 
   function applySpawnApprovalSettings(provider: string, defaults: Record<string, unknown>): void {
@@ -1415,6 +1455,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     // いじった一時的な選択ではなく保存値が正）。
     refreshSubscriptionSelector({ restoreSaved: true });
     refreshRemoteAttachLaunchRow(true);
+    syncPromptMemory(provider, true);
   }
 
   function currentApprovalSettings(provider: string): Record<string, string> {
@@ -1467,6 +1508,12 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   spawnOpenCodeFullAllow?.addEventListener('change', queueApprovalSettingsPersistence);
 
   function loadSpawnSettings() {
+    // 呼び出し元が入れた文は、開き直したら持ち越さない（記憶やその場の入力へ戻す）。
+    if (promptFromCaller && spawnInitialPrompt) {
+      spawnInitialPrompt.value = '';
+      promptFromCaller = false;
+      promptField = EMPTY_PROMPT_FIELD;
+    }
     if (spawnRememberApprovalSettings) spawnRememberApprovalSettings.checked = true;
     applySpawnApprovalSettings(spawnProviderEl.value, {});
     try {
@@ -2247,8 +2294,10 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         } catch (_) {}
       })();
     }
-    if (spawnInitialPrompt) {
-      spawnInitialPrompt.value = opts.prompt || '';
+    if (spawnInitialPrompt && opts.prompt) {
+      spawnInitialPrompt.value = opts.prompt;
+      promptFromCaller = true;
+      syncPromptMemory(spawnProviderEl.value);
       spawnInitialPrompt.dispatchEvent(new Event('input', { bubbles: true }));
     }
     newSessionPanel.hidden = false;
@@ -3128,8 +3177,12 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
           codexModelSelection === submittedCodexSelection && claudeModelSelection === submittedClaudeSelection;
         if (sameForm && (!startupPlaced || newSessionPanel.hidden)) {
           document.getElementById('spawn-label').value = '';
-          // 一度届けたら消す。label と同じく「次回また送られる」を避ける一回性の欄。
+          // 一度届けたら消す。「覚える」がオンの起動先だけ、覚えた指示へ戻る。
           if (spawnInitialPrompt) spawnInitialPrompt.value = '';
+          promptFromCaller = false;
+          promptField = EMPTY_PROMPT_FIELD;
+          // この直前の saveSpawnSettings がローカルの記憶は同期で書き終えている。
+          syncPromptMemory(provider, true);
           codexModelSelection  = null;
           claudeModelSelection = null;
           newSessionPanel.hidden = true;

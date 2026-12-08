@@ -126,6 +126,7 @@ test('actual spawn click keeps its tab through risk wait, preference save, and n
   spawnSubscriptionRow:{hidden:true},spawnIsolateWorktree:{checked:false},spawnDelegation:{checked:false},spawnRememberApprovalSettings:{checked:true},
   mergeProviderBooleanSetting:(base:any)=>base,mergeApprovalSettings:(base:any,_provider:string,body:any)=>{assert.equal(body.client_request_id,undefined);return base;},
   saveSpawnSettings:async(value:any)=>{defaults=value;tab='during-save';},newSessionPanel:{hidden:false},setSpawnOrchestrationMode:no,
+  promptFromCaller:false,promptField:null,EMPTY_PROMPT_FIELD:null,syncPromptMemory:no,
   window:{launchDetachedPreset:(opts:any)=>{nested=opts;return Promise.resolve();}},alert:(msg:string)=>{throw Error(msg);},t:(key:string)=>key};
  runInNewContext(compile(text.slice(start,end))+'\nglobalThis.spawn=spawnSession;',ctx);await ctx.spawn();
  assert.equal(requestBody.client_request_id,'ordinary-id');assert.equal(nested.sourceTabId,'click-tab');
@@ -166,6 +167,7 @@ test('actual spawn click hands the shell remote-attach choice to its own shells 
   spawnRemoteAttachSelect:{value:'last'},normalizeLaunchChoice,remoteAttachLaunchDetails,REMOTE_ATTACH_LAUNCH_EVENT,REMOTE_LAUNCH_KEY:'remote_attach_launch',
   spawnSubscriptionRow:{hidden:true},spawnIsolateWorktree:{checked:false},spawnDelegation:{checked:false},spawnRememberApprovalSettings:{checked:true},
   mergeProviderBooleanSetting:(base:any)=>base,mergeApprovalSettings:(base:any)=>base,saveSpawnSettings:async()=>{},newSessionPanel:{hidden:false},setSpawnOrchestrationMode:no,
+  promptFromCaller:false,promptField:null,EMPTY_PROMPT_FIELD:null,syncPromptMemory:no,
   window:{launchDetachedPreset:(opts:any)=>{nested=opts;return Promise.resolve();}},alert:(msg:string)=>{throw Error(msg);},t:(key:string)=>key,showToast:no};
  runInNewContext(compile(text.slice(start,end))+'\nglobalThis.spawn=spawnSession;',ctx);await ctx.spawn();await tick();
  assert.equal(nested.presetId,'shell-2x2');assert.equal(nested.remoteAttachChoice,'last');

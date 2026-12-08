@@ -10,6 +10,13 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Added
+
+- The new-session form can remember the initial instruction. A checkbox under
+  the field is set per launch target (Shell, Claude Code, Codex, ...): where it
+  is on, the previous instruction is filled in again; other targets are not
+  affected.
+
 ### Fixed
 
 - When signing in to a subscription profile failed to open its login session,

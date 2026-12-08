@@ -377,6 +377,8 @@
   "spawn_delegation_note": "Per-session switching works for claude and grok. codex, copilot, cursor-agent and opencode get the note written into the project's AGENTS.md instead, so they follow the setting (user_prefs.spawn.delegation_auto) rather than this checkbox. Adds a short note to this session's system prompt so the AI knows it can run `many-ai-cli orchestrate` to spawn and instruct child sessions. This is not a safety switch: spawning a child still asks for your confirmation, and the subcommands keep working when this is off.",
   "spawn_initial_prompt_label": "Initial instruction (optional)",
   "spawn_initial_prompt_placeholder": "e.g. <path to plan.md> do this",
+  "spawn_remember_prompt_label": "Remember this instruction (this launch target only)",
+  "spawn_remember_prompt_tooltip": "When on, choosing this launch target (Shell, Claude Code, ...) fills in the previous instruction. Other targets are not affected. The text is saved as-is in the config file, so do not put passwords here.",
   "settings": "Settings",
   "settings_language": "Language",
   "settings_theme": "Theme",

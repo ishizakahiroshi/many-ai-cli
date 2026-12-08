@@ -107,6 +107,7 @@ function spawnFixture(options: { status?: number; pendingHttp?: boolean; rejectN
     waitForTrackedSpawn: () => { calls.push('legacy-wait'); return Promise.resolve([7]); }, activateSession: () => { calls.push('activate'); }, spawnErrorMessage: async () => 'synthetic rejection',
     alert: () => { calls.push('alert'); }, showToast: (text: string) => { notices.push(text); }, t: (key: string) => key,
     boardHandoff: null, setBoardHandoff: (next: any) => { context.boardHandoff = next; },
+    promptFromCaller: false, promptField: null, EMPTY_PROMPT_FIELD: null, syncPromptMemory: no,
     CustomEvent: class { constructor(public type: string) {} }, window: { dispatchEvent: (event: any) => { events.push(event.type); } } };
   runInNewContext(compile(moduleSource.slice(start, end)) + '\nglobalThis.spawn=spawnSession;', context);
   return { context, calls, store, notices, bodies, events, resolveHttp: (value: any) => resolveHttp(value) };

@@ -1487,6 +1487,12 @@
             <textarea id="spawn-initial-prompt" class="ui-input spawn-input spawn-textarea" rows="3"
                       data-i18n-placeholder="spawn_initial_prompt_placeholder"
                       placeholder="e.g. &lt;path to plan.md&gt; do this"></textarea>
+            <!-- 起動先（provider）ごとの opt-in。記憶は spawn-prompt-memory.ts。 -->
+            <label class="spawn-remember-approval-label spawn-remember-prompt-label"
+                   data-i18n-tooltip="spawn_remember_prompt_tooltip">
+              <input id="spawn-remember-prompt" type="checkbox">
+              <span data-i18n="spawn_remember_prompt_label">Remember this instruction (this launch target only)</span>
+            </label>
           </div>
 
           <!-- C2: Detached 設定セクション -->

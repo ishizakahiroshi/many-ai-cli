@@ -377,6 +377,8 @@
   "spawn_delegation_note": "Chỉ claude và grok mới chuyển đổi được theo từng session. codex, copilot, cursor-agent và opencode nhận ghi chú này qua tệp AGENTS.md ở thư mục gốc của dự án, nên chúng tuân theo cài đặt (user_prefs.spawn.delegation_auto) chứ không theo ô đánh dấu này. Thêm một ghi chú ngắn vào system prompt của session này để AI biết nó có thể chạy `many-ai-cli orchestrate` nhằm tạo và chỉ thị cho các session con. Đây không phải là công tắc an toàn: việc tạo session con vẫn hỏi xác nhận của bạn, và các subcommand vẫn hoạt động khi tùy chọn này tắt.",
   "spawn_initial_prompt_label": "Hướng dẫn ban đầu (tùy chọn)",
   "spawn_initial_prompt_placeholder": "vd. <đường dẫn plan.md> làm việc này",
+  "spawn_remember_prompt_label": "Ghi nhớ hướng dẫn này (chỉ cho đích khởi chạy này)",
+  "spawn_remember_prompt_tooltip": "Khi bật, lúc chọn đích khởi chạy này (Shell, Claude Code, ...) hướng dẫn lần trước sẽ được điền sẵn. Các đích khác không bị ảnh hưởng. Nội dung được lưu nguyên văn trong tệp cấu hình, nên đừng nhập mật khẩu.",
   "settings": "Cài đặt",
   "settings_language": "Ngôn ngữ",
   "settings_theme": "Giao diện",
