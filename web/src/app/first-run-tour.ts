@@ -158,6 +158,8 @@ export function initFirstRunTour(): void {
     });
   };
 
-  if (typeof window.t === 'function') start();
-  else document.addEventListener('i18n-ready', start, { once: true });
+  // 辞書が届いてから始める。window.t が関数かどうかでは判定しない: 辞書が届く前から app.ts の
+  // 仮の関数（キー名をそのまま返す）が入っているので、文言がキー名のまま出る。
+  // i18n-ready は、この呼び出し（モジュールの評価中）より必ず後に 1 回来る。
+  document.addEventListener('i18n-ready', start, { once: true });
 }

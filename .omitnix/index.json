@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "5325bbccea8024b4e34b57426ca4762c3f3de552",
+    "commit": "086c7a0d978fa3941f012664d64a57662e6f5f49",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2194,
-    "analyzed": 1730,
+    "discovered": 2195,
+    "analyzed": 1731,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 447,
@@ -53322,6 +53322,36 @@
     },
     {
       "path": "web/tests/files-open-mode.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/first-run-tour.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

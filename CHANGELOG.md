@@ -32,6 +32,9 @@ Release artifacts are published at
   pane kept saying it was starting. A run of `\r` followed by `\n` is now left
   as it is; a `\r` that really overwrites a line still clears the rest of it
   (#56).
+- The 60-second tour no longer shows raw key names such as
+  `first_run_tour_skip` the first time the Hub is opened. It could open before
+  the translations had loaded; it now waits for them (#56).
 
 ### Security
 
