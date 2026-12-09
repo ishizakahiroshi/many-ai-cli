@@ -24,6 +24,14 @@ Release artifacts are published at
   failed: the launch failed (with the reason the launcher gave), the session
   did not register within 20 seconds, the request was cancelled, or the Hub was
   shutting down.
+- **On a Linux Hub, a screen drawn line by line on the main buffer no longer
+  comes out blank.** A Linux PTY turns the `\r\n` an app writes into `\r\r\n`.
+  The display filter that clears what is left of a line after a carriage return
+  took the first `\r` for an overwrite and erased the line that had just been
+  drawn, so the first screen of a signed-out Claude Code stayed empty and the
+  pane kept saying it was starting. A run of `\r` followed by `\n` is now left
+  as it is; a `\r` that really overwrites a line still clears the rest of it
+  (#56).
 
 ### Security
 

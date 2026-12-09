@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "927551d7c349954ea81ac8d8e687f11b1bc8ade8",
-    "dirty": true,
+    "commit": "5325bbccea8024b4e34b57426ca4762c3f3de552",
+    "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2193,
-    "analyzed": 1729,
+    "discovered": 2194,
+    "analyzed": 1730,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 447,
@@ -53202,6 +53202,36 @@
     },
     {
       "path": "web/tests/composer-paste-protection.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/cr-erase-filter-render.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

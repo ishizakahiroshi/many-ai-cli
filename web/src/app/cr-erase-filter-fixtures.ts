@@ -88,3 +88,57 @@ test('main buffer の連続する上書き行には毎回 EL が入る', () => {
   const { out } = filterBareCarriageReturnPure(bytes('10%\r20%\r5%\r'), initialState());
   assert.equal(str(out), `10%\r${EL}20%\r${EL}5%`);
 });
+
+// Linux の PTY（ONLCR）は、アプリが書いた \r\n を \r\r\n にして流す。1 つ目の \r を単独 CR と
+// 見て EL を入れると、main buffer に描いたばかりの行が毎行消える（未ログインの Claude Code の
+// 初回画面が真っ白のままになった）。
+function feed(chunks: string[]): string {
+  let state = initialState();
+  let joined = '';
+  for (const chunk of chunks) {
+    const r = filterBareCarriageReturnPure(bytes(chunk), state);
+    state = r.state;
+    joined += str(r.out);
+  }
+  return joined;
+}
+
+test('\\r\\r\\n の行には EL を挿入しない', () => {
+  const input = 'Welcome\r\r\nline 2\r\r\n';
+  assert.equal(feed([input]), input);
+});
+
+test('\\r が 3 個以上続いても、後ろが \\n なら EL を挿入しない', () => {
+  const input = 'line\r\r\r\nnext';
+  assert.equal(feed([input]), input);
+});
+
+test('\\r\\r\\n がチャンクの境目で割れても EL を挿入しない', () => {
+  const input = 'line\r\r\nnext';
+  assert.equal(feed(['line\r', '\r\nnext']), input);
+  assert.equal(feed(['line\r\r', '\nnext']), input);
+  assert.equal(feed(['line\r', '\r', '\nnext']), input);
+  assert.equal(feed(['line', '\r', '\r', '\n', 'next']), input);
+});
+
+test('\\r\\r\\n を 1 バイトずつ流しても 1 バイトも増えない', () => {
+  const input = 'row 1\r\r\nrow 2\r\r\n\r\r\nrow 4\r\r\n';
+  assert.equal(feed(Array.from(input)), input);
+});
+
+test('チャンク末尾に \\r が続いても、持ち越すのは最後の 1 個だけ', () => {
+  const first = filterBareCarriageReturnPure(bytes('line\r\r\r'), initialState());
+  assert.equal(str(first.out), 'line\r\r');
+  assert.equal(str(first.state.carry), '\r');
+});
+
+// 上書きの残りを消す目的は落とさない: \r が続いた後ろが \n でなければ、EL を 1 回入れる。
+test('\\r が続いた後ろが \\n でなければ EL を挿入する', () => {
+  assert.equal(feed(['10%\r\r5%']), `10%\r\r${EL}5%`);
+  assert.equal(feed(['10%\r', '\r5%']), `10%\r\r${EL}5%`);
+  assert.equal(feed(['10%\r\r', '5%']), `10%\r\r${EL}5%`);
+});
+
+test('\\r\\r\\n の行と上書きの行が混ざっても、上書きの行にだけ EL が入る', () => {
+  assert.equal(feed(['loading 100%\rdone\r\r\nnext\r\r\n']), `loading 100%\r${EL}done\r\r\nnext\r\r\n`);
+});
