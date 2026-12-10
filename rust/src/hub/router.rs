@@ -589,7 +589,8 @@ impl ServiceRouter {
         self
     }
     /// The dashboard's proof: the signed UI cookie plus same-origin Fetch
-    /// Metadata and an allowed Origin. Provider credentials cannot claim it.
+    /// Metadata and an allowed Origin (a same-origin read carries no Origin;
+    /// see `auth::dashboard_fetch`). Provider credentials cannot claim it.
     fn ui_proof(
         &self,
         request: &Request,
@@ -602,16 +603,10 @@ impl ServiceRouter {
         self.config.snapshot().ok().and_then(|snapshot| {
             let config = snapshot.config;
             let bound = self.auth.valid_ui_cookie(request, &config, now)
-                && request
-                    .header("Sec-Fetch-Site")
-                    .trim()
-                    .eq_ignore_ascii_case("same-origin")
-                && !request.header("Origin").trim().is_empty()
-                && auth::allowed_origin(
-                    request.header("Origin").trim(),
+                && auth::dashboard_fetch(
+                    request,
                     i64::from(self.bound_port),
                     &config.hub.allowed_hosts,
-                    auth::request_authority(request),
                 );
             epoch
                 .filter(|_| bound)

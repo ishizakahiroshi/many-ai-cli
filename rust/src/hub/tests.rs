@@ -90,6 +90,53 @@ fn service_host_portless_and_ipv6_compatibility() {
     ));
 }
 #[test]
+fn dashboard_fetch_lets_a_same_origin_read_go_without_origin_but_not_a_write() {
+    // What a browser sends for the dashboard page's own fetch: same-origin
+    // Fetch Metadata always, and Origin only for methods other than GET/HEAD.
+    let fetch = |method: &str, site: Option<&str>, origin: Option<&str>| {
+        let mut headers = vec![];
+        if let Some(site) = site {
+            headers.push(("Sec-Fetch-Site".to_owned(), site.to_owned()));
+        }
+        if let Some(origin) = origin {
+            headers.push(("Origin".to_owned(), origin.to_owned()));
+        }
+        Request {
+            method: method.into(),
+            path: "/api/acp/sessions/1/events".into(),
+            host: "example.test".into(),
+            headers,
+            ..Default::default()
+        }
+    };
+    let hosts = ["example.test".to_owned()];
+    let bound = |request: &Request| dashboard_fetch(request, 48888, &hosts);
+    // The reads of an ACP session (list, events, saved conversations).
+    assert!(bound(&fetch("GET", Some("same-origin"), None)));
+    assert!(bound(&fetch("HEAD", Some("same-origin"), None)));
+    // A write still has to name its origin.
+    assert!(!bound(&fetch("POST", Some("same-origin"), None)));
+    assert!(bound(&fetch(
+        "POST",
+        Some("same-origin"),
+        Some("https://example.test")
+    )));
+    // Another site, a missing Fetch Metadata or a foreign Origin is not the dashboard.
+    assert!(!bound(&fetch("GET", Some("cross-site"), None)));
+    assert!(!bound(&fetch("GET", Some("same-site"), None)));
+    assert!(!bound(&fetch("GET", None, None)));
+    assert!(!bound(&fetch(
+        "GET",
+        Some("same-origin"),
+        Some("https://other.test")
+    )));
+    assert!(bound(&fetch(
+        "GET",
+        Some("same-origin"),
+        Some("https://example.test")
+    )));
+}
+#[test]
 fn service_origin_http_default_port_and_configured_https() {
     let local = "127.0.0.1:48888";
     assert!(!allowed_origin("http://localhost", 48888, &[], local));

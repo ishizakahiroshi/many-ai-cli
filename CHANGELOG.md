@@ -35,6 +35,15 @@ Release artifacts are published at
 - The 60-second tour no longer shows raw key names such as
   `first_run_tour_skip` the first time the Hub is opened. It could open before
   the translations had loaded; it now waits for them (#56).
+- **An agent session (ACP, such as Antigravity) now shows the agent's
+  answers.** The session started and prompts were sent, but every read
+  (the session list, its events and its saved conversations) was refused with
+  403 "ACP sessions are driven from the signed-in dashboard only". The Hub
+  required an `Origin` header as part of the dashboard's proof, and browsers do
+  not send one on a same-origin GET. A GET or HEAD without `Origin` now passes
+  on same-origin Fetch Metadata plus the signed UI cookie; a request that names
+  an `Origin` must still name an allowed one, and every other method still
+  needs one (#58).
 
 ### Security
 
