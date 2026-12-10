@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "086c7a0d978fa3941f012664d64a57662e6f5f49",
+    "commit": "4706043180645bfaa4819b2a01761702fde0f6f6",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2195,
-    "analyzed": 1731,
+    "discovered": 2197,
+    "analyzed": 1733,
     "unresolved": 17,
     "unknown": 0,
     "unclaimed": 447,
@@ -51525,6 +51525,36 @@
       "unresolved": []
     },
     {
+      "path": "web/src/debug/marker-leak.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "marker-leak.ts — 一時観測専用。完了マーカーが画面（端末）へ隠れずに出た瞬間の記録。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/debug/probe.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -53592,6 +53622,36 @@
     },
     {
       "path": "web/tests/live-status-color.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/marker-leak.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

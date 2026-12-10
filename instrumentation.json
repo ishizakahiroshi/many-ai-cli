@@ -581,7 +581,7 @@
     },
     {
       "id": "marker-leak-recorder",
-      "status": "removed",
+      "status": "active",
       "purpose": "完了マーカーのタグが端末に隠れずに出る不具合（2026-12-02 Codex session で、修正 9ffaa297 の後も再現）の観測。出た瞬間の直前の端末バイト列と、隠す処理の状態を、後から調べられる形で残す",
       "addedIn": "unreleased",
       "gate": "opt-in build: MAI_DEBUG=1 のウェブビルドだけ（rust-local.ps1 の通常の手元ビルドは既定で ON、-NoWebDebug か -Release で OFF）。通常のリリースの成果物には入らない。記録するのは、隠す処理を通した直後のバイト列にタグが残った瞬間（marker.leak）と、描画が終わった画面にタグの文字が並んでいた瞬間（marker.screen・0.4 秒に 1 回まで）だけ。本文・パス・入力は残さず、見える文字は . に潰し、制御文字と ESC シーケンスとタグだけを残す。保存先はブラウザのダウンロード（mai-marker-leak-*.json・1 ページ 10 件まで）と localStorage の直近 30 件。Hub への送信はしない",
@@ -601,10 +601,9 @@
         "mai-marker-leak-",
         "mai.markerLeak.records"
       ],
+      "due": "2026-12-24",
       "removalCondition": "原因を特定して修正し、利用者が通常ビルドで完了マーカーが隠れることを確認した後、または次回リリース前の早い方で make debug-purge id=marker-leak-recorder を実行する。共有フック（terminal.ts の marker.leak と marker.screen の 2 か所）は purge が sink と登録だけを片付けるので、必要なら手で外す。web/tests/session-startup.test.ts の sandbox に足した probe の stub は、恒久の記録点フック（probe.ts）の代役なので、記録点を外した後も残してよい",
-      "reason": "2026-12-02 利用者報告: Codex の session 52 で完了マーカーの開始・終了タグが端末に出た。修正 9ffaa297（カーソルが行頭へ戻った直後を隠す）の後、実行ファイルにそれが入っていることとブラウザが新しい JS であることまで確認したが、端末のバイト列が残っておらず原因を特定できない。利用者判断: 約 1 週間そのまま使い、出たら後追いで調べる",
-      "removedIn": "unreleased",
-      "removedOn": "2026-12-04"
+      "reason": "2026-12-02 利用者報告: Codex の session 52 で完了マーカーの開始・終了タグが端末に出た。修正 9ffaa297（カーソルが行頭へ戻った直後を隠す）の後、実行ファイルにそれが入っていることとブラウザが新しい JS であることまで確認したが、端末のバイト列が残っておらず原因を特定できない。利用者判断: 約 1 週間そのまま使い、出たら後追いで調べる\n2026-12-04 v0.12.0 のリリースのため、漏れが未修正のまま一度撤去\n2026-12-10 利用者報告: Codex の session で開始・終了タグが端末に出た。利用者の承認を得て再登録"
     }
   ]
 }
