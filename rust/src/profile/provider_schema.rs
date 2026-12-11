@@ -140,6 +140,44 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "status",
                 kind: "*VariantStatusDefinition",
             },
+            Field {
+                name: "withhold",
+                kind: "*VariantWithholdDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantWithholdDefinition",
+        fields: &[
+            Field {
+                name: "env",
+                kind: "map[string]string",
+            },
+            Field {
+                name: "config_env",
+                kind: "*WithholdConfigEnvDefinition",
+            },
+            Field {
+                name: "restart_args",
+                kind: "[]string",
+            },
+        ],
+    },
+    Schema {
+        name: "WithholdConfigEnvDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "json_key",
+                kind: "string",
+            },
+            Field {
+                name: "append",
+                kind: "[]map[string]string",
+            },
         ],
     },
     Schema {
@@ -1123,6 +1161,14 @@ impl GoWire for ProfileServiceDefinition {
 }
 impl GoWire for VariantStatusDefinition {
     const GO_TYPE: &'static str = "VariantStatusDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantWithholdDefinition {
+    const GO_TYPE: &'static str = "VariantWithholdDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for WithholdConfigEnvDefinition {
+    const GO_TYPE: &'static str = "WithholdConfigEnvDefinition";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for AdapterRefs {

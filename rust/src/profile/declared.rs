@@ -131,6 +131,14 @@ pub fn builtin_config_dir_env(provider: &str) -> Option<String> {
         .filter(|e| !e.is_empty())
 }
 
+/// Whether some version of a built-in provider declares how a session of a
+/// subscription profile is kept from the person's own skills and global
+/// instructions (`version_variants[].withhold`). Like the profiles themselves,
+/// limited to the built-ins.
+pub fn builtin_withholds(provider: &str) -> bool {
+    builtin(provider).is_some_and(|d| d.version_variants.iter().any(|v| v.withhold.is_some()))
+}
+
 /// The slash command source a built-in provider ships with.
 pub fn builtin_slash_source(id: &str) -> String {
     builtin(id)

@@ -18,6 +18,7 @@ struct Body {
     name: Option<String>,
     enabled: Option<bool>,
     browser_use: Option<String>,
+    withhold_user_context: Option<bool>,
     delete_credentials: bool,
     session_id: i64,
     apply: bool,
@@ -64,10 +65,11 @@ impl SubscriptionHttp {
             Err(_) => return Some(Response::error(400, "bad_request", "invalid json")),
         };
         if r.path == "/api/subscriptions" {
-            return Some(result(self.service.add(
+            return Some(result(self.service.add_with(
                 &body.provider,
                 &body.id,
                 body.name.as_deref().unwrap_or(""),
+                body.withhold_user_context,
             )));
         }
         if current_action == "update" {
@@ -77,6 +79,7 @@ impl SubscriptionHttp {
                 body.name.as_deref(),
                 body.enabled,
                 body.browser_use.as_deref(),
+                body.withhold_user_context,
             )));
         }
         if current_action == "remove" {
@@ -176,6 +179,10 @@ fn decode(r: &Request, action: &str) -> Result<Body, serde_json::Error> {
                 name: "name",
                 kind: "string",
             },
+            Field {
+                name: "withhold_user_context",
+                kind: "*bool",
+            },
         ],
     }];
     const UPDATE: &[Schema] = &[Schema {
@@ -200,6 +207,10 @@ fn decode(r: &Request, action: &str) -> Result<Body, serde_json::Error> {
             Field {
                 name: "browser_use",
                 kind: "*string",
+            },
+            Field {
+                name: "withhold_user_context",
+                kind: "*bool",
             },
         ],
     }];

@@ -38,6 +38,20 @@ Release artifacts are published at
   OpenCode 2 runs `opencode auth list --standalone` (without a background
   server) instead of OpenCode 1's `providers list`. OpenCode 1 profiles are
   unchanged.
+- **An OpenCode subscription profile can keep your own skills and global
+  instructions away from the model.** Settings > Subscriptions has a "Don't pass
+  my own skills and global instructions" switch per OpenCode profile, on by
+  default for a new one; existing profiles keep passing them. A session of such
+  a profile starts OpenCode 2 with `OPENCODE_DISABLE_CLAUDE_CODE=1` and a rule
+  that hides every skill added to the end of `OPENCODE_CONFIG_CONTENT` (your
+  own JSON there is kept), so skills in `.agents` and `.claude` folders above
+  the working folder are hidden too, while the working folder's `AGENTS.md` and
+  `CLAUDE.md` are still read. When the switch changes, the profile's OpenCode
+  background server is stopped (`opencode service stop`) before its next launch
+  so the new setting applies. If the rule cannot be added (your
+  `OPENCODE_CONFIG_CONTENT` is not a JSON object) or the installed OpenCode is
+  version 1 or unreadable, such a profile does not start instead of passing
+  them.
 
 ### Fixed
 

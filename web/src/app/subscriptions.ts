@@ -19,6 +19,11 @@ export interface SubscriptionProfileEntry {
   enabled: boolean;
   /** 利用者が申告した、この契約のアカウントでのブラウザ操作の可否。無いときは「不明」。 */
   browser_use?: 'yes' | 'no';
+  /**
+   * この契約で起動する CLI に、本人の skill と全体の指示を渡さないか。
+   * 渡さないに対応する provider の契約（と、手で渡さないにされた契約）にだけ来る。
+   */
+  withhold_user_context?: boolean;
   profile_dir?: string;
   exists: boolean;
   issue?: string;
@@ -32,6 +37,8 @@ export interface SubscriptionProviderEntry {
   provider: string;
   supported: boolean;
   env_var?: string;
+  /** 本人の skill と全体の指示を渡さない契約を作れる provider か。 */
+  withhold_supported?: boolean;
   profiles: SubscriptionProfileEntry[];
 }
 
@@ -172,6 +179,18 @@ function browserUseControl(p: SubscriptionProfileEntry): string {
   );
 }
 
+/**
+ * 「本人の skill と全体の指示を渡さない」の切り替え。行では値が来る契約にだけ出し、
+ * 追加欄では対応する provider にだけ、入った状態で出す（新しい契約の既定は渡さない）。
+ */
+function withholdControl(checked: boolean): string {
+  return (
+    `<label class="subs-withhold">` +
+    `<input type="checkbox" class="subs-withhold-check"${checked ? ' checked' : ''}>` +
+    `<span class="subs-withhold-label">${escapeHtml(t('subs_withhold_label'))}</span></label>`
+  );
+}
+
 function renderList(): void {
   const host = document.getElementById('subs-list');
   if (!host) return;
@@ -197,6 +216,7 @@ function renderList(): void {
         `<span class="subs-id-label">${escapeHtml(t('subs_id_label'))}</span>` +
         `<span class="subs-id-value">${escapeHtml(p.id)}</span></span>` +
         browserUseControl(p) +
+        (typeof p.withhold_user_context === 'boolean' ? withholdControl(p.withhold_user_context) : '') +
         `<span class="subs-status${sameAccountNames(p) ? ' subs-status--warn' : ''}">${escapeHtml(statusText(p))}</span>` +
         `<div class="subs-actions">` +
         (p.policy_missing?.length
@@ -219,13 +239,18 @@ function renderList(): void {
       ? `<div class="subs-add" data-provider="${escapeHtml(entry.provider)}">` +
         `<input class="ui-input subs-add-name settings-input-text" type="text" placeholder="${escapeHtml(t('subs_add_placeholder'))}" ` +
         `aria-label="${escapeHtml(t('subs_add_placeholder'))}">` +
+        (entry.withhold_supported ? withholdControl(true) : '') +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-add-btn">${escapeHtml(t('subs_add'))}</button>` +
         `</div>`
+      : '';
+    // 何が隠れて何が残るか、切り替えたあといつ効くかは、触る前に読めるよう地の文で出す。
+    const withholdNote = entry.withhold_supported
+      ? `<div class="settings-note subs-withhold-note">${escapeHtml(t('subs_withhold_note', { provider: providerLabel(entry.provider) }))}</div>`
       : '';
     return (
       `<div class="subs-provider" data-provider="${escapeHtml(entry.provider)}">` +
       `<div class="subs-provider-head"><span class="subs-provider-name">${escapeHtml(providerLabel(entry.provider))}</span>${envNote}</div>` +
-      unsupported + rows + addRow +
+      unsupported + rows + addRow + withholdNote +
       `</div>`
     );
   }).join('');
@@ -363,7 +388,10 @@ async function addProfile(btn: HTMLElement): Promise<void> {
     const agreed = await confirmStackingConsent();
     if (!agreed) return;
   }
-  const ok = await postAndRefresh('/api/subscriptions', { provider, name }, btn, 'subs_add_failed');
+  // 渡さないに対応する provider だけ、追加欄の切り替えの値を送る（無ければ Hub の既定）。
+  const withhold = box?.querySelector('.subs-withhold-check') as HTMLInputElement | null;
+  const body = withhold ? { provider, name, withhold_user_context: withhold.checked } : { provider, name };
+  const ok = await postAndRefresh('/api/subscriptions', body, btn, 'subs_add_failed');
   if (ok && input) input.value = '';
 }
 
@@ -377,6 +405,15 @@ async function changeBrowserUse(select: HTMLSelectElement): Promise<void> {
   const ctx = rowContext(select);
   if (!ctx) return;
   const ok = await postAndRefresh('/api/subscriptions/update', { ...ctx, browser_use: select.value }, select, 'subs_browser_failed');
+  // 保存できなかったときは、画面だけ新しい値のまま残さず、保存されている値へ戻す。
+  if (!ok) renderList();
+}
+
+/** 行の「本人の skill と全体の指示を渡さない」を保存する。次のその契約の起動から効く。 */
+async function changeWithhold(check: HTMLInputElement): Promise<void> {
+  const ctx = rowContext(check);
+  if (!ctx) return;
+  const ok = await postAndRefresh('/api/subscriptions/update', { ...ctx, withhold_user_context: check.checked }, check, 'subs_withhold_failed');
   // 保存できなかったときは、画面だけ新しい値のまま残さず、保存されている値へ戻す。
   if (!ok) renderList();
 }
@@ -545,6 +582,10 @@ export function initSubscriptions(): void {
     const target = e.target as HTMLElement | null;
     if (target?.classList.contains('subs-name')) void renameProfile(target as HTMLInputElement);
     else if (target?.classList.contains('subs-browser-select')) void changeBrowserUse(target as HTMLSelectElement);
+    // 追加欄の切り替えは「追加」を押したときに送るので、ここでは行の分だけ保存する。
+    else if (target?.classList.contains('subs-withhold-check') && target.closest('.subs-row')) {
+      void changeWithhold(target as HTMLInputElement);
+    }
   });
 
   host.addEventListener('keydown', (e) => {

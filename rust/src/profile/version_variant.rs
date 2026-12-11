@@ -15,9 +15,11 @@
 //! upgrading the CLI rewrites that file, so its version is read again. Only a
 //! provider that declares a variant is checked; every other launch pays nothing.
 use crate::proto::provider::{
-    LaunchDefinition, ModelEnvDefinition, ModelListDefinition, VersionVariantDefinition,
+    LaunchDefinition, ModelEnvDefinition, ModelListDefinition, VariantWithholdDefinition,
+    VersionVariantDefinition,
 };
 use std::{
+    collections::BTreeMap,
     future::Future,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
@@ -250,6 +252,72 @@ pub fn merge_model_env(existing: Option<&str>, key: &str, value: &str) -> Result
     object.insert(key.to_owned(), serde_json::Value::String(value.to_owned()));
     serde_json::to_string(&serde_json::Value::Object(object))
         .map_err(|_| "the model could not be written as JSON".into())
+}
+
+/// What a session of a subscription profile that withholds the person's own
+/// skills and global instructions gets from a version's `withhold`: its
+/// variables, and its config entries added to the JSON object their variable
+/// already carries (`existing` reads the value the provider would otherwise
+/// get, the model value of this launch included). An error is a reason, never
+/// a value: the entries cannot be added, and the session must not launch.
+pub fn withhold_environment(
+    withhold: &VariantWithholdDefinition,
+    existing: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = withhold
+        .env
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    if let Some(config) = &withhold.config_env {
+        let value = append_config_env(
+            existing(&config.name).as_deref(),
+            &config.json_key,
+            &config.append,
+        )
+        .map_err(|reason| format!("the environment variable {} {reason}", config.name))?;
+        out.push((config.name.clone(), value));
+    }
+    Ok(out)
+}
+
+/// The JSON object in `existing` (an empty one when unset) with `entries`
+/// added to the end of its list at `key` (a new list when the key is missing
+/// or null). Everything else the user set is kept. The error says why nothing
+/// could be added, without the value.
+pub fn append_config_env(
+    existing: Option<&str>,
+    key: &str,
+    entries: &[BTreeMap<String, String>],
+) -> Result<String, String> {
+    use serde_json::Value;
+    let mut object = match existing.map(str::trim).filter(|v| !v.is_empty()) {
+        None => serde_json::Map::new(),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(object)) => object,
+            _ => return Err("is already set and is not a JSON object".into()),
+        },
+    };
+    let list = object
+        .entry(key.to_owned())
+        .or_insert_with(|| Value::Array(vec![]));
+    if list.is_null() {
+        *list = Value::Array(vec![]);
+    }
+    let Value::Array(items) = list else {
+        return Err(format!(
+            "already has {key:?} set to something other than a list"
+        ));
+    };
+    items.extend(entries.iter().map(|entry| {
+        Value::Object(
+            entry
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect(),
+        )
+    }));
+    serde_json::to_string(&Value::Object(object)).map_err(|_| "could not be written as JSON".into())
 }
 
 /// What identifies one installed executable for the cache.

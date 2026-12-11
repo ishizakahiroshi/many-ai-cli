@@ -36,6 +36,32 @@ fn route_decoder_respects_source_nullable_update_and_nonnullable_add() {
     )
     .unwrap();
     assert!(remove.delete_credentials);
+    // The withhold choice reaches add and update; absent or null is no choice.
+    for (path, action) in [
+        ("/api/subscriptions", ""),
+        ("/api/subscriptions/update", "update"),
+    ] {
+        for (body, expected) in [
+            (r#"{"withhold_user_context":true}"#, Some(true)),
+            (r#"{"withhold_user_context":false}"#, Some(false)),
+            (r#"{"withhold_user_context":null}"#, None),
+            (r#"{}"#, None),
+        ] {
+            let decoded = decode(&request(path, body), action).unwrap();
+            assert_eq!(decoded.withhold_user_context, expected, "{path} {body}");
+        }
+        assert!(decode(&request(path, r#"{"withhold_user_context":"yes"}"#), action).is_err());
+    }
+    // Other actions do not take it.
+    let remove = decode(
+        &request(
+            "/api/subscriptions/remove",
+            r#"{"provider":"codex","id":"p1","withhold_user_context":true}"#,
+        ),
+        "remove",
+    )
+    .unwrap();
+    assert!(remove.withhold_user_context.is_none());
 }
 #[test]
 fn subscription_routes_have_exact_method_groups() {

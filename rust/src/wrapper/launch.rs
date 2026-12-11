@@ -231,6 +231,11 @@ pub struct LaunchPlan {
     /// The folders that version keeps inside a subscription profile (its
     /// `profile`); applied by the runtime only to a session with a profile.
     pub variant_profile: Option<crate::proto::provider::VariantProfileDefinition>,
+    /// How that version withholds the person's own skills and global
+    /// instructions (its `withhold`); applied by the runtime only to a session
+    /// of a subscription profile set to withhold them. `None` (no variant, or a
+    /// version that declares none) stops such a session.
+    pub variant_withhold: Option<crate::proto::provider::VariantWithholdDefinition>,
     /// Reasons only, never a prompt, environment, token, or command body.
     pub diagnostics: Vec<String>,
 }
@@ -803,6 +808,7 @@ pub fn prepare_launch_for_version(
         provider_env,
         version_variant: variant.map(|v| v.name.clone()).unwrap_or_default(),
         variant_profile: variant.and_then(|v| v.profile.clone()),
+        variant_withhold: variant.and_then(|v| v.withhold.clone()),
         diagnostics,
     })
 }
@@ -2240,6 +2246,14 @@ mod tests {
                 .variant_profile
                 .is_none()
         );
+        // Only v2 declares how a profile withholds the person's own skills
+        // and global instructions; the runtime applies it to such a profile.
+        for p in [&v2, &headless] {
+            let withhold = p.variant_withhold.as_ref().expect("v2 declares withhold");
+            assert_eq!(withhold.restart_args, argv(&["service", "stop"]));
+        }
+        assert!(v1.variant_withhold.is_none());
+        assert!(plan(None, &interactive, &[]).variant_withhold.is_none());
 
         // Only a provider that declares variants reads its version.
         assert!(version_probe(&Config::default(), "opencode", &registry).is_some());

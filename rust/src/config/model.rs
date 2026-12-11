@@ -675,6 +675,12 @@ pub struct SubscriptionProfile {
     /// 利用者が画面で申告する値で、Hub は検出も書き換えもしない。
     #[serde(rename = "browser_use")]
     pub browser_use: Option<bool>,
+    /// この契約で起動する CLI に、本人の skill と全体の指示を渡さないか。
+    /// `Some(true)` は渡さない、`None`（未設定）と `Some(false)` は今までどおり渡す。
+    /// 渡さないやり方は CLI の版ごとの宣言（`version_variants[].withhold`）が決め、
+    /// 宣言の無い版では起動を止める。新しく作る契約は、宣言のある provider なら渡さないで作る。
+    #[serde(rename = "withhold_user_context")]
+    pub withhold_user_context: Option<bool>,
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -2468,6 +2474,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 yomit: true,
                 jomit: true,
             },
+            Field {
+                yaml: "withhold_user_context",
+                json: "withhold_user_context",
+                kind: "*bool",
+                yomit: true,
+                jomit: true,
+            },
         ],
         "CustomProvider" => &[
             Field {
@@ -3624,6 +3637,10 @@ impl SubscriptionProfile {
     }
     pub fn is_settings_sync_enabled(&self) -> bool {
         self.settings_sync.unwrap_or(true)
+    }
+    /// 本人の skill と全体の指示を渡さない契約か（未設定は渡す）。
+    pub fn withholds_user_context(&self) -> bool {
+        self.withhold_user_context == Some(true)
     }
     pub fn has_sync_overrides(&self) -> bool {
         self.settings_sync.is_some()

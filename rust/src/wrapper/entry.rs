@@ -21,6 +21,7 @@ use crate::{
 use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 mod command;
+mod withhold;
 use command::CommandResolver;
 
 pub struct WrapperContext<'a> {
@@ -500,47 +501,60 @@ async fn launch_version(
     })
     .await
 }
+/// What this launch sets in the provider's own environment, and the restart
+/// a subscription profile needs before it starts.
+struct ProviderEnvironment {
+    entries: Vec<String>,
+    settle: Option<withhold::Settle>,
+}
 /// What this launch sets in the provider's own environment: the version
 /// variant's model value and, for a session that runs with a subscription
 /// profile, the folders that version keeps inside the profile
 /// (`profile::subscriptions::variant_environment`, which also writes the
-/// profile's background service file when it is missing). Those folder
-/// variables are added to the protected names, so a PowerShell profile the
-/// launch loads before the provider cannot move them either. An error stops
-/// the launch: going on would share the person's own settings and service.
+/// profile's background service file when it is missing) and, for a profile
+/// that withholds the person's own skills and global instructions, what the
+/// version declares for that (`withhold`). Those variables are added to the
+/// protected names, so a PowerShell profile the launch loads before the
+/// provider cannot move them either. An error stops the launch: going on
+/// would share the person's own settings and service, or pass what the
+/// profile withholds.
 fn provider_environment(
     context: &WrapperContext<'_>,
     launch: &LaunchPlan,
-) -> io::Result<Vec<String>> {
+) -> io::Result<ProviderEnvironment> {
     let mut out: Vec<String> = launch
         .provider_env
         .iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
-    let Some(profile) = &launch.variant_profile else {
-        return Ok(out);
-    };
-    let folders = crate::profile::subscriptions::variant_environment(
-        context.paths,
-        context.home_dir,
-        context.config,
-        &launch.provider,
-        context.environment,
-        profile,
-    )?;
-    if !folders.is_empty() {
-        let names: Vec<String> = folders.iter().map(|(name, _)| name.clone()).collect();
+    let mut protect: Vec<String> = Vec::new();
+    if let Some(profile) = &launch.variant_profile {
+        let folders = crate::profile::subscriptions::variant_environment(
+            context.paths,
+            context.home_dir,
+            context.config,
+            &launch.provider,
+            context.environment,
+            profile,
+        )?;
+        protect.extend(folders.iter().map(|(name, _)| name.clone()));
         out.extend(
             folders
                 .iter()
                 .map(|(name, value)| format!("{name}={value}")),
         );
+    }
+    let settle = withhold::apply(context, launch, &mut out, &mut protect)?;
+    if !protect.is_empty() {
         out.push(super::launch_payload::protected_names_entry(
             context.environment,
-            &names,
+            &protect,
         ));
     }
-    Ok(out)
+    Ok(ProviderEnvironment {
+        entries: out,
+        settle,
+    })
 }
 /// The effective Hub must already be running. Startup/discovery is owned by the
 /// application caller; the wrapper never silently revives it during reconnect.
@@ -615,10 +629,16 @@ pub async fn run_cli(
     } else {
         &context.config.hub.terminal_color
     };
-    // A version variant's model environment and profile folders go to this
-    // provider's own environment only, through the same path as the session's
-    // other values.
+    // A version variant's model environment, profile folders and withheld
+    // context go to this provider's own environment only, through the same
+    // path as the session's other values.
     let provider_env = provider_environment(&context, &launch)?;
+    if let Some(settle) = &provider_env.settle {
+        // Before the CLI starts: what it keeps running for the profile must
+        // carry the profile's current setting (see `withhold`).
+        withhold::settle(&context, &launch, settle, &provider_env.entries, cancel).await?;
+    }
+    let provider_env = provider_env.entries;
     let child = launch::child_env(context.environment, color, &provider_env);
     let mut process = ProcessPlan {
         executable: command
@@ -1718,6 +1738,7 @@ mod tests {
         assert!(
             provider_environment(&context, &plan("1.19.5", &[]))
                 .unwrap()
+                .entries
                 .is_empty()
         );
         assert!(!folder.join("config").exists());
@@ -1728,7 +1749,11 @@ mod tests {
             &["--model=synthetic-plan/model-one", "--headless"],
             &["--subscription-login"],
         ] {
-            let out = provider_environment(&context, &plan("opencode v2.5.1", args)).unwrap();
+            let out = provider_environment(&context, &plan("opencode v2.5.1", args))
+                .unwrap()
+                .entries;
+            // A profile without the withhold setting passes them, as before.
+            assert!(value(&out, "OPENCODE_DISABLE_CLAUDE_CODE").is_none());
             assert_eq!(
                 value(&out, "XDG_CONFIG_HOME").as_deref(),
                 Some(folder.join("config").to_string_lossy().as_ref()),
@@ -1780,6 +1805,7 @@ mod tests {
         assert!(
             provider_environment(&plain, &plan("opencode v2.5.1", &[]))
                 .unwrap()
+                .entries
                 .is_empty()
         );
     }

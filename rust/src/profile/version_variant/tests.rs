@@ -420,6 +420,172 @@ fn a_variant_status_check_is_decoded_and_bad_ones_are_refused() {
     }
 }
 
+/// OpenCode v2 withholds the person's own skills and global instructions with
+/// one variable and one skill rule in the config environment, and stops its
+/// background service to apply a changed setting; v1 declares nothing.
+#[test]
+fn opencode_v2_declares_how_a_profile_withholds() {
+    let shipped = shipped();
+    let v2 = select(&shipped.version_variants, Some("opencode v2.5.1")).unwrap();
+    let withhold = v2.withhold.as_ref().unwrap();
+    assert_eq!(
+        withhold.env.iter().collect::<Vec<_>>(),
+        [(&"OPENCODE_DISABLE_CLAUDE_CODE".to_owned(), &"1".to_owned())]
+    );
+    let config = withhold.config_env.as_ref().unwrap();
+    assert_eq!(config.name, "OPENCODE_CONFIG_CONTENT");
+    assert_eq!(config.json_key, "permissions");
+    assert_eq!(
+        serde_json::to_value(&config.append).unwrap(),
+        serde_json::json!([{"action": "skill", "resource": "*", "effect": "deny"}])
+    );
+    assert_eq!(withhold.restart_args, ["service", "stop"]);
+    // It shares the variable the interactive model goes in.
+    assert_eq!(
+        v2.launch.as_ref().unwrap().model_env.as_ref().unwrap().name,
+        config.name
+    );
+    assert!(select(&shipped.version_variants, Some("1.19.5")).is_none());
+    assert!(crate::profile::declared::builtin_withholds("opencode"));
+    for provider in ["claude", "codex", "grok", "copilot"] {
+        assert!(
+            !crate::profile::declared::builtin_withholds(provider),
+            "{provider}"
+        );
+    }
+}
+
+/// The skill rule goes after everything the user set (the last matching rule
+/// wins in OpenCode 2), with the rest of the user's object and the model kept;
+/// a value that is not an object, or a key that is not a list, is refused
+/// without echoing the value.
+#[test]
+fn withheld_entries_are_appended_to_the_users_own_object_or_refused() {
+    let shipped = shipped();
+    let v2 = select(&shipped.version_variants, Some("opencode v2.5.1")).unwrap();
+    let withhold = v2.withhold.as_ref().unwrap();
+    let rule = serde_json::json!({"action": "skill", "resource": "*", "effect": "deny"});
+    let run = |existing: Option<&str>| {
+        withhold_environment(withhold, |name| {
+            (name == "OPENCODE_CONFIG_CONTENT")
+                .then(|| existing.map(str::to_owned))
+                .flatten()
+        })
+    };
+    let config = |out: &[(String, String)]| -> serde_json::Value {
+        let (_, value) = out
+            .iter()
+            .find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT")
+            .unwrap();
+        serde_json::from_str(value).unwrap()
+    };
+
+    for empty in [None, Some(""), Some("  ")] {
+        let out = run(empty).unwrap();
+        assert!(
+            out.iter()
+                .any(|(n, v)| n == "OPENCODE_DISABLE_CLAUDE_CODE" && v == "1")
+        );
+        assert_eq!(config(&out), serde_json::json!({"permissions": [rule]}));
+    }
+    let out = run(Some(
+        r#"{"model":"synthetic-plan/model-one#high","theme":"synthetic-theme","permissions":[{"action":"skill","resource":"synthetic-one","effect":"allow"}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        config(&out),
+        serde_json::json!({
+            "model": "synthetic-plan/model-one#high",
+            "theme": "synthetic-theme",
+            "permissions": [
+                {"action": "skill", "resource": "synthetic-one", "effect": "allow"},
+                rule,
+            ],
+        })
+    );
+    assert_eq!(
+        config(&run(Some(r#"{"permissions":null}"#)).unwrap()),
+        serde_json::json!({"permissions": [rule]})
+    );
+    for bad in [
+        "synthetic-secret",
+        r#"["synthetic-secret"]"#,
+        r#""synthetic-secret""#,
+        r#"{"permissions":{"synthetic-secret":"allow"}}"#,
+        r#"{"permissions":"synthetic-secret"}"#,
+    ] {
+        let reason = run(Some(bad)).unwrap_err();
+        assert!(reason.contains("OPENCODE_CONFIG_CONTENT"), "{reason}");
+        assert!(!reason.contains("synthetic-secret"), "{reason}");
+    }
+}
+
+#[test]
+fn a_variant_withhold_is_decoded_and_bad_ones_are_refused() {
+    use crate::profile::{registry::default_adapters, validation::validate_definition};
+    let check = |withhold: &str| {
+        let raw = format!(
+            r#"{{"schema_version":1,"id":"synthetic-tool","display_name":"Synthetic","launch":{{"executable":"synthetic","config_dir_env":"SYNTHETIC_DATA"}},"version_variants":[{{"name":"v2","version_pattern":"^synthetic v2","profile":{{"dirs":[{{"env":"SYNTHETIC_CONFIG","dir":"config"}}]}},"withhold":{withhold}}}]}}"#
+        );
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        let errors: Vec<String> = diagnostics
+            .iter()
+            .filter(|d| d.severity.as_str() == "error")
+            .map(|d| d.field.clone())
+            .collect();
+        (def, errors)
+    };
+    let good = r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"config_env":{"name":"SYNTHETIC_CONFIG_JSON","json_key":"rules","append":[{"kind":"skill","effect":"deny"}]},"restart_args":["service","stop"]}"#;
+    let (def, errors) = check(good);
+    assert!(errors.is_empty(), "{errors:?}");
+    let withhold = def.version_variants[0].withhold.as_ref().unwrap();
+    assert_eq!(withhold.env["SYNTHETIC_NO_GLOBAL"], "1");
+    let config = withhold.config_env.as_ref().unwrap();
+    assert_eq!(
+        (config.name.as_str(), config.json_key.as_str()),
+        ("SYNTHETIC_CONFIG_JSON", "rules")
+    );
+    assert_eq!(config.append[0]["effect"], "deny");
+    assert_eq!(withhold.restart_args, ["service", "stop"]);
+    // Either part alone is enough, and the restart is optional.
+    assert!(check(r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"}}"#).1.is_empty());
+    assert!(
+        check(r#"{"config_env":{"name":"SYNTHETIC_CONFIG_JSON","json_key":"rules","append":[{"kind":"skill"}]}}"#)
+            .1
+            .is_empty()
+    );
+    let config_env = |body: &str| format!(r#"{{"config_env":{body}}}"#);
+    for bad in [
+        // Nothing withheld.
+        "{}".to_owned(),
+        r#"{"restart_args":["service","stop"]}"#.to_owned(),
+        // Variables that are not names, that the Hub uses, or that move a
+        // profile folder.
+        r#"{"env":{"lower":"1"}}"#.to_owned(),
+        r#"{"env":{"PATH":"1"}}"#.to_owned(),
+        r#"{"env":{"MANY_AI_CLI_SYNTHETIC":"1"}}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_DATA":"1"}}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_CONFIG":"1"}}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_NO_GLOBAL":"a\u0007b"}}"#.to_owned(),
+        config_env(r#"{"name":"SYNTHETIC_DATA","json_key":"rules","append":[{"kind":"skill"}]}"#),
+        config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"","append":[{"kind":"skill"}]}"#),
+        config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"a b","append":[{"kind":"skill"}]}"#),
+        config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"rules","append":[]}"#),
+        config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"rules","append":[{}]}"#),
+        config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"rules","append":[{"a b":"x"}]}"#),
+        r#"{"env":{"SYNTHETIC_JSON":"1"},"config_env":{"name":"SYNTHETIC_JSON","json_key":"rules","append":[{"kind":"skill"}]}}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"restart_args":["$(whoami)"]}"#.to_owned(),
+    ] {
+        let (_, errors) = check(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.starts_with("version_variants[0].withhold")),
+            "{bad}: {errors:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn detection_runs_the_version_command_once_per_unchanged_executable() {
     let root = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@ mod seed;
 #[cfg(test)]
 mod tests;
 mod variant;
+pub mod withhold;
 use crate::{
     config::{self, Config, Resource, RuntimePaths},
     files::safe_fs::Dir,
@@ -19,7 +20,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Mutex,
 };
-pub use variant::{ProfileSet, folder_environment, variant_environment};
+pub use variant::{ProfileSet, folder_environment, session_profile, variant_environment};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeedNotice {

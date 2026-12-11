@@ -146,12 +146,30 @@ fn session_folder(
     provider: &str,
     environment: &[String],
 ) -> Option<PathBuf> {
+    session_profile(paths, home, cfg, provider, environment).map(|(_, folder)| folder)
+}
+
+/// The profile and its folder, when the session really runs with a profile of
+/// `provider`: it names the profile and the provider's profile folder variable
+/// holds that profile's folder, exactly as the Hub set it (see the module
+/// comment). `None` for any other session.
+pub fn session_profile(
+    paths: &RuntimePaths,
+    home: &Path,
+    cfg: &Config,
+    provider: &str,
+    environment: &[String],
+) -> Option<(config::SubscriptionProfile, PathBuf)> {
     let id = env(environment, SUBSCRIPTION_ID_ENV)?.trim();
     if id.is_empty() {
         return None;
     }
     let (key, folder) = profile_environment(paths, home, cfg, provider, id)?;
-    (env(environment, &key).map(Path::new) == Some(folder.as_path())).then_some(folder)
+    if env(environment, &key).map(Path::new) != Some(folder.as_path()) {
+        return None;
+    }
+    let profile = config::find_subscription(&cfg.subscriptions, provider, id)?;
+    Some((profile, folder))
 }
 
 /// The last value of `name` (Windows names compare case-insensitively).

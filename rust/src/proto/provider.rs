@@ -246,6 +246,71 @@ pub struct VersionVariantDefinition {
     /// in (see [`VariantStatusDefinition`]).
     #[serde(rename = "status", skip_serializing_if = "Option::is_none")]
     pub status: Option<VariantStatusDefinition>,
+    /// How this version is kept from reading the person's own skills and
+    /// global instructions, for a subscription profile set to withhold them
+    /// (see [`VariantWithholdDefinition`]).
+    #[serde(rename = "withhold", skip_serializing_if = "Option::is_none")]
+    pub withhold: Option<VariantWithholdDefinition>,
+}
+
+/// What a session of a subscription profile that withholds the person's own
+/// skills and global instructions gets from this version. Applies only to a
+/// session that runs with such a profile; any other launch is not changed. A
+/// profile set to withhold whose CLI version declares none of this does not
+/// launch (it would pass them).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantWithholdDefinition {
+    /// Environment variables set to these values.
+    #[serde(
+        rename = "env",
+        deserialize_with = "go_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub env: BTreeMap<String, String>,
+    /// Entries added to a list inside the JSON object one environment variable
+    /// carries (see [`WithholdConfigEnvDefinition`]).
+    #[serde(rename = "config_env", skip_serializing_if = "Option::is_none")]
+    pub config_env: Option<WithholdConfigEnvDefinition>,
+    /// The command (arguments of the CLI) that stops what the CLI keeps
+    /// running with the values it started with, such as a background service,
+    /// run with the profile's folders when the profile's setting changed since
+    /// the Hub last launched it. Empty: nothing keeps running.
+    #[serde(
+        rename = "restart_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub restart_args: Vec<String>,
+}
+
+/// Each object of `append` (string values) goes to the end of the list at JSON
+/// key `json_key` in the JSON object of environment variable `name`. A value
+/// the user already set there is kept and added to; when it is not a JSON
+/// object, or the key holds something other than a list, nothing can be added
+/// and the session does not launch. The same variable may also carry the
+/// model (`launch.model_env`); both go into one object.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WithholdConfigEnvDefinition {
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    #[serde(
+        rename = "json_key",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub json_key: String,
+    #[serde(
+        rename = "append",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub append: Vec<BTreeMap<String, String>>,
 }
 
 /// The sign-in status check of a version: the arguments the Hub runs it with

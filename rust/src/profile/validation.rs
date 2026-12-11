@@ -1128,7 +1128,93 @@ fn version_variants(
         if let Some(status) = &v.status {
             out.extend(variant_status(&field, status));
         }
+        if let Some(withhold) = &v.withhold {
+            let mut folders: Vec<&str> = v
+                .profile
+                .iter()
+                .flat_map(|p| p.dirs.iter().map(|d| d.env.as_str()))
+                .collect();
+            folders.push(config_dir_env);
+            out.extend(variant_withhold(&field, withhold, &folders));
+        }
     }
+    out
+}
+
+/// `version_variants[i].withhold` (see [`VariantWithholdDefinition`]). It must
+/// change something, and none of its variables may move a profile folder
+/// (`folders`: `launch.config_dir_env` and the variant's profile folder
+/// variables) or be one the Hub uses itself.
+fn variant_withhold(
+    field: &str,
+    withhold: &VariantWithholdDefinition,
+    folders: &[&str],
+) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.{name}"),
+            message,
+        ));
+    };
+    let usable_env = |name: &str| {
+        env_name(name)
+            && !reserved_env_name(name)
+            && !folders.iter().any(|f| f.eq_ignore_ascii_case(name))
+    };
+    let value = |v: &str| v.chars().count() <= 256 && !control(v);
+    if withhold.env.is_empty() && withhold.config_env.is_none() {
+        problem(
+            "env",
+            "withhold sets at least one environment variable or config_env",
+        );
+    }
+    if withhold.env.len() > 8 {
+        problem("env", "at most 8 withhold environment variables");
+    }
+    for (name, v) in &withhold.env {
+        if !usable_env(name) || !value(v) {
+            problem(
+                "env",
+                "a withhold variable is an upper case environment variable name the Hub does not use itself and that moves no profile folder, with a value of at most 256 characters without control characters",
+            );
+        }
+    }
+    if let Some(c) = &withhold.config_env {
+        if !usable_env(&c.name)
+            || withhold
+                .env
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(&c.name))
+        {
+            problem(
+                "config_env.name",
+                "config_env.name is an upper case environment variable name the Hub does not use itself, that moves no profile folder and is not also in withhold.env",
+            );
+        }
+        if !json_key(&c.json_key) {
+            problem(
+                "config_env.json_key",
+                "config_env.json_key is 1 to 64 letters, digits, '.', '-' or '_'",
+            );
+        }
+        let entry = |e: &std::collections::BTreeMap<String, String>| {
+            !e.is_empty() && e.len() <= 8 && e.iter().all(|(k, v)| json_key(k) && value(v))
+        };
+        if c.append.is_empty() || c.append.len() > 8 || !c.append.iter().all(entry) {
+            problem(
+                "config_env.append",
+                "config_env.append is 1 to 8 objects of 1 to 8 keys (1 to 64 letters, digits, '.', '-' or '_') with string values of at most 256 characters",
+            );
+        }
+    }
+    out.extend(args(
+        &format!("{field}.withhold.restart_args"),
+        &withhold.restart_args,
+        false,
+    ));
     out
 }
 
