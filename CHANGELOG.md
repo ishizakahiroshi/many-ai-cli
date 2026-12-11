@@ -12,6 +12,12 @@ Release artifacts are published at
 
 ### Added
 
+- On Linux, a browser on another device of yours can sign in to the Hub
+  without the token when the Hub is reached through `tailscale serve`. List
+  your Tailscale login in `hub.tailscale_logins`; opening the address is then
+  enough, and no token goes into the URL or the browser history. Another OS
+  user on the same machine, tagged devices, Funnel and unlisted logins still
+  need the token (#60).
 - The new-session form can remember the initial instruction. A checkbox under
   the field is set per launch target (Shell, Claude Code, Codex, ...): where it
   is on, the previous instruction is filled in again; other targets are not

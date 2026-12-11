@@ -754,6 +754,33 @@ impl AuthService {
         }
         response
     }
+    /// `POST /api/auth/tailscale`: a browser on another device of the owner,
+    /// reaching the Hub through `tailscale serve`, receives the token without
+    /// typing it. Off unless `hub.tailscale_logins` names the login. Trusted
+    /// only when all of these hold:
+    /// - the connection is loopback and its client end belongs to root, which
+    ///   is `tailscaled` (another local user cannot pose as the proxy);
+    /// - it arrived over HTTPS and not through Funnel (Funnel requests carry
+    ///   `Tailscale-Funnel-Request` and no identity);
+    /// - `Tailscale-User-Login`, which `tailscale serve` sets after removing any
+    ///   the client sent, names a listed login. Tagged devices, this machine
+    ///   itself when tagged, and shared-in users without a listed login get none.
+    /// A PIN, when set, is still asked for afterwards like for any remote browser.
+    pub fn tailscale(&self, request: &Request, config: &Config, port: u16) -> Response {
+        tailscale_with(request, config, |peer| {
+            crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
+        })
+    }
+    /// `tailscale` with the OS's answer about the connection given.
+    #[cfg(test)]
+    pub fn tailscale_for_test(
+        &self,
+        request: &Request,
+        config: &Config,
+        root_peer: bool,
+    ) -> Response {
+        tailscale_with(request, config, |_| root_peer)
+    }
     /// PIN locks started since the last call, for the security notification.
     pub fn take_lockout_alerts(&self) -> Vec<LockoutAlert> {
         self.state
@@ -934,6 +961,53 @@ impl AuthService {
         let parts: Vec<_> = payload.split('.').collect();
         parts.len() == 2 && !parts[1].is_empty() && parts[0].parse::<i64>().is_ok_and(|v| now < v)
     }
+}
+pub const TAILSCALE_LOGIN_HEADER: &str = "Tailscale-User-Login";
+pub const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
+fn tailscale_with(
+    request: &Request,
+    config: &Config,
+    root_peer: impl FnOnce(u16) -> bool,
+) -> Response {
+    let refused =
+        || Response::error(401, "tailscale_refused", "tailscale sign-in refused").no_store();
+    if config.hub.tailscale_logins.is_empty() || config.token.is_empty() {
+        return refused();
+    }
+    if !is_loopback(&request.remote_addr)
+        || !uses_https(request)
+        || request
+            .headers
+            .iter()
+            .any(|(k, _)| k.trim().eq_ignore_ascii_case(TAILSCALE_FUNNEL_HEADER))
+    {
+        return refused();
+    }
+    let logins: Vec<&str> = request
+        .headers
+        .iter()
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case(TAILSCALE_LOGIN_HEADER))
+        .map(|(_, v)| v.trim())
+        .collect();
+    let [login] = logins.as_slice() else {
+        return refused();
+    };
+    if login.is_empty()
+        || !config
+            .hub
+            .tailscale_logins
+            .iter()
+            .any(|allowed| allowed.trim().eq_ignore_ascii_case(login))
+    {
+        return refused();
+    }
+    let Ok(peer) = request.remote_addr.trim().parse::<std::net::SocketAddr>() else {
+        return refused();
+    };
+    if !root_peer(peer.port()) {
+        return refused();
+    }
+    Response::json(200, &json!({"token": config.token})).no_store()
 }
 fn locked(retry: i64) -> Response {
     let mut response = Response::error(429, "locked_out", "too many attempts");

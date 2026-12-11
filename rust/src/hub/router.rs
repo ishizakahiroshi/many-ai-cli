@@ -232,6 +232,13 @@ impl ServiceRouter {
             super::http::require_method(request, &["GET"])?;
             return auth::require_host(request, config, port);
         }
+        if request.path == "/api/auth/tailscale" {
+            // Tailscale's identity stands in for the token here; the handler
+            // checks it (`pin::tailscale`). No body is read.
+            super::http::require_method(request, &["POST"])?;
+            auth::require_host(request, config, port)?;
+            return auth::require_origin(request, config, port);
+        }
         if request.path == "/api/auth/launch" {
             // The launch code stands in for the token here (U04).
             super::http::require_method(request, &["POST"])?;
@@ -1570,6 +1577,14 @@ impl ServiceRouter {
                 "migration_unimplemented",
                 "one-tap approval service is not implemented",
             )
+        } else if request.path == "/api/auth/tailscale" {
+            let guard = super::http::require_method(request, &["POST"])
+                .and_then(|_| auth::require_host(request, config, port))
+                .and_then(|_| auth::require_origin(request, config, port));
+            match guard {
+                Ok(()) => self.auth.tailscale(request, config, self.bound_port),
+                Err(error) => error,
+            }
         } else if request.path == "/api/auth/launch" {
             let guard = super::http::require_method(request, &["POST"])
                 .and_then(|_| auth::require_host(request, config, port))
@@ -2066,6 +2081,7 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         "/api/auth/login"
         | "/api/auth/logout"
         | "/api/auth/launch"
+        | "/api/auth/tailscale"
         | "/api/auth/launch-code"
         | "/api/auth/set-pin"
         | "/api/auth/revoke-all"

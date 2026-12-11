@@ -548,6 +548,10 @@ pub struct HubConfig {
     pub trusted_networks: Vec<String>,
     #[serde(rename = "allowed_hosts")]
     pub allowed_hosts: Vec<String>,
+    /// Tailscale logins whose browsers may sign in without the token when
+    /// `tailscale serve` forwards them (Linux only; see `pin::tailscale`).
+    #[serde(rename = "tailscale_logins")]
+    pub tailscale_logins: Vec<String>,
     #[serde(rename = "env_kind")]
     pub env_kind: String,
     #[serde(rename = "terminal_color")]
@@ -569,6 +573,7 @@ impl Default for HubConfig {
             allow_loopback_without_token: false,
             trusted_networks: Vec::new(),
             allowed_hosts: Vec::new(),
+            tailscale_logins: Vec::new(),
             env_kind: String::new(),
             terminal_color: String::new(),
             ai_launch_shell: "auto".into(),
@@ -2169,6 +2174,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 jomit: true,
             },
             Field {
+                yaml: "tailscale_logins",
+                json: "tailscale_logins",
+                kind: "[]string",
+                yomit: true,
+                jomit: true,
+            },
+            Field {
                 yaml: "env_kind",
                 json: "env_kind",
                 kind: "string",
@@ -3330,6 +3342,21 @@ impl Config {
             if !range.contains(&prefix) {
                 return Err(ConfigError::invalid(
                     "hub.trusted_networks is too broad or has an invalid prefix",
+                ));
+            }
+        }
+        for raw in &self.hub.tailscale_logins {
+            let login = raw.trim();
+            if login.is_empty()
+                || login.len() > 254
+                || login.contains('*')
+                || !login.contains('@')
+                || login
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            {
+                return Err(ConfigError::invalid(
+                    "hub.tailscale_logins must list exact Tailscale login names",
                 ));
             }
         }
