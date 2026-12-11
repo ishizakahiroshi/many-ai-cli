@@ -37,6 +37,35 @@ impl NativeCatalogIo {
             executor,
         }
     }
+    /// The version line of the CLI at `executable`, for a provider that
+    /// declares version variants (cached as `profile::version_variant` says).
+    async fn version(
+        &self,
+        executable: &str,
+        declared: &crate::proto::provider::Definition,
+    ) -> Option<String> {
+        use crate::profile::version_variant::{self, VersionCache};
+        let cache = VersionCache::new(&self.paths);
+        let stamp = version_variant::stamp(std::path::Path::new(executable));
+        version_variant::detect(Some(&cache), stamp, || async {
+            let output = self
+                .executor
+                .execute(CliVersionCommand {
+                    executable: executable.to_owned(),
+                    args: crate::update::plan::version_args(declared.update.as_ref()),
+                    cwd: self.cwd.clone(),
+                    environment: self.environment.clone(),
+                    platform: Platform::native(),
+                    timeout: version_variant::VERSION_TIMEOUT,
+                    output_cap: version_variant::VERSION_OUTPUT_CAP,
+                })
+                .await
+                .ok()?;
+            (output.exit_code == 0 && !output.timed_out && !output.start_failed)
+                .then_some(output.output)
+        })
+        .await
+    }
 }
 impl CatalogIo for NativeCatalogIo {
     fn invalidate_local(&self) -> CoreFuture<'_, io::Result<()>> {
@@ -57,16 +86,11 @@ impl CatalogIo for NativeCatalogIo {
     ) -> CoreFuture<'a, io::Result<Vec<Model>>> {
         Box::pin(async move {
             // The command that prints the model list is the provider's own
-            // declaration (`models.list`).
-            let list = crate::profile::declared::declared(provider)
-                .and_then(|d| d.models)
-                .and_then(|m| m.list)
-                .filter(|l| !l.args.is_empty())
-                .ok_or_else(|| io::Error::other("unsupported native catalog"))?;
-            let mut args = list.args.clone();
-            if force {
-                args.extend(list.refresh_args.iter().cloned());
-            }
+            // declaration (`models.list`), or its installed version's.
+            let unsupported = || io::Error::other("unsupported native catalog");
+            let declared = crate::profile::declared::declared(provider)
+                .filter(|d| super::list_definition(d, None).is_some())
+                .ok_or_else(unsupported)?;
             let executable = execpath::Resolver::new(
                 Platform::native(),
                 &self.environment,
@@ -75,6 +99,17 @@ impl CatalogIo for NativeCatalogIo {
             )
             .look_path(provider)
             .map_err(|_| io::Error::other("native catalog unavailable"))?;
+            let version = if declared.version_variants.is_empty() {
+                None
+            } else {
+                self.version(&executable, &declared).await
+            };
+            let list =
+                super::list_definition(&declared, version.as_deref()).ok_or_else(unsupported)?;
+            let mut args = list.args.clone();
+            if force {
+                args.extend(list.refresh_args.iter().cloned());
+            }
             let output = self
                 .executor
                 .execute(CliVersionCommand {

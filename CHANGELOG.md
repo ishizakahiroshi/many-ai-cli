@@ -16,6 +16,11 @@ Release artifacts are published at
   the field is set per launch target (Shell, Claude Code, Codex, ...): where it
   is on, the previous instruction is filled in again; other targets are not
   affected.
+- **OpenCode 2 now starts with the model and effort you choose.** The Hub reads
+  the installed OpenCode's version; for version 2 it passes the model and effort
+  the way version 2 takes them, signs in with `opencode auth login`, and lists
+  the models of every provider. OpenCode 1, or a version the Hub cannot read,
+  starts as before.
 
 ### Fixed
 

@@ -8,6 +8,7 @@ pub mod seed;
 #[cfg(test)]
 mod tests;
 pub mod validation;
+pub mod version_variant;
 
 pub mod store;
 pub mod subscriptions;

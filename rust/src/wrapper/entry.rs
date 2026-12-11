@@ -446,6 +446,60 @@ fn apply_credentials(
     }
     Ok(())
 }
+/// The version line of the CLI this launch starts (`profile::version_variant`
+/// has the cache and its cost). `None` when it cannot be read: the launch then
+/// follows the definition as written. The version command gets the same
+/// environment the provider would, without the session's own values.
+async fn launch_version(
+    context: &WrapperContext<'_>,
+    provider: &str,
+    probe: &launch::VersionProbe,
+    cancel: &Cancellation,
+) -> Option<String> {
+    use crate::profile::version_variant::{self, VersionCache};
+    let resolver = CommandResolver::new(context.paths, context.environment, context.cwd);
+    let command = resolver
+        .describe_provider(provider, probe.custom_argv.as_deref(), &probe.args)
+        .ok()
+        .flatten()?;
+    let target = command
+        .shell_shim
+        .clone()
+        .unwrap_or_else(|| command.executable.clone());
+    let stamp = version_variant::stamp(Path::new(&target));
+    let cache = VersionCache::new(context.paths);
+    version_variant::detect(Some(&cache), stamp, || async {
+        let child = launch::child_env(context.environment, "off", &[]);
+        let plan = ProcessPlan {
+            executable: command.executable.clone().into(),
+            args: command.args.iter().cloned().map(Into::into).collect(),
+            cwd: context.cwd.into(),
+            env: overrides(context.environment, &child),
+            stdin: vec![],
+            timeout: version_variant::VERSION_TIMEOUT,
+            output_cap: version_variant::VERSION_OUTPUT_CAP,
+            pipe_drain_timeout: Duration::from_secs(1),
+        };
+        let output = crate::process::run_capped_with_options(
+            &plan,
+            cancel,
+            crate::process::SpawnOptions {
+                stderr_null: true,
+                stdin_null: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+        let clean = output.outcome
+            == (crate::process::ExitOutcome::Exited {
+                code: Some(0),
+                signal: None,
+            });
+        (clean && !output.stdout_truncated).then_some(output.stdout)
+    })
+    .await
+}
 /// The effective Hub must already be running. Startup/discovery is owned by the
 /// application caller; the wrapper never silently revives it during reconnect.
 pub async fn run_cli(
@@ -467,13 +521,30 @@ pub async fn run_cli(
             Some(shared.clone())
         }));
     }
-    let mut launch = launch::prepare_launch_with_registry(
+    // A provider that declares version variants (and only such a provider)
+    // has its CLI's version read first: it decides how the model, the effort
+    // and the login are passed. An unknown version launches as written.
+    let version = match launch::version_probe(context.config, provider, &provider_registry) {
+        Some(probe) => launch_version(&context, provider, &probe, cancel).await,
+        None => None,
+    };
+    let mut launch = launch::prepare_launch_with_registry_for_version(
         context.config,
         provider,
         WrapperArgs::parse(args),
         &provider_registry,
+        version.as_deref(),
+        context.environment,
     )
     .map_err(io::Error::other)?;
+    if !launch.version_variant.is_empty() {
+        // Why a chosen model or effort did not reach this version of the CLI
+        // (for example a config environment the user set that is not a JSON
+        // object). Reasons only, never a value.
+        for reason in &launch.diagnostics {
+            eprintln!("wrapper: {reason}");
+        }
+    }
     for reason in &registry_diagnostics {
         eprintln!("wrapper: {reason}");
     }
@@ -502,7 +573,14 @@ pub async fn run_cli(
     } else {
         &context.config.hub.terminal_color
     };
-    let child = launch::child_env(context.environment, color, &[]);
+    // A version variant's model environment goes to this provider's own
+    // environment only, through the same path as the session's other values.
+    let provider_env: Vec<String> = launch
+        .provider_env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let child = launch::child_env(context.environment, color, &provider_env);
     let mut process = ProcessPlan {
         executable: command
             .as_ref()

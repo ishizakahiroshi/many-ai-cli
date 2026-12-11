@@ -1,0 +1,299 @@
+use super::*;
+
+/// The shipped OpenCode declaration: v1 as written, v2 as a version variant.
+fn shipped() -> crate::proto::provider::Definition {
+    crate::profile::declared::builtin("opencode").expect("opencode is built in")
+}
+fn v2_mapping() -> VariantLaunch {
+    let def = shipped();
+    let variant = select(&def.version_variants, Some("opencode v2.5.1")).unwrap();
+    launch(def.launch.as_ref(), variant)
+}
+fn no_env(_: &str) -> Option<String> {
+    None
+}
+
+#[test]
+fn the_version_line_decides_the_variant_and_anything_unknown_keeps_v1() {
+    let def = shipped();
+    let variants = &def.version_variants;
+    assert_eq!(
+        version_line(b"\r\n  opencode v2.5.1\r\nextra\n"),
+        "opencode v2.5.1"
+    );
+    assert_eq!(
+        select(variants, Some(version_line(b"opencode v2.5.1\n").as_str()))
+            .map(|v| v.name.as_str()),
+        Some("v2")
+    );
+    // A bare v2 number is v2 as well.
+    assert!(select(variants, Some("2.0.3")).is_some());
+    // v1 prints a bare version, and garbage or nothing is not a version.
+    for unknown in [
+        "1.19.5",
+        "opencode v1.19.5",
+        "error: unknown option --version",
+        "12.5.1",
+        "",
+        "   ",
+    ] {
+        assert!(select(variants, Some(unknown)).is_none(), "{unknown:?}");
+    }
+    assert!(select(variants, None).is_none());
+    assert_eq!(version_line(b""), "");
+    assert_eq!(version_line(b"\n\n"), "");
+}
+
+#[test]
+fn v2_login_and_model_list_come_from_the_variant() {
+    let def = shipped();
+    let variant = select(&def.version_variants, Some("opencode v2.5.1")).unwrap();
+    assert_eq!(login_args(variant).unwrap(), ["auth", "login"]);
+    let list = model_list(variant).unwrap();
+    assert_eq!(list.args, ["models"]);
+    assert!(list.refresh_args.is_empty());
+    // v1 keeps the declaration as written.
+    assert_eq!(def.login.unwrap().args, ["providers", "login"]);
+    assert_eq!(
+        def.models.unwrap().list.unwrap().args,
+        ["models", "opencode", "--verbose"]
+    );
+}
+
+#[test]
+fn v2_interactive_passes_the_model_and_effort_in_the_config_environment() {
+    let mapping = v2_mapping();
+    let with_effort = deliver(&mapping, "synthetic-plan/model-one", "high", false, no_env);
+    assert!(with_effort.args.is_empty(), "{:?}", with_effort.args);
+    let (name, value) = with_effort.env.clone().unwrap();
+    assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
+    assert_eq!(value, r#"{"model":"synthetic-plan/model-one#high"}"#);
+    assert!(with_effort.effort_applied);
+    assert!(with_effort.diagnostics.is_empty());
+
+    let without_effort = deliver(&mapping, "synthetic-plan/model-one", "", false, no_env);
+    assert!(without_effort.args.is_empty());
+    assert_eq!(
+        without_effort.env.unwrap().1,
+        r#"{"model":"synthetic-plan/model-one"}"#
+    );
+    assert!(!without_effort.effort_applied);
+
+    // No model: nothing is passed, and an effort alone says why it was dropped.
+    let effort_only = deliver(&mapping, "", "high", false, no_env);
+    assert!(effort_only.args.is_empty() && effort_only.env.is_none());
+    assert!(!effort_only.effort_applied);
+    assert_eq!(effort_only.diagnostics.len(), 1);
+    assert_eq!(
+        deliver(&mapping, "", "", false, no_env),
+        ModelDelivery::default()
+    );
+}
+
+#[test]
+fn a_config_environment_the_user_already_set_is_never_clobbered() {
+    let mapping = v2_mapping();
+    let existing = |value: &'static str| {
+        move |name: &str| (name == "OPENCODE_CONFIG_CONTENT").then(|| value.to_owned())
+    };
+    // A JSON object keeps every other key; only the model is replaced.
+    let merged = deliver(
+        &mapping,
+        "synthetic-plan/model-one",
+        "high",
+        false,
+        existing(r#"{"theme":"synthetic-theme","model":"synthetic-old/model"}"#),
+    );
+    let value: serde_json::Value = serde_json::from_str(&merged.env.unwrap().1).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"theme":"synthetic-theme","model":"synthetic-plan/model-one#high"})
+    );
+    assert!(merged.effort_applied);
+    // Anything else is left as it is: no value, and the reason without it.
+    for other in ["not json", "[1,2]", "\"text\"", "{broken"] {
+        let kept = deliver(
+            &mapping,
+            "synthetic-plan/model-one",
+            "high",
+            false,
+            move |_: &str| Some(other.to_owned()),
+        );
+        assert!(kept.env.is_none(), "{other}");
+        assert!(kept.args.is_empty(), "{other}");
+        assert!(!kept.effort_applied, "{other}");
+        assert!(!kept.diagnostics.is_empty(), "{other}");
+        assert!(
+            kept.diagnostics.iter().all(|d| !d.contains(other)),
+            "{:?}",
+            kept.diagnostics
+        );
+    }
+    // Empty or blank counts as not set.
+    let blank = deliver(
+        &mapping,
+        "synthetic-plan/model-one",
+        "",
+        false,
+        existing("  "),
+    );
+    assert_eq!(
+        blank.env.unwrap().1,
+        r#"{"model":"synthetic-plan/model-one"}"#
+    );
+}
+
+#[test]
+fn v2_headless_passes_one_model_argument_with_the_effort_after_a_hash() {
+    let mapping = v2_mapping();
+    let run = deliver(&mapping, "synthetic-plan/model-one", "high", true, no_env);
+    assert_eq!(run.args, ["--model", "synthetic-plan/model-one#high"]);
+    assert!(run.env.is_none());
+    assert!(run.effort_applied);
+    let run = deliver(&mapping, "synthetic-plan/model-one", "", true, no_env);
+    assert_eq!(run.args, ["--model", "synthetic-plan/model-one"]);
+    assert!(!run.args.iter().any(|a| a == "--variant"));
+}
+
+#[test]
+fn a_variant_without_its_own_values_keeps_the_definition_launch() {
+    let base = crate::proto::provider::LaunchDefinition {
+        model_args: vec!["--engine".into(), "{model}".into()],
+        effort_args: vec!["--budget={effort}".into()],
+        effort_levels: vec!["deep".into()],
+        ..Default::default()
+    };
+    let variant = crate::proto::provider::VersionVariantDefinition {
+        name: "synthetic".into(),
+        version_pattern: "^synthetic 9".into(),
+        ..Default::default()
+    };
+    let mapping = launch(Some(&base), &variant);
+    let run = deliver(&mapping, "m", "deep", false, no_env);
+    assert_eq!(run.args, ["--engine", "m", "--budget=deep"]);
+    assert!(run.effort_applied);
+    let refused = deliver(&mapping, "m", "shallow", false, no_env);
+    assert_eq!(refused.args, ["--engine", "m"]);
+    assert!(!refused.effort_applied);
+    assert_eq!(refused.diagnostics.len(), 1);
+}
+
+#[test]
+fn the_version_cache_is_keyed_by_the_executable_file_and_refreshed_when_it_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("synthetic-cli");
+    std::fs::write(&cli, b"synthetic v1").unwrap();
+    let cache = VersionCache::at(root.path().join("tmp"));
+    let first = stamp(&cli).unwrap();
+    assert_eq!(cache.lookup(&first), None);
+    cache.store(&first, "synthetic v2.0.0");
+    assert_eq!(cache.lookup(&first).as_deref(), Some("synthetic v2.0.0"));
+    // Another size (an upgrade rewrote the file) is a miss.
+    std::fs::write(&cli, b"synthetic v1, now longer").unwrap();
+    let second = stamp(&cli).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(cache.lookup(&second), None);
+    // A store for the same path replaces the old entry.
+    cache.store(&second, "synthetic v3.0.0");
+    assert_eq!(cache.lookup(&first), None);
+    assert_eq!(cache.lookup(&second).as_deref(), Some("synthetic v3.0.0"));
+    assert!(stamp(&root.path().join("missing")).is_none());
+}
+
+#[test]
+fn version_variants_are_decoded_and_bad_ones_are_refused_for_new_input() {
+    use crate::profile::{registry::default_adapters, validation::validate_definition};
+    let check = |variants: &str| {
+        let raw = format!(
+            r#"{{"schema_version":1,"id":"synthetic-tool","display_name":"Synthetic","launch":{{"executable":"synthetic"}},"version_variants":{variants}}}"#
+        );
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        let errors: Vec<String> = diagnostics
+            .iter()
+            .filter(|d| d.severity.as_str() == "error")
+            .map(|d| d.field.clone())
+            .collect();
+        (def, errors)
+    };
+    let good = r#"[{"name":"v2","version_pattern":"^synthetic v2\\.","launch":{"model_args":["--model","{model}"],"model_effort":"{model}#{effort}","model_env":{"name":"SYNTHETIC_CONFIG","json_key":"model"}},"models":{"list":{"args":["models"],"timeout_seconds":5}},"login":{"args":["auth","login"]}}]"#;
+    let (def, errors) = check(good);
+    assert!(errors.is_empty(), "{errors:?}");
+    let variant = &def.version_variants[0];
+    assert_eq!(variant.name, "v2");
+    let launch = variant.launch.as_ref().unwrap();
+    assert_eq!(launch.model_effort, "{model}#{effort}");
+    assert_eq!(launch.model_env.as_ref().unwrap().name, "SYNTHETIC_CONFIG");
+    assert_eq!(model_list(variant).unwrap().args, ["models"]);
+    assert_eq!(login_args(variant).unwrap(), ["auth", "login"]);
+    assert!(select(&def.version_variants, Some("synthetic v2.1")).is_some());
+
+    for bad in [
+        r#"[{"name":"","version_pattern":"^x"}]"#,
+        r#"[{"name":"a b","version_pattern":"^x"}]"#,
+        r#"[{"name":"v2","version_pattern":"("}]"#,
+        r#"[{"name":"v2","version_pattern":""}]"#,
+        r#"[{"name":"v2","version_pattern":"^x"},{"name":"v2","version_pattern":"^y"}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_effort":"{model}"}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_effort":"{model}#{effort};x"}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_effort":"{model}#{other}{effort}"}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_args":["--m={unknown}"]}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"PATH","json_key":"model"}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"MANY_AI_CLI_HUB_TOKEN","json_key":"model"}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"lower_case","json_key":"model"}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"SYNTHETIC_CONFIG","json_key":"a b"}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","models":{"list":{"args":["a;b"]}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","models":{"list":{"args":["models"],"timeout_seconds":601}}}]"#,
+        r#"[{"name":"v2","version_pattern":"^x","login":{"args":["$(x)"]}}]"#,
+    ] {
+        let (_, errors) = check(bad);
+        assert!(
+            errors.iter().any(|f| f.starts_with("version_variants")),
+            "{bad}: {errors:?}"
+        );
+    }
+    let too_many = format!(
+        "[{}]",
+        (0..9)
+            .map(|i| format!(r#"{{"name":"v{i}","version_pattern":"^x"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(!check(&too_many).1.is_empty());
+}
+
+#[tokio::test]
+async fn detection_runs_the_version_command_once_per_unchanged_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("synthetic-cli");
+    std::fs::write(&cli, b"synthetic").unwrap();
+    let cache = VersionCache::at(root.path().join("tmp"));
+    let runs = std::sync::atomic::AtomicUsize::new(0);
+    let run = || async {
+        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(b"opencode v2.5.1\n".to_vec())
+    };
+    let first = detect(Some(&cache), stamp(&cli), run).await;
+    assert_eq!(first.as_deref(), Some("opencode v2.5.1"));
+    let second = detect(Some(&cache), stamp(&cli), || async {
+        runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(b"never read".to_vec())
+    })
+    .await;
+    assert_eq!(second.as_deref(), Some("opencode v2.5.1"));
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A failed or empty answer is unknown and is not cached.
+    let other = root.path().join("other-cli");
+    std::fs::write(&other, b"other").unwrap();
+    assert_eq!(
+        detect(Some(&cache), stamp(&other), || async { None }).await,
+        None
+    );
+    assert_eq!(
+        detect(Some(&cache), stamp(&other), || async {
+            Some(b"\n".to_vec())
+        })
+        .await,
+        None
+    );
+    assert_eq!(cache.lookup(&stamp(&other).unwrap()), None);
+}

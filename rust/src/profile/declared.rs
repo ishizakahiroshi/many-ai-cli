@@ -273,8 +273,8 @@ fn pick<T: Clone>(own: &Option<T>, fallback: &Option<T>) -> Option<T> {
 }
 
 /// `def` with every declarative section that it leaves empty filled from
-/// `builtin` (`connection`, `permissions`, `approval`, `instructions` and
-/// `models.list` always come from `builtin`, see below). The result is what
+/// `builtin` (`connection`, `permissions`, `approval`, `instructions`,
+/// `version_variants` and `models.list` always come from `builtin`, see below). The result is what
 /// the rest of the Hub reads; `def` itself (and therefore the registry
 /// revision) is never changed. `builtin` is given only for a built-in id.
 pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
@@ -305,6 +305,9 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     out.permissions = b.permissions.clone();
     out.approval = b.approval.clone();
     out.instructions = b.instructions.clone();
+    // Which arguments, environment, model list and login a version of the CLI
+    // gets decides what reaches it on a person's behalf too.
+    out.version_variants = b.version_variants.clone();
     if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref())
         && launch.config_dir_env.is_empty()
     {
@@ -581,6 +584,7 @@ mod tests {
                 "transcript",
                 "approval",
                 "instructions",
+                "version_variants",
             ] {
                 assert!(!object.contains_key(key), "{}: {key}", manifest.id);
             }

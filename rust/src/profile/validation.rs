@@ -445,6 +445,7 @@ pub fn validate_definition(
                 "transcript",
                 "approval",
                 "instructions",
+                "version_variants",
             ]
             .contains(&field.as_str())
             {
@@ -825,6 +826,7 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
             }
         }
     }
+    out.extend(version_variants(&def.version_variants));
     if let Some(p) = &def.presentation {
         if !p.letter.is_empty() && !valid_icon(&p.letter) {
             out.push(diag(
@@ -851,6 +853,149 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
                 "presentation.order",
                 "presentation.order and presentation.handoff_order must not be negative",
             ));
+        }
+    }
+    out
+}
+
+/// Environment names a `model_env` may not take: the Hub's own session and
+/// launch variables, and the ones that decide which program or home runs.
+fn reserved_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("MANY_AI_CLI")
+        || upper.starts_with("ANY_AI_CLI")
+        || [
+            "PATH",
+            "PATHEXT",
+            "COMSPEC",
+            "HOME",
+            "USERPROFILE",
+            "SYSTEMROOT",
+            "TERM",
+        ]
+        .contains(&upper.as_str())
+}
+
+/// `version_variants` (see [`VersionVariantDefinition`]).
+fn version_variants(variants: &[VersionVariantDefinition]) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    if variants.len() > 8 {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            "version_variants",
+            "at most 8 version variants",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (i, v) in variants.iter().enumerate() {
+        let field = format!("version_variants[{i}]");
+        let mut problem = |name: &str, message: &str| {
+            out.push(diag(
+                "invalid_declaration",
+                "error",
+                &format!("{field}.{name}"),
+                message,
+            ));
+        };
+        let slug = !v.name.is_empty()
+            && v.name.len() <= 32
+            && v.name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !slug {
+            problem(
+                "name",
+                "a version variant name is 1 to 32 letters, digits, '.', '-' or '_'",
+            );
+        } else if !names.insert(v.name.clone()) {
+            problem("name", "version variant names must be unique");
+        }
+        if control(&v.version_pattern)
+            || !crate::profile::version_variant::valid_pattern(&v.version_pattern)
+        {
+            problem(
+                "version_pattern",
+                "version_pattern must be a regular expression of at most 200 characters",
+            );
+        }
+        if let Some(l) = &v.launch {
+            out.extend(args(
+                &format!("{field}.launch.model_args"),
+                &l.model_args,
+                true,
+            ));
+            out.extend(args(
+                &format!("{field}.launch.effort_args"),
+                &l.effort_args,
+                true,
+            ));
+            if !l.model_effort.is_empty() {
+                let rest = l
+                    .model_effort
+                    .replace("{model}", "")
+                    .replace("{effort}", "");
+                let shaped = l.model_effort.contains("{model}")
+                    && l.model_effort.contains("{effort}")
+                    && l.model_effort.len() <= 128
+                    && !rest.contains(['{', '}'])
+                    && argument(&l.model_effort, "model_effort").is_ok();
+                if !shaped {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_effort"),
+                        "model_effort is a short template with {model} and {effort} and no shell syntax",
+                    ));
+                }
+            }
+            if let Some(env) = &l.model_env {
+                if !env_name(&env.name) || reserved_env_name(&env.name) {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.name"),
+                        "model_env.name must be an upper case environment variable name the Hub does not use itself",
+                    ));
+                }
+                let key = !env.json_key.is_empty()
+                    && env.json_key.len() <= 64
+                    && env
+                        .json_key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+                if !key {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.json_key"),
+                        "model_env.json_key is 1 to 64 letters, digits, '.', '-' or '_'",
+                    ));
+                }
+            }
+        }
+        if let Some(list) = v.models.as_ref().and_then(|m| m.list.as_ref()) {
+            out.extend(args(
+                &format!("{field}.models.list.args"),
+                &list.args,
+                false,
+            ));
+            out.extend(args(
+                &format!("{field}.models.list.refresh_args"),
+                &list.refresh_args,
+                false,
+            ));
+            if !(0..=600).contains(&list.timeout_seconds) {
+                out.push(diag(
+                    "invalid_declaration",
+                    "error",
+                    &format!("{field}.models.list.timeout_seconds"),
+                    "models.list.timeout_seconds must be between 0 and 600",
+                ));
+            }
+        }
+        if let Some(login) = &v.login {
+            out.extend(args(&format!("{field}.login.args"), &login.args, false));
         }
     }
     out

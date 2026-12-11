@@ -197,6 +197,108 @@ pub struct Definition {
     pub approval: Option<ApprovalDefinition>,
     #[serde(rename = "instructions", skip_serializing_if = "Option::is_none")]
     pub instructions: Option<InstructionsDefinition>,
+    /// Versions of the CLI that take a few launch values differently (see
+    /// [`VersionVariantDefinition`]). The first one whose pattern matches the
+    /// CLI's version line applies; none matching (or no version known) keeps
+    /// the definition as written.
+    #[serde(
+        rename = "version_variants",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub version_variants: Vec<VersionVariantDefinition>,
+}
+
+/// One version of a CLI whose launch differs from the definition's own values.
+/// Rust only. Which one applies is read from the first non-empty line the CLI
+/// prints for its version arguments (`update.version_args`, else `--version`);
+/// a CLI whose version is unknown or matches no pattern launches as written.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VersionVariantDefinition {
+    /// Short name for diagnostics (`v2`).
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    /// Regular expression matched against the version line.
+    #[serde(
+        rename = "version_pattern",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub version_pattern: String,
+    #[serde(rename = "launch", skip_serializing_if = "Option::is_none")]
+    pub launch: Option<VariantLaunchDefinition>,
+    /// Only `list` is read: the command that prints this version's model list.
+    #[serde(rename = "models", skip_serializing_if = "Option::is_none")]
+    pub models: Option<VariantModelsDefinition>,
+    /// The login arguments of this version.
+    #[serde(rename = "login", skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginDefinition>,
+}
+
+/// How a version takes the chosen model and effort. A field left empty keeps
+/// the definition's own launch value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantLaunchDefinition {
+    /// Replaces `launch.model_args`.
+    #[serde(
+        rename = "model_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub model_args: Vec<String>,
+    /// Replaces `launch.effort_args`.
+    #[serde(
+        rename = "effort_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub effort_args: Vec<String>,
+    /// The effort goes into the model value instead of its own arguments, as
+    /// this template says (`{model}#{effort}`). Without a model the effort is
+    /// not passed.
+    #[serde(
+        rename = "model_effort",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub model_effort: String,
+    /// An interactive launch hands the model value over in an environment
+    /// variable instead of arguments (a headless run keeps the arguments).
+    #[serde(rename = "model_env", skip_serializing_if = "Option::is_none")]
+    pub model_env: Option<ModelEnvDefinition>,
+}
+
+/// The model value goes into the JSON object in environment variable `name`,
+/// as key `json_key`. A value the user already set there is kept: when it is a
+/// JSON object only that key is replaced; otherwise the model is not passed.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelEnvDefinition {
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    #[serde(
+        rename = "json_key",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub json_key: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantModelsDefinition {
+    #[serde(rename = "list", skip_serializing_if = "Option::is_none")]
+    pub list: Option<ModelListDefinition>,
 }
 
 /// Where the Hub hands a provider the approval and done marker rules.

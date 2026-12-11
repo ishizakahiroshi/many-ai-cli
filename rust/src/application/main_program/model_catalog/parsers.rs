@@ -84,6 +84,19 @@ fn flush(models: &mut Vec<Model>, seen: &mut BTreeSet<String>, pending: &mut Str
     }
     pending.clear();
 }
+/// `(provider, model)` of a line that is exactly one `provider/model` id.
+fn provider_model_line(line: &str) -> Option<(&str, &str)> {
+    static SHAPE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let shape = SHAPE.get_or_init(|| {
+        regex::Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._:@+/-]*)$")
+            .unwrap()
+    });
+    if line.len() > 256 {
+        return None;
+    }
+    let captures = shape.captures(line)?;
+    Some((captures.get(1)?.as_str(), captures.get(2)?.as_str()))
+}
 fn opencode(bytes: &[u8]) -> io::Result<Vec<Model>> {
     let plain = String::from_utf8_lossy(bytes);
     let lines: Vec<_> = plain.lines().collect();
@@ -97,6 +110,19 @@ fn opencode(bytes: &[u8]) -> io::Result<Vec<Model>> {
         if let Some(id) = line.strip_prefix("opencode/") {
             flush(&mut models, &mut seen, &mut pending);
             pending = id.trim().into();
+            continue;
+        }
+        // A newer CLI lists every provider's models, one `provider/model` line
+        // each and no details: keep them under their full id.
+        if let Some((prefix, model)) = provider_model_line(line) {
+            flush(&mut models, &mut seen, &mut pending);
+            if seen.insert(line.to_owned()) {
+                models.push(Model {
+                    id: line.into(),
+                    label: format!("{} ({prefix})", humanize(model)),
+                    ..Default::default()
+                });
+            }
             continue;
         }
         if !line.starts_with('{') {

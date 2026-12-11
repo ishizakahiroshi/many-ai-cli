@@ -222,6 +222,12 @@ pub struct LaunchPlan {
     pub headless: bool,
     pub headless_definition: Option<HeadlessDef>,
     pub required_hooks: Vec<LaunchHook>,
+    /// `(name, value)` set in the provider's own environment for this session
+    /// only (a version variant's `model_env`). Never sent to the Hub or logged.
+    pub provider_env: Vec<(String, String)>,
+    /// The name of the version variant this launch follows; empty when the
+    /// definition applies as written (no variant, or the version is unknown).
+    pub version_variant: String,
     /// Reasons only, never a prompt, environment, token, or command body.
     pub diagnostics: Vec<String>,
 }
@@ -316,6 +322,20 @@ pub fn prepare_launch_with_registry(
     args: WrapperArgs,
     registry: &Registry,
 ) -> Result<LaunchPlan, LaunchError> {
+    prepare_launch_with_registry_for_version(cfg, provider, args, registry, None, &[])
+}
+
+/// [`prepare_launch_with_registry`] for a CLI whose version line is `version`
+/// (read by the runtime with [`version_probe`]; `None` when unknown) and whose
+/// inherited environment is `environment`.
+pub fn prepare_launch_with_registry_for_version(
+    cfg: &Config,
+    provider: &str,
+    args: WrapperArgs,
+    registry: &Registry,
+    version: Option<&str>,
+    environment: &[String],
+) -> Result<LaunchPlan, LaunchError> {
     let definition = registry.lookup(provider);
     // Same rule as the Hub's spawn path: a provider the registry has switched
     // off does not launch (built-ins included). `shell` is not a provider.
@@ -328,7 +348,91 @@ pub fn prepare_launch_with_registry(
             "provider {provider:?} is disabled in the provider registry; enable it from Settings (or `many-ai-cli provider list` shows its state) before launching it"
         )));
     }
-    prepare_launch_with_definition(cfg, provider, args, definition.as_ref())
+    prepare_launch_for_version(
+        cfg,
+        provider,
+        args,
+        definition.as_ref(),
+        version,
+        environment,
+    )
+}
+
+/// The definition whose `version_variants` apply to a launch: the shipped one
+/// for a built-in (like its headless and permission flags, never an override
+/// or a distribution layer), the provider's own for a registered AI CLI.
+fn variant_definition(
+    provider: &str,
+    definition: Option<&EffectiveDefinition>,
+    custom: bool,
+) -> Option<crate::proto::provider::Definition> {
+    if custom {
+        definition.map(|d| d.definition.clone())
+    } else if crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) {
+        crate::profile::declared::builtin(provider)
+    } else {
+        None
+    }
+}
+
+/// The command the runtime runs to read a CLI's version before it prepares
+/// the launch. Only a provider that declares version variants has one, so no
+/// other launch starts anything extra.
+pub struct VersionProbe {
+    /// The executable of a registered AI CLI (`None`: the provider id on PATH).
+    pub custom_argv: Option<Vec<String>>,
+    pub args: Vec<String>,
+}
+pub fn version_probe(cfg: &Config, provider: &str, registry: &Registry) -> Option<VersionProbe> {
+    let definition = registry.lookup(provider);
+    let custom = config::effective_custom_providers(&cfg.custom_providers)
+        .into_iter()
+        .find(|p| p.id == provider)
+        .or_else(|| registry_custom_provider(provider, definition.as_ref()));
+    let source = variant_definition(provider, definition.as_ref(), custom.is_some())?;
+    if source.version_variants.is_empty() {
+        return None;
+    }
+    let custom_argv = match (&custom, source.launch.as_ref()) {
+        (None, _) => None,
+        (Some(_), Some(launch)) => Some(
+            crate::core_provider_launch::executable_candidates(provider, launch)
+                .ok()?
+                .into_iter()
+                .take(1)
+                .collect(),
+        ),
+        (Some(_), None) => return None,
+    };
+    Some(VersionProbe {
+        custom_argv,
+        args: crate::update::plan::version_args(source.update.as_ref()),
+    })
+}
+
+/// The value the provider would inherit for `name` (the last one wins; Windows
+/// names compare case-insensitively).
+fn inherited_env(environment: &[String], name: &str) -> Option<String> {
+    environment.iter().rev().find_map(|entry| {
+        let (key, value) = entry.split_once('=')?;
+        let same = if cfg!(windows) {
+            key.eq_ignore_ascii_case(name)
+        } else {
+            key == name
+        };
+        same.then(|| value.to_owned())
+    })
+}
+
+/// Explicit definition injection is useful to registry callers and synthetic
+/// tests; the version is unknown here, so the definition applies as written.
+pub fn prepare_launch_with_definition(
+    cfg: &Config,
+    provider: &str,
+    args: WrapperArgs,
+    definition: Option<&EffectiveDefinition>,
+) -> Result<LaunchPlan, LaunchError> {
+    prepare_launch_for_version(cfg, provider, args, definition, None, &[])
 }
 
 /// The billing selection on the wrapper's own flags, checked for shape only
@@ -403,20 +507,27 @@ fn registry_custom_provider(
     })
 }
 
-/// Explicit definition injection is useful to registry callers and synthetic
-/// tests. `prepare_launch` uses embedded+legacy; the wrapper runtime uses the
-/// Hub's full registry (user, override and accepted-distribution layers too)
-/// through [`provider_registry_for_runtime`].
-pub fn prepare_launch_with_definition(
+/// `prepare_launch` uses embedded+legacy; the wrapper runtime uses the Hub's
+/// full registry (user, override and accepted-distribution layers too) through
+/// [`provider_registry_for_runtime`]. `version` is the CLI's version line
+/// (`None`: unknown) and picks a declared version variant; `environment` is
+/// what the provider would inherit, read only for a variant's `model_env`.
+pub fn prepare_launch_for_version(
     cfg: &Config,
     provider: &str,
     args: WrapperArgs,
     definition: Option<&EffectiveDefinition>,
+    version: Option<&str>,
+    environment: &[String],
 ) -> Result<LaunchPlan, LaunchError> {
     let custom = config::effective_custom_providers(&cfg.custom_providers)
         .into_iter()
         .find(|p| p.id == provider)
         .or_else(|| registry_custom_provider(provider, definition));
+    let variant_source = variant_definition(provider, definition, custom.is_some());
+    let variant = variant_source
+        .as_ref()
+        .and_then(|d| crate::profile::version_variant::select(&d.version_variants, version));
     let billing = launch_billing(provider, &args)?;
     if billing.is_api() && custom.is_some() {
         return Err(LaunchError(
@@ -435,48 +546,83 @@ pub fn prepare_launch_with_definition(
         ));
     }
     let mut provider_args = if login_mode {
-        subscription_login_args(provider).ok_or_else(|| {
-            LaunchError(format!(
-                "provider {provider:?} does not support subscription profiles"
-            ))
-        })?
+        variant
+            .and_then(crate::profile::version_variant::login_args)
+            .or_else(|| subscription_login_args(provider))
+            .ok_or_else(|| {
+                LaunchError(format!(
+                    "provider {provider:?} does not support subscription profiles"
+                ))
+            })?
     } else {
         args.provider_args.clone()
     };
     let mut effort = String::new();
     let mut permission_mode = String::new();
     let mut diagnostics = Vec::new();
+    let mut provider_env = Vec::new();
     if !login_mode {
         let mut extra = Vec::new();
-        match model_args(&args.model, custom.is_some(), definition) {
-            Ok(model) => extra.extend(model),
-            Err(reason) => diagnostics.push(format!("model ignored: {reason}")),
-        }
-        let effort_result = if custom.is_some() {
-            match definition {
-                Some(def) => registry::effort_args(def, &args.effort).and_then(|v| {
-                    if v.is_empty() && !args.effort.is_empty() {
-                        Err("provider definition has no effort mapping".into())
-                    } else {
-                        Ok(v)
-                    }
-                }),
-                None if args.effort.is_empty() => Ok(vec![]),
-                None => Err("custom provider takes no built-in flags".into()),
-            }
-        } else {
-            config::validate_effort(provider, &args.effort)
-                .map(|()| config::effort_args(provider, &args.effort))
-                .map_err(|e| e.to_string())
-        };
-        match effort_result {
-            Ok(values) => {
-                if !values.is_empty() {
-                    effort = args.effort.clone();
+        if let Some(variant) = variant {
+            // The version decides how the model and the effort are spelled:
+            // the variant's mapping (else the definition's own launch values).
+            let mut mapping = crate::profile::version_variant::launch(
+                variant_source.as_ref().and_then(|d| d.launch.as_ref()),
+                variant,
+            );
+            let mut level = args.effort.as_str();
+            if custom.is_none() {
+                // A built-in checks the level the way it always has.
+                if let Err(reason) = config::validate_effort(provider, level) {
+                    diagnostics.push(format!("effort ignored: {reason}"));
+                    level = "";
                 }
-                extra.extend(values);
+                mapping.effort_levels.clear();
             }
-            Err(reason) => diagnostics.push(format!("effort ignored: {reason}")),
+            let delivery = crate::profile::version_variant::deliver(
+                &mapping,
+                &args.model,
+                level,
+                args.headless,
+                |name| inherited_env(environment, name),
+            );
+            extra.extend(delivery.args);
+            provider_env.extend(delivery.env);
+            if delivery.effort_applied {
+                effort = args.effort.clone();
+            }
+            diagnostics.extend(delivery.diagnostics);
+        } else {
+            match model_args(&args.model, custom.is_some(), definition) {
+                Ok(model) => extra.extend(model),
+                Err(reason) => diagnostics.push(format!("model ignored: {reason}")),
+            }
+            let effort_result = if custom.is_some() {
+                match definition {
+                    Some(def) => registry::effort_args(def, &args.effort).and_then(|v| {
+                        if v.is_empty() && !args.effort.is_empty() {
+                            Err("provider definition has no effort mapping".into())
+                        } else {
+                            Ok(v)
+                        }
+                    }),
+                    None if args.effort.is_empty() => Ok(vec![]),
+                    None => Err("custom provider takes no built-in flags".into()),
+                }
+            } else {
+                config::validate_effort(provider, &args.effort)
+                    .map(|()| config::effort_args(provider, &args.effort))
+                    .map_err(|e| e.to_string())
+            };
+            match effort_result {
+                Ok(values) => {
+                    if !values.is_empty() {
+                        effort = args.effort.clone();
+                    }
+                    extra.extend(values);
+                }
+                Err(reason) => diagnostics.push(format!("effort ignored: {reason}")),
+            }
         }
         if provider == "codex" {
             if args.codex_oss {
@@ -651,6 +797,8 @@ pub fn prepare_launch_with_definition(
         executable_candidates,
         display,
         required_hooks,
+        provider_env,
+        version_variant: variant.map(|v| v.name.clone()).unwrap_or_default(),
         diagnostics,
     })
 }
@@ -1913,6 +2061,169 @@ mod tests {
         // The unregistered id degrades to the old behaviour, not an abort.
         let (p, _) = runtime_plan(&Config::default(), &paths, "fixture-agent-x", &[]);
         assert_eq!(p.custom_argv, None);
+    }
+    /// The CLI's version decides how a model and an effort reach it: v1 (and
+    /// any version that is unknown) keeps today's flags exactly, v2 takes them
+    /// in its config environment (interactive) or as one `--model` (headless).
+    #[test]
+    fn opencode_version_variants_decide_how_model_effort_and_login_are_passed() {
+        let registry = provider_registry_for_config(&Config::default()).unwrap();
+        let plan = |version: Option<&str>, values: &[&str], environment: &[String]| {
+            prepare_launch_with_registry_for_version(
+                &Config::default(),
+                "opencode",
+                parse(values),
+                &registry,
+                version,
+                environment,
+            )
+            .unwrap()
+        };
+        let interactive = [
+            "--model=synthetic-plan/model-one",
+            "--effort=high",
+            "--permission-mode=bounded",
+            "--",
+            "tail",
+        ];
+        let v1 = prepare_launch(&Config::default(), "opencode", parse(&interactive)).unwrap();
+        assert_eq!(
+            v1.provider_args,
+            argv(&[
+                "--model",
+                "synthetic-plan/model-one",
+                "--variant",
+                "high",
+                "--auto",
+                "tail"
+            ])
+        );
+        for unknown in [None, Some("1.19.5"), Some("garbage output"), Some("")] {
+            let p = plan(unknown, &interactive, &[]);
+            assert_eq!(p.provider_args, v1.provider_args, "{unknown:?}");
+            assert!(p.provider_env.is_empty());
+            assert_eq!(p.version_variant, "");
+            assert_eq!(p.effort, "high");
+        }
+
+        let v2 = plan(Some("opencode v2.5.1"), &interactive, &[]);
+        assert_eq!(v2.version_variant, "v2");
+        assert_eq!(v2.provider_args, argv(&["--auto", "tail"]));
+        assert_eq!(
+            v2.provider_env,
+            [(
+                "OPENCODE_CONFIG_CONTENT".to_owned(),
+                r#"{"model":"synthetic-plan/model-one#high"}"#.to_owned()
+            )]
+        );
+        assert_eq!(v2.model, "synthetic-plan/model-one");
+        assert_eq!(v2.effort, "high");
+        assert!(v2.diagnostics.is_empty(), "{:?}", v2.diagnostics);
+        // The bounded tier keeps its permission overlay in v2.
+        assert!(matches!(
+            v2.required_hooks.as_slice(),
+            [LaunchHook::OpenCodePermissions { .. }]
+        ));
+
+        let no_effort = plan(
+            Some("opencode v2.5.1"),
+            &["--model=synthetic-plan/model-one"],
+            &[],
+        );
+        assert!(no_effort.provider_args.is_empty());
+        assert_eq!(
+            no_effort.provider_env[0].1,
+            r#"{"model":"synthetic-plan/model-one"}"#
+        );
+        assert_eq!(no_effort.effort, "");
+
+        // A config environment the user set: an object is merged, anything
+        // else is kept and the model is not passed.
+        let merged = plan(
+            Some("opencode v2.5.1"),
+            &interactive,
+            &[r#"OPENCODE_CONFIG_CONTENT={"theme":"synthetic-theme"}"#.into()],
+        );
+        let value: serde_json::Value = serde_json::from_str(&merged.provider_env[0].1).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"theme":"synthetic-theme","model":"synthetic-plan/model-one#high"})
+        );
+        let kept = plan(
+            Some("opencode v2.5.1"),
+            &interactive,
+            &["OPENCODE_CONFIG_CONTENT=synthetic-not-json".into()],
+        );
+        assert!(kept.provider_env.is_empty());
+        assert_eq!(kept.provider_args, argv(&["--auto", "tail"]));
+        assert_eq!(kept.effort, "");
+        assert!(
+            kept.diagnostics
+                .iter()
+                .any(|d| d.starts_with("model ignored")),
+            "{:?}",
+            kept.diagnostics
+        );
+        assert!(
+            kept.diagnostics
+                .iter()
+                .all(|d| !d.contains("synthetic-not-json"))
+        );
+
+        // Headless: one model argument carries the effort; no environment.
+        let headless = plan(
+            Some("opencode v2.5.1"),
+            &[
+                "--model=synthetic-plan/model-one",
+                "--effort=high",
+                "--headless",
+            ],
+            &[],
+        );
+        assert_eq!(
+            headless.provider_args,
+            argv(&["--model", "synthetic-plan/model-one#high"])
+        );
+        assert!(headless.provider_env.is_empty());
+        let def = headless.headless_definition.as_ref().unwrap();
+        assert_eq!(def.args, argv(&["run", "--format", "default"]));
+        assert_eq!(
+            crate::core_provider_launch::headless_argv(
+                &def.args,
+                &def.prompt_via,
+                &headless.provider_args,
+                "synthetic prompt"
+            ),
+            argv(&[
+                "run",
+                "--format",
+                "default",
+                "synthetic prompt",
+                "--model",
+                "synthetic-plan/model-one#high"
+            ])
+        );
+
+        // Login.
+        let login = |version| plan(version, &["--subscription-login"], &[]).provider_args;
+        assert_eq!(login(Some("opencode v2.5.1")), argv(&["auth", "login"]));
+        assert_eq!(login(Some("1.19.5")), argv(&["providers", "login"]));
+        assert_eq!(login(None), argv(&["providers", "login"]));
+
+        // Only a provider that declares variants reads its version.
+        assert!(version_probe(&Config::default(), "opencode", &registry).is_some());
+        for provider in ["claude", "codex", "grok", "shell"] {
+            assert!(
+                version_probe(&Config::default(), provider, &registry).is_none(),
+                "{provider}"
+            );
+        }
+        assert_eq!(
+            version_probe(&Config::default(), "opencode", &registry)
+                .unwrap()
+                .args,
+            argv(&["--version"])
+        );
     }
     #[test]
     fn trial_prompt_outside_root_is_neither_read_nor_deleted() {

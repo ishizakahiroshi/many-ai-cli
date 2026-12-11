@@ -439,8 +439,19 @@ fn prepare_resolved(
             [one] => one.starts_with("--effort="),
             _ => false,
         };
+        // A provider that declares version variants spells the effort the
+        // way its installed version takes it, and only the wrapper sees that
+        // executable: it gets the accepted level as its own `--effort`.
+        let versioned = !effort.is_empty()
+            && !spec.effort.is_empty()
+            && crate::profile::declared::with_declared(&spec.provider, |d| {
+                !d.version_variants.is_empty()
+            })
+            .unwrap_or(false);
         if own {
             args.extend(effort.iter().cloned().map(Into::into));
+        } else if versioned {
+            args.extend(["--effort".into(), spec.effort.clone().into()]);
         } else {
             provider_tail.extend(effort.iter().cloned().map(Into::into));
         }

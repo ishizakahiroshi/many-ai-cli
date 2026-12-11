@@ -103,7 +103,77 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "instructions",
                 kind: "*InstructionsDefinition",
             },
+            Field {
+                name: "version_variants",
+                kind: "[]VersionVariantDefinition",
+            },
         ],
+    },
+    Schema {
+        name: "VersionVariantDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "version_pattern",
+                kind: "string",
+            },
+            Field {
+                name: "launch",
+                kind: "*VariantLaunchDefinition",
+            },
+            Field {
+                name: "models",
+                kind: "*VariantModelsDefinition",
+            },
+            Field {
+                name: "login",
+                kind: "*LoginDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantLaunchDefinition",
+        fields: &[
+            Field {
+                name: "model_args",
+                kind: "[]string",
+            },
+            Field {
+                name: "effort_args",
+                kind: "[]string",
+            },
+            Field {
+                name: "model_effort",
+                kind: "string",
+            },
+            Field {
+                name: "model_env",
+                kind: "*ModelEnvDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "ModelEnvDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "json_key",
+                kind: "string",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantModelsDefinition",
+        fields: &[Field {
+            name: "list",
+            kind: "*ModelListDefinition",
+        }],
     },
     Schema {
         name: "SlashCommandsDefinition",
@@ -929,6 +999,22 @@ impl GoWire for ApprovalSuppress {
 }
 impl GoWire for ModelListDefinition {
     const GO_TYPE: &'static str = "ModelListDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VersionVariantDefinition {
+    const GO_TYPE: &'static str = "VersionVariantDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantLaunchDefinition {
+    const GO_TYPE: &'static str = "VariantLaunchDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ModelEnvDefinition {
+    const GO_TYPE: &'static str = "ModelEnvDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantModelsDefinition {
+    const GO_TYPE: &'static str = "VariantModelsDefinition";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for AdapterRefs {
