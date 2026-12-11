@@ -1080,7 +1080,17 @@ fn transcript_problems(t: &TranscriptDefinition) -> Vec<(String, String)> {
             "transcript needs a root with find steps, or a file",
         );
     }
-    for (name, pattern) in [("root", &t.root), ("file", &t.file)] {
+    if !t.file_fallback.is_empty() && t.file.is_empty() {
+        bad(
+            "transcript.file_fallback",
+            "transcript.file_fallback needs transcript.file",
+        );
+    }
+    for (name, pattern) in [
+        ("root", &t.root),
+        ("file", &t.file),
+        ("file_fallback", &t.file_fallback),
+    ] {
         if !pattern.is_empty() && !transcript_pattern_ok(pattern) {
             bad(
                 &format!("transcript.{name}"),
@@ -1149,9 +1159,31 @@ fn transcript_problems(t: &TranscriptDefinition) -> Vec<(String, String)> {
             "kind_key and kind_value must be given together",
         );
     }
-    if let Some(r) = &t.reader {
+    if let Some(r) = t.reader.as_ref().filter(|r| r.format == "opencode_sqlite") {
+        // The layout is known, so no keys are read from the declaration.
+        if t.file.is_empty() {
+            bad(
+                "transcript.reader",
+                "format opencode_sqlite reads the shared transcript.file",
+            );
+        }
+        if !r.messages.is_empty()
+            || !r.role_key.is_empty()
+            || !r.text_key.is_empty()
+            || !r.time_key.is_empty()
+            || !r.roles.is_empty()
+        {
+            bad(
+                "transcript.reader",
+                "format opencode_sqlite takes no keys or roles",
+            );
+        }
+    } else if let Some(r) = &t.reader {
         if !matches!(r.format.as_str(), "json" | "jsonl") {
-            bad("transcript.reader.format", "format must be json or jsonl");
+            bad(
+                "transcript.reader.format",
+                "format must be json, jsonl or opencode_sqlite",
+            );
         }
         if r.format == "json" && !dotted_key(&r.messages) {
             bad(

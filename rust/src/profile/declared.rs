@@ -480,6 +480,26 @@ mod tests {
         assert!(!errors(r#"{"root":"{home}/t","find":["index"],"index":{"file":"{home}/s","table":"a b","id_column":"id","cwd_column":"c","time_column":"t"}}"#).is_empty());
         assert!(!errors(r#"{"root":"{home}/t","find":["session_id"],"reader":{"format":"json","messages":"m","role_key":"r","text_key":"t","roles":{"x":"system"}}}"#).is_empty());
         assert!(!errors(r#"{"file":"{home}/a.db","reader":{"format":"jsonl","role_key":"r","text_key":"t","roles":{"u":"user"}}}"#).is_empty());
+        // A shared store with a known layout, and a default for an unset variable.
+        let store = r#"{"file":"{env:SYNTH_DATA}/t/s.db","file_fallback":"{home}/.local/share/t/s.db","reader":{"format":"opencode_sqlite"}}"#;
+        assert!(errors(store).is_empty(), "{:?}", errors(store));
+        assert!(
+            !errors(
+                r#"{"root":"{home}/t","find":["session_id"],"reader":{"format":"opencode_sqlite"}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            !errors(
+                r#"{"file":"{home}/a.db","reader":{"format":"opencode_sqlite","role_key":"r"}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            !errors(r#"{"root":"{home}/t","find":["session_id"],"file_fallback":"{home}/a.db"}"#)
+                .is_empty()
+        );
+        assert!(!errors(r#"{"file":"{home}/a.db","file_fallback":"/absolute/a.db"}"#).is_empty());
     }
 
     #[test]

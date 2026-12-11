@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "702a1977daffc8db0de75b65dec57b945036b6b2",
+    "commit": "3ea3d1faf993751021b8653e780fbd2441ce3ff3",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,9 +138,9 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2199,
+    "discovered": 2200,
     "analyzed": 1735,
-    "unresolved": 17,
+    "unresolved": 18,
     "unknown": 0,
     "unclaimed": 447,
     "skipped_by_config": 0
@@ -22501,6 +22501,56 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/agent_history/opencode_store.rs",
+      "adapter": "rust",
+      "status": "unresolved",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Chat view of OpenCode's shared SQLite store (`reader.format: opencode_sqlite`)."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND nam..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, directory, time_created FROM omitnix_placeholder \\ WHERE pa..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, type, time_created, omitnix_placeholder FROM omitnix_placeh..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, omitnix_placeholder , time_created, NULL FROM omitnix_place..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT message_id, omitnix_placeholder FROM omitnix_placeholder \\ WHER..."
+        }
+      ]
+    },
+    {
       "path": "rust/src/application/agent_history/oracle.go",
       "adapter": "go",
       "status": "analyzed",
@@ -22557,6 +22607,30 @@
         }
       },
       "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_v2(id, parent_id, directory, title, time_created) ..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_message(id, session_id, type, seq, time_created, d..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_part(message_id, session_id, ordinal, type, time_c..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session(id, parent_id, directory, title, time_created) VAL..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO message(id, session_id, time_created, data) VALUES(?1,?2,?..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO part(id, message_id, session_id, time_created, data) VALUE..."
+        },
         {
           "code": "sql_unreadable",
           "detail": "sqlglot could not read: INSERT INTO sessions VALUES (?1, ?2, ?3)"
@@ -55437,6 +55511,7 @@
     "files": [
       "go/internal/sessionstore/store.go",
       "rust/src/application/agent_history/declared.rs",
+      "rust/src/application/agent_history/opencode_store.rs",
       "rust/src/application/agent_history/tests.rs",
       "rust/src/hub/iris_execution_journal.rs",
       "rust/src/hub/iris_execution_owner.rs",
@@ -55448,8 +55523,8 @@
       "rust/tests/iris_independent_verification.rs",
       "rust/tests/storage_contracts.rs"
     ],
-    "unresolved_count": 52,
+    "unresolved_count": 63,
     "unknown_count": 0,
-    "note": "52 statements in 12 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
+    "note": "63 statements in 13 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
   }
 }

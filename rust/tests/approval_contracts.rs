@@ -464,6 +464,48 @@ fn native_provider_shapes_shortcuts_feedback_and_notices() {
         .is_none()
     );
 }
+/// OpenCode 2 words the second button "Always allow" (1 wrote "Allow always")
+/// and puts a key hint line under the buttons. The declared labels only name
+/// the buttons by position, and the keys sent are the same in both versions.
+#[test]
+fn opencode_v2_permission_prompt_answers_by_the_same_positions() {
+    use many_ai_cli::approval::detect::detect_native;
+    let screen = [
+        "△ Permission required",
+        "$ echo hello",
+        "",
+        "Allow once   Always allow   Reject",
+        "ctrl+f fullscreen   ⇆ select   enter confirm",
+    ];
+    let lines: Vec<String> = screen.iter().map(|l| (*l).to_owned()).collect();
+    let detected = detect_native("opencode", &lines, &[]).expect("v2 permission prompt");
+    assert_eq!(detected.kind, "native_opencode_shortcut");
+    assert_eq!(detected.question, "$ echo hello");
+    let options: Vec<_> = detected
+        .options
+        .iter()
+        .map(|o| (o.label.as_str(), o.send_text.as_str(), o.is_current))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("Allow once", "\r", true),
+            ("Allow always", "\x1b[C\r", false),
+            ("Reject", "\x1b[C\x1b[C\r", false),
+        ]
+    );
+    // The v1 screen is answered the same way.
+    let v1: Vec<String> = [
+        "Permission required",
+        "$ echo hello",
+        "Allow once  Allow always  Reject",
+    ]
+    .iter()
+    .map(|l| (*l).to_owned())
+    .collect();
+    let old = detect_native("opencode", &v1, &[]).expect("v1 permission prompt");
+    assert!(old.options == detected.options);
+}
 #[test]
 fn provider_summary_masks_only_synthetic_secrets() {
     use many_ai_cli::approval::detect::detect_native;

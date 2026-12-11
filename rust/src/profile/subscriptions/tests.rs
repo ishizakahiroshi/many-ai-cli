@@ -385,6 +385,20 @@ fn audit_n32_a_start_does_not_wait_for_the_codex_plugin_install() {
     );
 }
 #[test]
+fn profile_environment_names_the_folder_the_launch_gives_the_session() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("opencode".into(), vec![profile("work")]);
+    let launcher = SubscriptionLauncher::new(paths.clone(), home.clone(), paths.root().into());
+    let (env, _) = launcher.launch(&cfg, "opencode", "work", &[]).unwrap();
+    let (name, dir) = profile_environment(&paths, &home, &cfg, "opencode", " WORK ").unwrap();
+    assert_eq!(env[0], format!("{name}={}", dir.to_string_lossy()));
+    assert_eq!(name, "XDG_DATA_HOME");
+    // Nothing is resolved for an unknown profile or a provider without profiles.
+    assert!(profile_environment(&paths, &home, &cfg, "opencode", "absent").is_none());
+    assert!(profile_environment(&paths, &home, &cfg, "copilot", "work").is_none());
+}
+#[test]
 fn open_code_only_changes_data_home_and_grok_seeds_policy() {
     let (_root, paths, home, mut cfg) = fixture();
     for provider in ["opencode", "grok"] {

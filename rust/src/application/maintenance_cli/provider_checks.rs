@@ -106,7 +106,17 @@ pub async fn live_checks(
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from);
-        out.push(match transcript_folder(root, home.as_deref(), &env) {
+        // A shared file falls back to `file_fallback` when a variable it names is unset.
+        let fallback = def
+            .transcript
+            .as_ref()
+            .filter(|t| t.root.is_empty())
+            .map(|t| t.file_fallback.as_str())
+            .filter(|p| !p.is_empty());
+        let folder = transcript_folder(root, home.as_deref(), &env).or_else(|| {
+            fallback.and_then(|pattern| transcript_folder(pattern, home.as_deref(), &env))
+        });
+        out.push(match folder {
             None => checked(
                 "transcript",
                 false,

@@ -1311,6 +1311,11 @@ pub struct TranscriptSessionIdentity {
     pub grok_home: String,
     pub agent_session_id: String,
     pub native_log_path: String,
+    /// The variable a subscription profile set for this session (the
+    /// provider's declared `launch.config_dir_env`) and the folder it pointed
+    /// at. Both empty when the session ran without a profile.
+    pub profile_env: String,
+    pub profile_dir: String,
 }
 
 /// What it takes to judge whether a Codex session moved on to another rollout.

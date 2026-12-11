@@ -621,6 +621,22 @@ impl HubComposition {
                         }
                     })
                 },
+                subscription_dir: {
+                    let config = context.config.clone();
+                    let paths = paths.clone();
+                    let home = context.vendor_home.clone();
+                    Arc::new(move |provider, id| {
+                        let snapshot = config.snapshot().ok()?;
+                        crate::profile::subscriptions::profile_environment(
+                            &paths,
+                            &home,
+                            &snapshot.config,
+                            provider,
+                            id,
+                        )
+                        .map(|(env, dir)| (env, dir.to_string_lossy().into_owned()))
+                    })
+                },
                 branch_lookup: {
                     let source = files.branch_reader();
                     Arc::new(move |cwd| {

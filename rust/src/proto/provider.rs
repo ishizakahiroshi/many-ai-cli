@@ -495,13 +495,24 @@ pub struct TranscriptDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub root: String,
-    /// One file shared by every session (location only, never read as a chat).
+    /// One file shared by every session. It is read as a chat only by a reader
+    /// that knows the file's layout (`reader.format: opencode_sqlite`).
     #[serde(
         rename = "file",
         deserialize_with = "null_default",
         skip_serializing_if = "String::is_empty"
     )]
     pub file: String,
+    /// Used instead of `file` when `file` cannot be resolved for the session
+    /// (a variable it names is unset), e.g. the default behind an XDG variable.
+    /// A `{env:NAME}` part resolves to the folder the session's subscription
+    /// profile set for that variable before the Hub's own environment.
+    #[serde(
+        rename = "file_fallback",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub file_fallback: String,
     /// File extension without the dot (`json` by default).
     #[serde(
         rename = "extension",
@@ -647,7 +658,8 @@ pub struct TranscriptIndex {
 /// How to read the file as a chat. `format` is `json` (one document; `messages`
 /// is the dotted path of the array) or `jsonl` (one message per line). `roles`
 /// maps the role value in the file to `user` or `assistant`; other roles are
-/// skipped.
+/// skipped. `opencode_sqlite` reads the shared `file` as OpenCode's SQLite
+/// store (its v2 tables when present, else the v1 ones) and needs no keys.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptReader {

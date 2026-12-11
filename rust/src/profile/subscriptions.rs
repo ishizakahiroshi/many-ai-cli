@@ -198,6 +198,26 @@ impl SubscriptionLauncher {
         ))
     }
 }
+/// The variable and folder `launch_for` gives a session of `provider` that runs
+/// with the profile `id` (the same resolution, without creating or seeding the
+/// folder). `None` when the provider has no profiles or the profile is unknown
+/// or its folder cannot be resolved. Readers of the provider's own files use it
+/// to look where that session wrote.
+pub fn profile_environment(
+    paths: &RuntimePaths,
+    home: &Path,
+    cfg: &Config,
+    provider: &str,
+    id: &str,
+) -> Option<(String, PathBuf)> {
+    let env_key = adapter(provider)?;
+    let id = config::normalize_subscription_id(id);
+    let profile = config::find_subscription(&cfg.subscriptions, provider, &id)?;
+    let path =
+        config::resolve_subscription_profile_dir(paths, provider, &profile, Some(home)).ok()?;
+    check_path(paths, &path).ok()?;
+    Some((env_key, path))
+}
 pub fn selectable(cfg: &Config, provider: &str) -> Vec<String> {
     if adapter(provider).is_none() {
         return vec![];

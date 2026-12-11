@@ -286,6 +286,13 @@ impl SessionEngine {
             } else {
                 (String::new(), String::new())
             };
+        // The profile moved the provider's data folder for this session; its
+        // history is read from there (the variable and folder, never a credential).
+        let (profile_env, profile_dir) = if subscription_id.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (self.options.subscription_dir)(&m.provider, &subscription_id).unwrap_or_default()
+        };
         let start = SessionStart {
             live_session_id: binding.session,
             provider: m.provider.clone(),
@@ -397,6 +404,8 @@ impl SessionEngine {
                 claude_dir: m.claude_dir.clone(),
                 grok_home: m.grok_home.clone(),
                 agent_session_id: m.agent_session_id.clone(),
+                profile_env,
+                profile_dir,
                 ..Default::default()
             },
             transcript_offset: 0,

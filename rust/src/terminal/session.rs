@@ -52,6 +52,10 @@ pub type LiveApproveAll = Arc<dyn Fn(LiveSessionId) -> bool + Send + Sync>;
 pub type EngineWarningHandler = Arc<dyn Fn(&str, &SessionError) + Send + Sync>;
 pub type DetectedModelRoute = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type SubscriptionName = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+/// The variable and folder a subscription profile gives a session of the
+/// provider (`launch.config_dir_env`), for an exact provider key and normalized
+/// profile ID. `None` when the provider has no profiles or it cannot be resolved.
+pub type SubscriptionDir = Arc<dyn Fn(&str, &str) -> Option<(String, String)> + Send + Sync>;
 pub type BranchLookup = Arc<dyn Fn(String) -> CoreFuture<'static, String> + Send + Sync>;
 /// Reads the unanswered shell calls of a session's provider transcript. `None`
 /// means the transcript could not be read. Called outside the state lock.
@@ -86,6 +90,9 @@ pub struct EngineOptions {
     pub model_route: DetectedModelRoute,
     /// Current display label for an exact provider key and normalized profile ID.
     pub subscription_name: SubscriptionName,
+    /// Where the session's profile moved the provider's data, so its history
+    /// is read from there. Absence reads every session from the default place.
+    pub subscription_dir: SubscriptionDir,
     /// Production binds the same bounded Git lookup used by periodic refresh.
     pub branch_lookup: BranchLookup,
     pub submit_timing: SubmitTiming,
@@ -110,6 +117,7 @@ impl Default for EngineOptions {
             hub_instance: String::new(),
             record_index: None,
             subscription_name: Arc::new(|_, _| String::new()),
+            subscription_dir: Arc::new(|_, _| None),
             branch_lookup: Arc::new(|_| Box::pin(async { String::new() })),
             token_statusbar: true,
             model_route: Arc::new(|provider, model| {

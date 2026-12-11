@@ -21,6 +21,11 @@ Release artifacts are published at
   the way version 2 takes them, signs in with `opencode auth login`, and lists
   the models of every provider. OpenCode 1, or a version the Hub cannot read,
   starts as before.
+- **The Hub reads OpenCode conversations for the session's chat view**, from
+  OpenCode 2's tables (or OpenCode 1's when a store has no v2 tables), in the
+  data folder that session used: its subscription profile, else an inherited
+  `XDG_DATA_HOME`, else `~/.local/share`. Before, the chat stayed empty and a
+  subscription session pointed at the default folder.
 
 ### Fixed
 

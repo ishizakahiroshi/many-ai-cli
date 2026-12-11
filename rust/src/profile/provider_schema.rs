@@ -318,6 +318,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 kind: "string",
             },
             Field {
+                name: "file_fallback",
+                kind: "string",
+            },
+            Field {
                 name: "extension",
                 kind: "string",
             },
