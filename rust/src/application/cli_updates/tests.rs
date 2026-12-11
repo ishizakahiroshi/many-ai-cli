@@ -179,8 +179,33 @@ struct Fixture {
     // removed while a field above still holds a file inside it.
     _root: tempfile::TempDir,
 }
+/// A registered provider whose (synthetic, never executed) CLI declares an update.
+fn updatable(id: &str) -> Definition {
+    Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: id.into(),
+            ..Default::default()
+        }),
+        update: Some(UpdateDefinition {
+            enabled: Some(true),
+            args: vec!["update".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
 impl Fixture {
     fn new(count: usize) -> Self {
+        Self::with(
+            (0..count)
+                .map(|index| updatable(&format!("fixture-{index:02}")))
+                .collect(),
+        )
+    }
+    fn with(definitions: Vec<Definition>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("runtime");
         let installed = root.path().join("installed");
@@ -188,31 +213,15 @@ impl Fixture {
         std::fs::create_dir(&installed).unwrap();
         let paths = RuntimePaths::trial(&runtime, 49971, &installed).unwrap();
         let config = Arc::new(ConfigStore::new(paths.clone(), Config::default()).unwrap());
-        for index in 0..count {
-            let id = format!("fixture-{index:02}");
+        for definition in definitions {
+            let id = definition.id.clone();
             let file = if cfg!(windows) {
                 format!("{id}.exe")
             } else {
                 id.clone()
             };
             std::fs::write(runtime.join(file), b"synthetic fixture; never executed").unwrap();
-            FileStore::new(&paths)
-                .create_new(&Definition {
-                    schema_version: 1,
-                    id: id.clone(),
-                    display_name: id.clone(),
-                    launch: Some(LaunchDefinition {
-                        executable: id,
-                        ..Default::default()
-                    }),
-                    update: Some(UpdateDefinition {
-                        enabled: Some(true),
-                        args: vec!["update".into()],
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                })
-                .unwrap();
+            FileStore::new(&paths).create_new(&definition).unwrap();
         }
         let store = Arc::new(ProviderRegistryStore::new(&paths, config).unwrap());
         let versions = Arc::new(Versions::default());
@@ -392,6 +401,63 @@ async fn parallel_jobs_are_bounded_to_eight_and_serial_preserves_request_order()
     assert_eq!(
         *serial.executor.calls.lock().unwrap(),
         vec!["fixture-02", "fixture-00", "fixture-01"]
+    );
+}
+/// Only a person starts a provider that only a person drives: "update all"
+/// lists it as not updatable with its own reason, and a job that names it
+/// excludes it, so neither its updater nor its version command is run. An
+/// ordinary provider in the same job is updated as before.
+#[tokio::test]
+async fn a_person_only_provider_is_never_updated_or_version_checked() {
+    let person = Definition {
+        human_only: true,
+        ..updatable("person-00")
+    };
+    let acp = Definition {
+        connection: "acp".into(),
+        ..updatable("acp-00")
+    };
+    let fixture = Fixture::with(vec![updatable("fixture-00"), person, acp]);
+    let eligibility = fixture.updates.eligibility().unwrap();
+    for id in ["person-00", "acp-00"] {
+        let entry = eligibility.iter().find(|e| e.provider == id).unwrap();
+        assert!(!entry.eligible, "{id}");
+        assert_eq!(entry.reason, "human_only", "{id}");
+        assert!(entry.argv.is_empty() && entry.executable.is_empty());
+    }
+    assert!(
+        eligibility
+            .iter()
+            .find(|e| e.provider == "fixture-00")
+            .unwrap()
+            .eligible
+    );
+    let response = fixture
+        .updates
+        .create(
+            vec!["person-00".into(), "fixture-00".into(), "acp-00".into()],
+            false,
+            Timestamp::now(),
+        )
+        .unwrap();
+    assert_eq!(response["accepted"], serde_json::json!(["fixture-00"]));
+    let excluded = response["excluded"].as_array().unwrap();
+    assert_eq!(excluded.len(), 2);
+    assert!(excluded.iter().all(|e| e["reason"] == "human_only"));
+    fixture.executor.gate.add_permits(1);
+    fixture.owner.drain_effects().await;
+    assert_eq!(*fixture.executor.calls.lock().unwrap(), vec!["fixture-00"]);
+    let versions = fixture.versions.calls.lock().unwrap().clone();
+    assert!(
+        versions.keys().all(|exe| exe.contains("fixture-00")),
+        "{versions:?}"
+    );
+    assert!(
+        !fixture
+            .updates
+            .dependencies
+            .core
+            .provider_updating("person-00")
     );
 }
 #[tokio::test]

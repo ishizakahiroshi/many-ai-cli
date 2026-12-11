@@ -86,9 +86,12 @@ impl CatalogIo for NativeCatalogIo {
     ) -> CoreFuture<'a, io::Result<Vec<Model>>> {
         Box::pin(async move {
             // The command that prints the model list is the provider's own
-            // declaration (`models.list`), or its installed version's.
+            // declaration (`models.list`), or its installed version's. Only a
+            // person starts a provider that only a person drives (ACP, or
+            // declared `human_only`): its list is never run.
             let unsupported = || io::Error::other("unsupported native catalog");
             let declared = crate::profile::declared::declared(provider)
+                .filter(crate::profile::declared::automation_allowed)
                 .filter(|d| super::list_definition(d, None).is_some())
                 .ok_or_else(unsupported)?;
             let executable = execpath::Resolver::new(

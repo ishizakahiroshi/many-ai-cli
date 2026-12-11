@@ -151,7 +151,7 @@ impl Diagnostics {
     async fn providers(&self, cancel: &Cancellation) -> Check {
         let mut found = vec![];
         // Every provider the registry knows: the built-ins and the AI CLIs the
-        // user registered. A registered one is only checked for being on PATH.
+        // user registered, each run with `--version` once it is on PATH.
         for def in crate::profile::declared::declared_all() {
             let name = def.id.as_str();
             let command = def
@@ -163,6 +163,13 @@ impl Diagnostics {
             let Ok(exe) = self.deps.io.look_path(command) else {
                 continue;
             };
+            // Only a person starts a provider that only a person drives (ACP,
+            // or declared `human_only`): it is checked for being on PATH only,
+            // never run for its version.
+            if crate::profile::declared::human_only_reason(&def).is_some() {
+                found.push(name.to_string());
+                continue;
+            }
             let output = self
                 .deps
                 .io

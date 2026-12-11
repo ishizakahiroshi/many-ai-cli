@@ -152,6 +152,10 @@ export function formatCliDateTime(isoStr: string | null | undefined, dow: string
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}(${day}) ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+// Hub が「本人だけが起動する AI なので動かさなかった」ときの error の値
+// （rust/src/hub/cli_version.rs の HUMAN_ONLY_NOT_CHECKED）。
+export const CLI_VERSION_HUMAN_ONLY = 'human_only';
+
 export type CliVersionCellKind = 'unchecked' | 'checking' | 'ok' | 'error';
 
 // primary は unchecked/checking/error のときだけ使う（未翻訳の定型文）。ok のときは
@@ -194,6 +198,15 @@ export function cliVersionCellText(result: CliVersionResult | null | undefined, 
       kind: 'unchecked',
       primary: { key: 'cli_maintenance_version_unchecked', fallback: '[未確認]' },
       detail: { key: 'cli_maintenance_version_unchecked_hint', fallback: '「バージョン確認」で取得します' },
+    };
+  }
+  // 本人だけが起動する AI（ACP、または human_only の定義）は、Hub が自分では動かさない
+  // ので確認していない。失敗ではなく未確認として、その理由を添える。
+  if (result.error === CLI_VERSION_HUMAN_ONLY) {
+    return {
+      kind: 'unchecked',
+      primary: { key: 'cli_maintenance_version_unchecked', fallback: '[未確認]' },
+      detail: { key: 'cli_maintenance_version_human_only', fallback: 'あなただけが起動する AI のため、Hub はバージョンを確認しません' },
     };
   }
   if (result.error) {
@@ -239,6 +252,8 @@ export function cliUpdateDisabledNote(entry: { reason?: string; running_sessions
       return { key: 'cli_maintenance_update_reason_already_updating', fallback: '更新を実行中です' };
     case 'login_may_be_required':
       return { key: 'cli_maintenance_update_reason_login', fallback: '更新 OFF（ログインが要るため）' };
+    case 'human_only':
+      return { key: 'cli_maintenance_update_reason_human_only', fallback: 'あなただけが起動する AI のため、Hub は更新しません' };
     default:
       return { key: 'cli_maintenance_update_reason_unknown', fallback: '更新できません' };
   }

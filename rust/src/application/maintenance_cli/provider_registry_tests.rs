@@ -703,6 +703,51 @@ async fn test_refuses_a_provider_without_headless_and_an_unknown_one() {
         .to_string();
     assert!(error.contains("was not found"), "{error}");
 }
+/// `provider test` never runs a provider that only a person drives, even one
+/// that declares a headless mode (an ACP definition may): it stops with the
+/// reason, before anything starts. Its executable does not exist, so an
+/// attempt would fail with "could not run" instead.
+#[tokio::test]
+async fn test_never_runs_a_provider_that_only_a_person_drives() {
+    let f = fixture();
+    let missing = f._temp.path().join("never-created").join("synthetic-agent");
+    crate::profile::store::FileStore::new(&f.paths)
+        .create_new(&Definition {
+            schema_version: 1,
+            id: "synthetic-agent".into(),
+            display_name: "Synthetic agent".into(),
+            connection: "acp".into(),
+            launch: Some(LaunchDefinition {
+                executable: missing.to_string_lossy().into_owned(),
+                headless: Some(HeadlessDefinition {
+                    args: vec!["-p".into()],
+                    format: "text".into(),
+                    prompt_via: "arg".into(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    f.cli_store.reload().unwrap();
+    let error = offline(&f)
+        .test(&TestArgs {
+            id: "synthetic-agent".into(),
+            prompt: "x".into(),
+            timeout_secs: 5,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(crate::profile::declared::HUMAN_ONLY_NOT_RUN),
+        "{error}"
+    );
+    assert!(
+        !error.contains("could not run") && !error.contains("could not start"),
+        "{error}"
+    );
+}
 #[tokio::test]
 async fn test_kills_a_run_that_outlives_the_timeout() {
     let f = fixture();

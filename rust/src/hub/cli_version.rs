@@ -31,6 +31,9 @@ pub const PATH: &str = "/api/cli-versions";
 pub const OUTPUT_CAP: usize = 8 * 1024;
 pub const MAX_CONCURRENCY: usize = 8;
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// `error` of a result that was not checked because only a person starts the
+/// provider; the dashboard shows it as not checked, with that reason.
+pub const HUMAN_ONLY_NOT_CHECKED: &str = "human_only";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliVersionResult {
@@ -336,6 +339,20 @@ impl CliVersionHttp {
         id: &str,
         definition: &Definition,
     ) -> Result<CliVersionResult, CliVersionFailure> {
+        // Only a person starts a provider that only a person drives (ACP, or
+        // declared `human_only`): the Hub never runs it to read a version. A
+        // built-in reads as it shipped (an override cannot change that).
+        if crate::profile::declared::resolved_for(id, Some(definition))
+            .as_ref()
+            .and_then(crate::profile::declared::human_only_reason)
+            .is_some()
+        {
+            return Ok(CliVersionResult {
+                provider: id.into(),
+                error: HUMAN_ONLY_NOT_CHECKED.into(),
+                ..Default::default()
+            });
+        }
         let Some(launch) = &definition.launch else {
             return Ok(not_found(id));
         };

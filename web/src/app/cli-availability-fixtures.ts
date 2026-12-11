@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  CLI_VERSION_HUMAN_ONLY,
   aiCliGuideEntries,
   cliInstallStatuses,
   cliUpdateDisabledNote,
@@ -165,7 +166,14 @@ test('cliVersionCellText: 未確認・確認中・確認済み・取得失敗の
   assert.equal(err.detail?.vars?.code, '1');
 });
 
-test('cliUpdateDisabledNote: 7つの対象外理由がそれぞれ別の表示になる', () => {
+test('cliVersionCellText: 本人だけが起動する AI は失敗ではなく未確認で、理由を添える', () => {
+  const cell = cliVersionCellText({ provider: 'synthetic-person', exit_code: 0, error: CLI_VERSION_HUMAN_ONLY }, false, DOW_JA);
+  assert.equal(cell.kind, 'unchecked');
+  assert.equal(cell.primary?.key, 'cli_maintenance_version_unchecked');
+  assert.equal(cell.detail?.key, 'cli_maintenance_version_human_only');
+});
+
+test('cliUpdateDisabledNote: 8つの対象外理由がそれぞれ別の表示になる', () => {
   const reasons = [
     'not_installed',
     'trial_scope',
@@ -174,6 +182,7 @@ test('cliUpdateDisabledNote: 7つの対象外理由がそれぞれ別の表示�
     'running_sessions',
     'already_updating',
     'login_may_be_required',
+    'human_only',
   ];
   const keys = reasons.map((reason) => cliUpdateDisabledNote({ reason, running_sessions: 2 }).key);
   assert.deepEqual(new Set(keys).size, keys.length, 'reason ごとに異なる key を返す');

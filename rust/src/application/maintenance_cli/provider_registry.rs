@@ -702,6 +702,19 @@ impl<H: HubApi> Registry<'_, H> {
         args: &TestArgs,
         effective: &EffectiveDefinition,
     ) -> io::Result<String> {
+        // Only a person starts a provider that only a person drives (ACP, or
+        // declared `human_only`): `provider test` never runs it.
+        if declared::resolved_for(&effective.definition.id, Some(&effective.definition))
+            .as_ref()
+            .and_then(declared::human_only_reason)
+            .is_some()
+        {
+            return Err(error(format!(
+                "provider {:?} was {}",
+                args.id,
+                declared::HUMAN_ONLY_NOT_RUN
+            )));
+        }
         let launch = prepare_launch_with_definition(
             self.config,
             &args.id,

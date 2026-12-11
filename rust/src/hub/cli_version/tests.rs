@@ -467,6 +467,52 @@ async fn unavailable_executor_is_explicit_and_cache_get_never_requires_it() {
         400
     );
 }
+/// Only a person starts a provider that only a person drives: a version check
+/// (one id, or every id) starts nothing for a terminal provider declared
+/// `human_only` or one reached over ACP, and reports it as not checked. An
+/// ordinary provider next to them is still run.
+#[tokio::test]
+async fn a_person_only_provider_is_never_run_for_its_version() {
+    let person = Definition {
+        human_only: true,
+        ..definition("synthetic-person")
+    };
+    let acp = Definition {
+        connection: "acp".into(),
+        ..definition("synthetic-acp")
+    };
+    let fs = FakeFs {
+        files: ["alpha", "synthetic-person", "synthetic-acp"]
+            .into_iter()
+            .map(|id| (format!("/synthetic/bin/{id}"), vec![]))
+            .collect(),
+    };
+    let executor = Arc::new(FakeExecutor::default());
+    let service = CliVersionHttp::new(dependencies(Some(executor.clone()), fs, BTreeMap::new()));
+    let registry = registry(vec![definition("alpha"), person.clone(), acp]);
+    let response = service.run(&registry, vec![]).await.unwrap();
+    let calls = executor.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0]["executable"], "/synthetic/bin/alpha");
+    for id in ["synthetic-person", "synthetic-acp"] {
+        let result = response.results.iter().find(|r| r.provider == id).unwrap();
+        assert_eq!(result.error, HUMAN_ONLY_NOT_CHECKED, "{id}");
+        assert!(result.executable.is_empty() && result.version_text.is_empty());
+    }
+    let alpha = response
+        .results
+        .iter()
+        .find(|r| r.provider == "alpha")
+        .unwrap();
+    assert_eq!(alpha.version_line, "synthetic version");
+    // The single check the updater uses is the same.
+    let result = service
+        .check_one("synthetic-person", &person)
+        .await
+        .unwrap();
+    assert_eq!(result.error, HUMAN_ONLY_NOT_CHECKED);
+    assert_eq!(executor.calls.lock().unwrap().len(), 1);
+}
 #[tokio::test]
 async fn windows_shim_uses_shared_resolver_and_stats_actual_executable() {
     let shim = r"C:\synthetic\bin\alpha.cmd";

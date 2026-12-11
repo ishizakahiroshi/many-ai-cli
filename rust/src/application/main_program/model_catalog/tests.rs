@@ -447,3 +447,99 @@ fn audit_u7_b1_the_shown_list_command_is_the_one_the_hub_runs() {
     );
     assert_eq!(native_command_text("grok"), shipped);
 }
+/// The native catalog runs a declared model list command, never the one of a
+/// provider that only a person drives (declared `human_only`, or ACP). The
+/// executables are synthetic files that the recording runner never starts.
+#[tokio::test]
+async fn the_native_catalog_never_runs_a_person_only_provider() {
+    use crate::hub::cli_version::{
+        CliVersionCommand, CliVersionExecutor, CliVersionFailure, CliVersionProcessOutput,
+    };
+    use crate::profile::{declared, registry};
+    use crate::proto::provider::{
+        Definition, LaunchDefinition, Layers, ModelListDefinition, ModelsDefinition,
+    };
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+    impl CliVersionExecutor for Recording {
+        fn execute(
+            &self,
+            command: CliVersionCommand,
+        ) -> CoreFuture<'_, Result<CliVersionProcessOutput, CliVersionFailure>> {
+            self.0.lock().unwrap().push(command.executable);
+            Box::pin(async {
+                Ok(CliVersionProcessOutput {
+                    output: b"synthetic-model\n".to_vec(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let installed = temp.path().join("installed");
+    let bin = temp.path().join("bin");
+    for dir in [&root, &installed, &bin] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let paths = RuntimePaths::trial(&root, 49375, &installed).unwrap();
+    let definition = |id: &str| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: id.into(),
+            ..Default::default()
+        }),
+        models: Some(ModelsDefinition {
+            list: Some(ModelListDefinition {
+                args: vec!["models".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for id in ["synthetic-person", "synthetic-acp", "synthetic-plain"] {
+        let file = if cfg!(windows) {
+            format!("{id}.exe")
+        } else {
+            id.to_owned()
+        };
+        std::fs::write(bin.join(file), b"synthetic fixture; never executed").unwrap();
+    }
+    let _registry = declared::install_test_registry(registry::Registry::build(
+        Layers {
+            embedded: Some(registry::embedded_definitions().unwrap()),
+            user: Some(vec![
+                Definition {
+                    human_only: true,
+                    ..definition("synthetic-person")
+                },
+                Definition {
+                    connection: "acp".into(),
+                    ..definition("synthetic-acp")
+                },
+                definition("synthetic-plain"),
+            ]),
+            ..Default::default()
+        },
+        &registry::default_adapters(),
+    ));
+    let recording = Arc::new(Recording::default());
+    let io = native::NativeCatalogIo {
+        paths,
+        environment: vec![format!("PATH={}", bin.display()), "PATHEXT=.EXE".into()],
+        cwd: temp.path().into(),
+        locals: Arc::new(super::super::model_cache::LocalModelCache::default()),
+        executor: recording.clone(),
+    };
+    for id in ["synthetic-person", "synthetic-acp"] {
+        assert!(io.native(id, false).await.is_err(), "{id}");
+    }
+    assert!(recording.0.lock().unwrap().is_empty());
+    let _ = io.native("synthetic-plain", true).await;
+    let runs = recording.0.lock().unwrap().clone();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("synthetic-plain"), "{runs:?}");
+}
