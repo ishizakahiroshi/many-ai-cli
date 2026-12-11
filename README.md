@@ -319,6 +319,22 @@ Antigravity is **not** one of the seven built-ins. A sample definition ships in 
 
 This table follows the answers Google gave on its developer forum and its ACP documentation (checked 2026-11-16; the terms and FAQ have no effective date we could confirm). It is **not** a certification: Google has not approved many-ai-cli individually, and the terms can change, so check Antigravity's current terms yourself before you use it. Not yet decided, so not offered: driving it from a phone or another machine, answering permission requests automatically in bulk, and using Antigravity's own `/swarm` / `/teamwork` through this tool. **Not verified yet:** what a real `agy acp` answers, the exact sign-in error text, and which session management calls the installed version supports.
 
+### Antigravity in a terminal session: driven by you only
+
+Antigravity's official `agy` CLI can also run in a terminal session, the way Claude Code and Codex do, instead of over ACP. It is **not** a built-in either. A sample definition ships in [`docs/samples/antigravity-terminal-sample.json`](docs/samples/antigravity-terminal-sample.json) (id `antigravity-cli`, so it can sit next to the ACP sample); add it yourself with `many-ai-cli provider add --definition docs/samples/antigravity-terminal-sample.json`. `agy` must be on PATH, and you sign in through Antigravity's own flow: `agy` keeps its credentials in the operating system's credential store, the Hub never touches them, and subscription profiles are not available for it.
+
+The sample sets `"human_only": true`. A terminal provider declared that way is held to the same line as an ACP one, enforced by the Hub on the server side:
+
+- It starts only from the signed-in dashboard. A request that carries only the Hub token (for example `many-ai-cli orchestrate spawn`) and a terminal that runs `many-ai-cli wrap` directly are refused. It is never a child, relay, routine, board or handoff target, never a headless run, and it is left out of those pickers.
+- The session takes input only from the dashboard (your typing and your answers to approvals) and the first instruction you gave when you started it. Input the Hub writes on its own (orchestration, relay, scheduled work, git turns, the board) is refused.
+- The Hub never runs `agy` on its own: the version check shows it as not checked, the CLI update skips it (`agy` updates itself), `many-ai-cli doctor` only looks for it on PATH, and `provider test` does not run it. This holds for an ACP provider too.
+- A launch that carries `--dangerously-skip-permissions`, in the definition or after `--`, is refused; you answer `agy`'s permission prompts yourself.
+- A `human_only` definition cannot declare a headless mode, permission modes or arguments, or scheduled runs; validation stops it.
+
+The sample passes the model you choose as `--model {model}` and the effort as `--effort {effort}` (`low` to `max`), and names `AGENTS.md` as the rules file, which `agy` reads from the working folder (see [the shared rules guide](docs/manual_shared-skills-and-rules.md)). It declares no approval prompts yet, so only the generic approval wording is detected; buttons for `agy`'s own prompts and the chat view come after its screens have been checked on a real `agy`.
+
+The terms were checked on 2026-12-11. Antigravity's current terms allow running the unmodified harness through its supported interfaces, naming "wrapping it with a third-party user interface" with ACP as the example; a terminal is not named. A Google forum answer of 2026-09-16 read running the unmodified `agy` as a terminal child for a single user, without extracting its token, as acceptable, but a later answer (2026-11-02) reads as asking an integration that does not use the ACP runtime to use an Enterprise plan or an API key. The terminal form therefore rests on weaker ground than ACP. This is **not** a certification: check Antigravity's current terms yourself before you use it. **Not verified yet:** a session against a real `agy`, including whether `--model` and `--effort` take effect in its interactive mode (Antigravity documents them for headless runs).
+
 ---
 
 ## Requirements

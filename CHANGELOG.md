@@ -16,6 +16,25 @@ Release artifacts are published at
   the field is set per launch target (Shell, Claude Code, Codex, ...): where it
   is on, the previous instruction is filled in again; other targets are not
   affected.
+- **Antigravity's `agy` can run in a terminal session, only when you drive it
+  yourself.** A registered terminal AI CLI can declare `"human_only": true`: it
+  then starts only from the signed-in dashboard (a request with only the Hub
+  token, or `many-ai-cli wrap` typed in a terminal, is refused), is never a
+  child, relay, routine, board, handoff or headless target, takes no input the
+  Hub writes on its own, and cannot declare headless, permission or routine
+  settings. A sample definition (`docs/samples/antigravity-terminal-sample.json`,
+  id `antigravity-cli`) is added with `provider add --definition`; it is not a
+  built-in. The README describes what is allowed, the terms checked on
+  2026-12-11 and why this form rests on weaker ground than ACP. Not verified
+  against a real `agy` yet.
+- **The Hub no longer runs an AI CLI that only a person drives on its own.** For
+  an ACP provider or one declared `human_only`, the version check shows "not
+  checked" with the reason, the CLI update skips it, `many-ai-cli doctor` only
+  looks for it on PATH, and `provider test` does not run it. Before, the version
+  check and `doctor` ran `agy --version` for the ACP sample. The child, relay
+  and routine pickers no longer list them either (an ACP provider was listed
+  and then refused). A launch of such a terminal provider with
+  `--dangerously-skip-permissions` is refused.
 - **OpenCode 2 now starts with the model and effort you choose.** The Hub reads
   the installed OpenCode's version; for version 2 it passes the model and effort
   the way version 2 takes them, signs in with `opencode auth login`, and lists
