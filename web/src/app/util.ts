@@ -198,7 +198,7 @@ if (token) {
 // 渡されたら置き場へ入れて読み直す。渡されなければ、今までどおり未サインインの案内を出す。
 async function signInOrShowSignedOut(): Promise<void> {
   // tailscale serve の網の中の住所は HTTPS。PC の手元の http の画面では聞かない（Hub も断る）。
-  if (location.protocol === 'https:' && await trySignInWithTailscale()) return;
+  if (globalThis.location?.protocol === 'https:' && await trySignInWithTailscale()) return;
   try {
     const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
     if (res.status === 401) showSignedOut();
