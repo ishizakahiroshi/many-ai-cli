@@ -765,6 +765,7 @@ impl AuthService {
     /// - `Tailscale-User-Login`, which `tailscale serve` sets after removing any
     ///   the client sent, names a listed login. Tagged devices, this machine
     ///   itself when tagged, and shared-in users without a listed login get none.
+    ///
     /// A PIN, when set, is still asked for afterwards like for any remote browser.
     pub fn tailscale(&self, request: &Request, config: &Config, port: u16) -> Response {
         tailscale_with(request, config, |peer| {

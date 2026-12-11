@@ -197,6 +197,15 @@ if (token) {
 // 許した Tailscale のアカウントの端末なら、Hub が token を渡す（判定は Hub の pin::tailscale）。
 // 渡されたら置き場へ入れて読み直す。渡されなければ、今までどおり未サインインの案内を出す。
 async function signInOrShowSignedOut(): Promise<void> {
+  // tailscale serve の網の中の住所は HTTPS。PC の手元の http の画面では聞かない（Hub も断る）。
+  if (location.protocol === 'https:' && await trySignInWithTailscale()) return;
+  try {
+    const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+    if (res.status === 401) showSignedOut();
+  } catch (_) { /* Hub に届かないときは接続の表示に任せる */ }
+}
+
+async function trySignInWithTailscale(): Promise<boolean> {
   try {
     const res = await fetch('/api/auth/tailscale', { method: 'POST', credentials: 'same-origin' });
     if (res.ok) {
@@ -206,15 +215,12 @@ async function signInOrShowSignedOut(): Promise<void> {
         // 置けたかを読み直して確かめる。置けないブラウザで読み直すと、同じ所を回り続けるため。
         if (loadToken('', tokenTabOnly, tokenStores) === data.token) {
           location.reload();
-          return;
+          return true;
         }
       }
     }
-  } catch (_) { /* 渡されなければ下の確かめへ進む */ }
-  try {
-    const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
-    if (res.status === 401) showSignedOut();
-  } catch (_) { /* Hub に届かないときは接続の表示に任せる */ }
+  } catch (_) { /* 渡されなければ未サインインの確かめへ進む */ }
+  return false;
 }
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.

@@ -143,16 +143,18 @@ let utilCase = 0;
 
 async function bootDashboard(
   hostname: string, browser: object, search: string, lasting: FakeStorage, tab: FakeStorage,
+  protocol = 'http:', tailscaleToken = '',
 ) {
   const g = globalThis as any;
   const names = ['location', 'navigator', 'history', 'localStorage', 'sessionStorage', 'fetch', 'setInterval'];
   const saved = names.map((name) => [name, Object.getOwnPropertyDescriptor(g, name)] as const);
   const bar: string[] = [];
   const sent: Array<{ url: string; authorization: string }> = [];
+  let reloads = 0;
   const put = (name: string, value: unknown) => {
     Object.defineProperty(g, name, { value, configurable: true, writable: true });
   };
-  put('location', { hostname, search, pathname: '/', hash: '' });
+  put('location', { hostname, protocol, search, pathname: '/', hash: '', reload: () => { reloads++; } });
   put('navigator', browser);
   put('history', { state: null, replaceState: (_state: unknown, _title: string, url: string) => { bar.push(url); } });
   put('localStorage', lasting);
@@ -161,6 +163,12 @@ async function bootDashboard(
     sent.push({ url: url.split('?')[0], authorization: new Headers(init.headers).get('Authorization') || '' });
     // 画面は token を送る前に、相手が同じ token を持つ Hub かを確かめる（監査 K06。hub-proof.test.ts）。
     // ここでは Hub として答える（token は URL の値）。
+    // tailscale serve の先の Hub として答える（許したアカウントなら token、それ以外は 401）。
+    if (url === '/api/auth/tailscale') {
+      return tailscaleToken
+        ? new Response(JSON.stringify({ token: tailscaleToken }), { status: 200 })
+        : new Response('{}', { status: 401 });
+    }
     if (url.startsWith('/api/hub-proof?')) {
       const query = new URLSearchParams(url.slice(url.indexOf('?') + 1));
       const mac = createHmac('sha256', new URLSearchParams(search).get('token') || '')
@@ -177,7 +185,7 @@ async function bootDashboard(
       for (let i = 0; i < 20; i++) await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    return { token: util.token as string, tabOnly: util.tokenTabOnly as boolean, bar, sent };
+    return { token: util.token as string, tabOnly: util.tokenTabOnly as boolean, bar, sent, reloads };
   } finally {
     for (const [name, descriptor] of saved) {
       if (descriptor) Object.defineProperty(g, name, descriptor);
@@ -209,6 +217,20 @@ describe('画面の起動', () => {
     const fresh = await bootDashboard('127.0.0.1', PC, '', lasting, new FakeStorage());
     expect(fresh.token).toBe('');
     expect(fresh.sent.map((request) => request.url)).toEqual(['/api/auth/status']);
+  });
+
+  test('tailscale serve の HTTPS の住所を token 無しで開くと、Hub が渡した token を置いて読み直す', async () => {
+    const lasting = new FakeStorage();
+    const boot = await bootDashboard(
+      'hub.example.ts.net', PC, '', lasting, new FakeStorage(), 'https:', 'synthetic-tailscale-token',
+    );
+    expect(boot.sent.map((request) => request.url)).toEqual(['/api/auth/tailscale']);
+    expect(lasting.getItem(TOKEN_STORAGE_KEY)).toBe('synthetic-tailscale-token');
+    expect(boot.reloads).toBe(1);
+    // 渡されなければ、今までどおり未サインインの確かめへ進み、読み直さない。
+    const refused = await bootDashboard('hub.example.ts.net', PC, '', new FakeStorage(), new FakeStorage(), 'https:');
+    expect(refused.sent.map((request) => request.url)).toEqual(['/api/auth/tailscale', '/api/auth/status']);
+    expect(refused.reloads).toBe(0);
   });
 
   test('スマホが自分の 127.0.0.1 で開いた画面は今までどおり、残る置き場に置いて開き直せる', async () => {
