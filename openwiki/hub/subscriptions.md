@@ -33,11 +33,13 @@ verified:
 | Claude Code | `CLAUDE_CONFIG_DIR` | supported |
 | Codex CLI | `CODEX_HOME` | supported |
 | Grok Build CLI | `GROK_HOME` | supported |
-| opencode | `XDG_DATA_HOME` | supported (only its credential store moves — see below) |
+| opencode | `XDG_DATA_HOME` (OpenCode 2 also `XDG_CONFIG_HOME`, `XDG_STATE_HOME`) | supported (OpenCode 1: only its credential store and conversations move — see below) |
 | GitHub Copilot CLI | — | not supported: token lives in the OS credential store |
 | Cursor Agent CLI | — | not supported: token lives in a fixed `~/.cursor/cli-config.json` with no relocating variable |
 
 `XDG_DATA_HOME` is a generic XDG variable rather than an opencode-specific one, so any other XDG-aware tool the agent happens to run *inside that session* also writes under the profile directory; opencode has no dedicated environment variable of its own today, and this switches to one if it ever grows one.
+
+OpenCode 2 runs a background server whose port comes from its settings folder, so the Rust Hub gives an OpenCode 2 profile two more folders and a port of its own. The version variant in the provider declaration (`version_variants[].profile`) names `XDG_CONFIG_HOME` → `<profile>/config` and `XDG_STATE_HOME` → `<profile>/state`, and a service file (`config/opencode/service.json`) the Hub writes once, when it is missing, with the lowest port from 28895 that no other profile of the provider uses and a random password; an existing file is never touched, and nothing from the person's own `~/.config/opencode` is copied. The same variant declares the sign-in check (`auth list --standalone`, which does not touch the background server) and how a profile set to `withhold_user_context` keeps the person's own skills and global instructions away from the model (`OPENCODE_DISABLE_CLAUDE_CODE=1`, a skill-deny rule appended to `OPENCODE_CONFIG_CONTENT`, and `service stop` when the setting changed since the Hub last launched the profile). A profile set to withhold does not start with a version that declares no way to withhold. OpenCode 1 profiles keep the single `XDG_DATA_HOME` switch.
 
 ## Seeding a new profile: additive, own-tree-only, named entries only
 

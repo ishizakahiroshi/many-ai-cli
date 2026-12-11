@@ -190,7 +190,7 @@ relay の役割も headless で回せます。この経路は「1 指示 = 1 プ
 | Claude Code | `CLAUDE_CONFIG_DIR` | 対応 |
 | Codex CLI | `CODEX_HOME` | 対応 |
 | Grok Build CLI | `GROK_HOME` | 対応 |
-| opencode | `XDG_DATA_HOME` | 対応（下記の注記あり） |
+| opencode | `XDG_DATA_HOME`（OpenCode 2 は `XDG_CONFIG_HOME` と `XDG_STATE_HOME` も） | 対応（下記の注記あり） |
 | GitHub Copilot CLI | — | **未対応**: token が OS の資格情報ストアにあり、`COPILOT_HOME` は設定は移せてもログインは移せません |
 | Cursor Agent CLI | — | **未対応**: token が `~/.cursor/cli-config.json` にあり、これを移す環境変数がありません |
 | Command Code | — | **未対応**: profile ディレクトリの配線が無く、残量の読み取りもありません |
@@ -202,7 +202,9 @@ relay の役割も headless で回せます。この経路は「1 指示 = 1 プ
 3. **確認**を押すとログイン済みかどうかが分かります。CLI がプラン名を返す場合はそれも表示します。アカウントのメールアドレスは取得も表示もしません
 4. profile が 2 件以上ある provider では、起動フォームに**サブスクリプション**の選択欄が出ます。先頭の `CLI 既定のログイン` は従来どおりの挙動で、`自動` は有効な profile を順番に使います（セッションには「自動」ではなく**実際に選ばれた profile の ID** が記録されます）
 
-**profile が切り替えるもの**: Claude Code / Codex / Grok では、この環境変数が CLI の**設定ディレクトリ全体**を切り替えます。ログインだけでなく、その CLI の設定・グローバル指示ファイル・スキル・コマンド・会話履歴も profile ごとに分かれます。opencode だけは例外で、認証の置き場だけが移り、設定やスキルは共有のままです。
+**profile が切り替えるもの**: Claude Code / Codex / Grok では、この環境変数が CLI の**設定ディレクトリ全体**を切り替えます。ログインだけでなく、その CLI の設定・グローバル指示ファイル・スキル・コマンド・会話履歴も profile ごとに分かれます。opencode だけは例外です。OpenCode 1 では認証と会話の置き場だけが移り、設定やスキルは共有のままです。OpenCode 2 では、それに加えて profile の中に自分の設定と状態のフォルダ（profile の中の `config` と `state`）と、自分の背景のサーバーの口を持ちます。口は Hub が 1 度だけ、28895 から順に profile ごとに 1 つ割り当てるので、profile のセッションと自分で起動した OpenCode が同じ口を取り合いません。あなたの `~/.config/opencode` は profile へ写しません。OpenCode 1 と 2 のどちらとして扱うかは `opencode --version` で決め、版を読めないときは OpenCode 1 として扱います。
+
+**自分の skill と指示をモデルへ渡さない（OpenCode）**: OpenCode は `~/.agents/skills`・`~/.claude/skills` と、作業のフォルダから上の `.agents`・`.claude` から skill を探し、Claude Code の全体の `CLAUDE.md` も読み、skill の名前と説明をモデルへ送ります。設定 →**サブスクリプション**の OpenCode の各 profile に「**自分の skill と全体の指示を渡さない**」の切り替えがあり、新しく作る profile では入った状態、前からある profile では切れた状態です。入れた profile のセッションは、OpenCode 2 を `OPENCODE_DISABLE_CLAUDE_CODE=1` と、すべての skill を隠す決まりを `OPENCODE_CONFIG_CONTENT` の後ろに足した状態で起動します（その変数に入れてあるあなたの JSON は残します）。作業のフォルダの `AGENTS.md`・`CLAUDE.md` と、Hub の承認の決まりは読まれます。切り替えると、その profile の背景のサーバーを次の起動の前に止め直す（`opencode service stop`）ので、その profile で開いているセッションはそのとき閉じます。入れた profile は、OpenCode 1・版を読めないとき・`OPENCODE_CONFIG_CONTENT` が JSON のオブジェクトでないときは、渡してしまう代わりに起動しません。
 
 **新しいプロフィールに引き継ぐ設定**　Claude・Codex・Grok は既定の設定ファイルから対応する項目だけを引き継ぎます。ルールファイル、スキル、コマンド、プロンプトは後述の方法で共有します。
 
@@ -232,7 +234,7 @@ relay の役割も headless で回せます。この経路は「1 指示 = 1 プ
 
 **ブラウザ連携も設定ディレクトリに付いてきます**: Claude in Chrome は有効化の状態を設定ディレクトリの中に持ちます。この「既定で有効にするか」の設定は上記の持ち込みの対象なので新しい profile にも引き継がれますが、実際にブラウザと繋がるかは別の話です。有効化のときに書かれる native messaging host の登録は Windows ユーザー単位で 1 枠しかなく、Chrome の全ブラウザプロファイルと Edge がそれを共有します。そのため最後に有効化した設定ディレクトリだけがブラウザと繋がり、別の profile で有効化すると枠が増えるのではなく移動します。加えて、ブラウザ拡張がセッションと同じ Claude アカウントでログインしている必要があります。結果として、ブラウザを持てる設定ディレクトリは同時に 1 つだけで、2 アカウントの並行利用はできません。`many-ai-cli` は環境変数を設定するだけで、これらの状態を読み書きしません。
 
-`XDG_DATA_HOME` は opencode 専用ではなく汎用の変数なので、**そのセッションの中で**エージェントが実行する他の XDG 対応ツールも profile ディレクトリ配下へ書きます。利用者のシェルには影響しません。opencode に専用の変数ができたら、そちらへ切り替えます。
+`XDG_DATA_HOME`（OpenCode 2 では `XDG_CONFIG_HOME`・`XDG_STATE_HOME` も）は opencode 専用ではなく汎用の変数なので、**そのセッションの中で**エージェントが実行する他の XDG 対応ツールも profile ディレクトリ配下を読み書きします。利用者のシェルには影響しません。opencode に専用の変数ができたら、そちらへ切り替えます。
 
 **profile の削除**は `many-ai-cli` の登録解除だけを行い、公式 CLI の認証は残します。認証も消すかどうかは別の明示的な確認になっており、`profile_dir` で自分で指定した外部ディレクトリには適用されません。
 
