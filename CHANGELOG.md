@@ -20,7 +20,11 @@ Release artifacts are published at
   the installed OpenCode's version; for version 2 it passes the model and effort
   the way version 2 takes them, signs in with `opencode auth login`, and lists
   the models of every provider. OpenCode 1, or a version the Hub cannot read,
-  starts as before.
+  starts as before. An interactive OpenCode 2 session with a model chosen starts
+  with `--standalone` (a server of that session's own), because a background
+  server that is already running keeps the model it started with; a session
+  without a model, or one you start with your own `--server` or `--standalone`,
+  is not changed.
 - **The Hub reads OpenCode conversations for the session's chat view**, from
   OpenCode 2's tables (or OpenCode 1's when a store has no v2 tables), in the
   data folder that session used: its subscription profile, else an inherited

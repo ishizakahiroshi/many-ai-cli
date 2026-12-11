@@ -502,6 +502,26 @@ pub struct ModelEnvDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub json_key: String,
+    /// Arguments added to the launch when the model did go in that variable,
+    /// such as a flag that makes the CLI read its environment for this session
+    /// instead of joining a server that was started with another one. Nothing
+    /// is added when the model is not passed (none chosen, a value the user set
+    /// that is not a JSON object) or for a headless run.
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// `args` is not added when the user's own arguments already hold one of
+    /// these, as written or as `<this>=<value>`: the user chose how the CLI
+    /// runs (the model still goes in the variable).
+    #[serde(
+        rename = "args_unless",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args_unless: Vec<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

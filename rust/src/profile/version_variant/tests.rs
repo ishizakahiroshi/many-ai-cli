@@ -72,31 +72,85 @@ fn v2_login_and_model_list_come_from_the_variant() {
 #[test]
 fn v2_interactive_passes_the_model_and_effort_in_the_config_environment() {
     let mapping = v2_mapping();
-    let with_effort = deliver(&mapping, "synthetic-plan/model-one", "high", false, no_env);
-    assert!(with_effort.args.is_empty(), "{:?}", with_effort.args);
+    // The model goes in the variable, and the session runs its own server
+    // (`--standalone`) so the variable reaches it.
+    let with_effort = deliver(
+        &mapping,
+        "synthetic-plan/model-one",
+        "high",
+        false,
+        &[],
+        no_env,
+    );
+    assert_eq!(with_effort.args, ["--standalone"]);
     let (name, value) = with_effort.env.clone().unwrap();
     assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
     assert_eq!(value, r#"{"model":"synthetic-plan/model-one#high"}"#);
     assert!(with_effort.effort_applied);
     assert!(with_effort.diagnostics.is_empty());
 
-    let without_effort = deliver(&mapping, "synthetic-plan/model-one", "", false, no_env);
-    assert!(without_effort.args.is_empty());
+    let without_effort = deliver(&mapping, "synthetic-plan/model-one", "", false, &[], no_env);
+    assert_eq!(without_effort.args, ["--standalone"]);
     assert_eq!(
         without_effort.env.unwrap().1,
         r#"{"model":"synthetic-plan/model-one"}"#
     );
     assert!(!without_effort.effort_applied);
 
-    // No model: nothing is passed, and an effort alone says why it was dropped.
-    let effort_only = deliver(&mapping, "", "high", false, no_env);
+    // No model: nothing is passed (the background server stays in use), and
+    // an effort alone says why it was dropped.
+    let effort_only = deliver(&mapping, "", "high", false, &[], no_env);
     assert!(effort_only.args.is_empty() && effort_only.env.is_none());
     assert!(!effort_only.effort_applied);
     assert_eq!(effort_only.diagnostics.len(), 1);
     assert_eq!(
-        deliver(&mapping, "", "", false, no_env),
+        deliver(&mapping, "", "", false, &[], no_env),
         ModelDelivery::default()
     );
+}
+
+/// The user's own `--server` (in either spelling) or `--standalone` already
+/// says how OpenCode 2 runs: nothing is added, and the model still goes in the
+/// variable. Anything that only looks like one adds it as usual.
+#[test]
+fn v2_does_not_add_standalone_when_the_user_already_chose_the_server() {
+    let mapping = v2_mapping();
+    let run = |user: &[&str]| {
+        let user: Vec<String> = user.iter().map(|a| (*a).to_owned()).collect();
+        deliver(
+            &mapping,
+            "synthetic-plan/model-one",
+            "high",
+            false,
+            &user,
+            no_env,
+        )
+    };
+    for user in [
+        &["--server", "http://127.0.0.1:28999"][..],
+        &["--server=http://127.0.0.1:28999"],
+        &["--standalone"],
+        &["--standalone=true"],
+        &["tail", "--server"],
+    ] {
+        let out = run(user);
+        assert!(out.args.is_empty(), "{user:?}: {:?}", out.args);
+        assert_eq!(
+            out.env.unwrap().1,
+            r#"{"model":"synthetic-plan/model-one#high"}"#,
+            "{user:?}"
+        );
+        assert!(out.effort_applied, "{user:?}");
+    }
+    for user in [
+        &["--servers"][..],
+        &["--server-url=x"],
+        &["--standalones"],
+        &["-server"],
+        &["tail"],
+    ] {
+        assert_eq!(run(user).args, ["--standalone"], "{user:?}");
+    }
 }
 
 #[test]
@@ -111,8 +165,10 @@ fn a_config_environment_the_user_already_set_is_never_clobbered() {
         "synthetic-plan/model-one",
         "high",
         false,
+        &[],
         existing(r#"{"theme":"synthetic-theme","model":"synthetic-old/model"}"#),
     );
+    assert_eq!(merged.args, ["--standalone"]);
     let value: serde_json::Value = serde_json::from_str(&merged.env.unwrap().1).unwrap();
     assert_eq!(
         value,
@@ -120,12 +176,15 @@ fn a_config_environment_the_user_already_set_is_never_clobbered() {
     );
     assert!(merged.effort_applied);
     // Anything else is left as it is: no value, and the reason without it.
+    // The model is not passed, so the session is not moved off the background
+    // server either (no `--standalone`).
     for other in ["not json", "[1,2]", "\"text\"", "{broken"] {
         let kept = deliver(
             &mapping,
             "synthetic-plan/model-one",
             "high",
             false,
+            &[],
             move |_: &str| Some(other.to_owned()),
         );
         assert!(kept.env.is_none(), "{other}");
@@ -144,6 +203,7 @@ fn a_config_environment_the_user_already_set_is_never_clobbered() {
         "synthetic-plan/model-one",
         "",
         false,
+        &[],
         existing("  "),
     );
     assert_eq!(
@@ -155,13 +215,22 @@ fn a_config_environment_the_user_already_set_is_never_clobbered() {
 #[test]
 fn v2_headless_passes_one_model_argument_with_the_effort_after_a_hash() {
     let mapping = v2_mapping();
-    let run = deliver(&mapping, "synthetic-plan/model-one", "high", true, no_env);
+    let run = deliver(
+        &mapping,
+        "synthetic-plan/model-one",
+        "high",
+        true,
+        &[],
+        no_env,
+    );
     assert_eq!(run.args, ["--model", "synthetic-plan/model-one#high"]);
     assert!(run.env.is_none());
     assert!(run.effort_applied);
-    let run = deliver(&mapping, "synthetic-plan/model-one", "", true, no_env);
+    let run = deliver(&mapping, "synthetic-plan/model-one", "", true, &[], no_env);
     assert_eq!(run.args, ["--model", "synthetic-plan/model-one"]);
     assert!(!run.args.iter().any(|a| a == "--variant"));
+    // The model is an argument here, so `--standalone` is not added.
+    assert!(!run.args.iter().any(|a| a == "--standalone"));
 }
 
 #[test]
@@ -178,10 +247,10 @@ fn a_variant_without_its_own_values_keeps_the_definition_launch() {
         ..Default::default()
     };
     let mapping = launch(Some(&base), &variant);
-    let run = deliver(&mapping, "m", "deep", false, no_env);
+    let run = deliver(&mapping, "m", "deep", false, &[], no_env);
     assert_eq!(run.args, ["--engine", "m", "--budget=deep"]);
     assert!(run.effort_applied);
-    let refused = deliver(&mapping, "m", "shallow", false, no_env);
+    let refused = deliver(&mapping, "m", "shallow", false, &[], no_env);
     assert_eq!(refused.args, ["--engine", "m"]);
     assert!(!refused.effort_applied);
     assert_eq!(refused.diagnostics.len(), 1);
@@ -224,17 +293,72 @@ fn version_variants_are_decoded_and_bad_ones_are_refused_for_new_input() {
             .collect();
         (def, errors)
     };
-    let good = r#"[{"name":"v2","version_pattern":"^synthetic v2\\.","launch":{"model_args":["--model","{model}"],"model_effort":"{model}#{effort}","model_env":{"name":"SYNTHETIC_CONFIG","json_key":"model"}},"models":{"list":{"args":["models"],"timeout_seconds":5}},"login":{"args":["auth","login"]}}]"#;
+    let good = r#"[{"name":"v2","version_pattern":"^synthetic v2\\.","launch":{"model_args":["--model","{model}"],"model_effort":"{model}#{effort}","model_env":{"name":"SYNTHETIC_CONFIG","json_key":"model","args":["--own-server"],"args_unless":["--attach","--own-server"]}},"models":{"list":{"args":["models"],"timeout_seconds":5}},"login":{"args":["auth","login"]}}]"#;
     let (def, errors) = check(good);
     assert!(errors.is_empty(), "{errors:?}");
     let variant = &def.version_variants[0];
     assert_eq!(variant.name, "v2");
     let launch = variant.launch.as_ref().unwrap();
     assert_eq!(launch.model_effort, "{model}#{effort}");
-    assert_eq!(launch.model_env.as_ref().unwrap().name, "SYNTHETIC_CONFIG");
+    let env = launch.model_env.as_ref().unwrap();
+    assert_eq!(env.name, "SYNTHETIC_CONFIG");
+    assert_eq!(env.args, ["--own-server"]);
+    assert_eq!(env.args_unless, ["--attach", "--own-server"]);
     assert_eq!(model_list(variant).unwrap().args, ["models"]);
     assert_eq!(login_args(variant).unwrap(), ["auth", "login"]);
     assert!(select(&def.version_variants, Some("synthetic v2.1")).is_some());
+    // Both lists are optional, and so is the condition alone with the args.
+    let env_only = r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"SYNTHETIC_CONFIG","json_key":"model"}}}]"#;
+    assert!(check(env_only).1.is_empty());
+    let args_only = r#"[{"name":"v2","version_pattern":"^x","launch":{"model_env":{"name":"SYNTHETIC_CONFIG","json_key":"model","args":["--own-server"]}}}]"#;
+    assert!(check(args_only).1.is_empty());
+    // The definition's own args are what the launch adds.
+    let mapping = super::launch(None, variant);
+    let added = deliver(&mapping, "m", "", false, &[], no_env);
+    assert_eq!(added.args, ["--own-server"]);
+    assert_eq!(added.env.unwrap().0, "SYNTHETIC_CONFIG");
+    let user = ["--attach=x".to_owned()];
+    assert!(
+        deliver(&mapping, "m", "", false, &user, no_env)
+            .args
+            .is_empty()
+    );
+
+    let model_env = |extra: &str| {
+        format!(
+            r#"[{{"name":"v2","version_pattern":"^x","launch":{{"model_env":{{"name":"SYNTHETIC_CONFIG","json_key":"model",{extra}}}}}}}]"#
+        )
+    };
+    let nine = format!(
+        "[{}]",
+        (0..9)
+            .map(|i| format!(r#""--a{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for bad in [
+        model_env(r#""args":[""]"#),
+        model_env(r#""args":["--own-server;x"]"#),
+        model_env(r#""args":["--a\u0007b"]"#),
+        model_env(r#""args":["--server={model}"]"#),
+        model_env(r#""args":["{x}"]"#),
+        model_env(r#""args":["$(whoami)"]"#),
+        model_env(&format!(r#""args":{nine}"#)),
+        model_env(r#""args":["--own-server"],"args_unless":[""]"#),
+        model_env(r#""args":["--own-server"],"args_unless":["--a\u0007b"]"#),
+        model_env(r#""args":["--own-server"],"args_unless":["{model}"]"#),
+        model_env(&format!(r#""args":["--own-server"],"args_unless":{nine}"#)),
+        // A condition without anything to add means nothing.
+        model_env(r#""args_unless":["--attach"]"#),
+    ] {
+        let (_, errors) = check(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.starts_with("version_variants[0].launch.model_env")),
+            "{bad}: {errors:?}"
+        );
+    }
 
     for bad in [
         r#"[{"name":"","version_pattern":"^x"}]"#,

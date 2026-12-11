@@ -104,7 +104,18 @@ pub struct VariantLaunch {
     pub effort_args: Vec<String>,
     pub effort_levels: Vec<String>,
     pub model_effort: String,
-    pub model_env: Option<(String, String)>,
+    pub model_env: Option<ModelEnv>,
+}
+/// An interactive launch's model in an environment variable (see
+/// [`ModelEnvDefinition`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelEnv {
+    pub name: String,
+    pub json_key: String,
+    /// Added to the launch when the model went in the variable.
+    pub args: Vec<String>,
+    /// The user's own arguments that keep `args` from being added.
+    pub args_unless: Vec<String>,
 }
 pub fn launch(
     base: Option<&LaunchDefinition>,
@@ -121,8 +132,31 @@ pub fn launch(
         model_env: own
             .model_env
             .filter(|env| !env.name.is_empty() && !env.json_key.is_empty())
-            .map(|ModelEnvDefinition { name, json_key }| (name, json_key)),
+            .map(
+                |ModelEnvDefinition {
+                     name,
+                     json_key,
+                     args,
+                     args_unless,
+                 }| ModelEnv {
+                    name,
+                    json_key,
+                    args,
+                    args_unless,
+                },
+            ),
     }
+}
+
+/// Whether the user's own arguments hold `flag`, as written or as
+/// `<flag>=<value>`.
+fn has_flag(user_args: &[String], flag: &str) -> bool {
+    user_args.iter().any(|arg| {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
 }
 
 /// What one launch passes for its model and effort after a variant. The
@@ -149,13 +183,16 @@ fn expand(args: &[String], key: &str, value: &str) -> Result<Vec<String>, String
         .collect()
 }
 
-/// The model and effort of one launch. `existing` reads the value the CLI would
-/// otherwise inherit for an environment variable name.
+/// The model and effort of one launch. `user_args` are the arguments the user
+/// gave the CLI (read only for the model variable's `args_unless`); `existing`
+/// reads the value the CLI would otherwise inherit for an environment variable
+/// name.
 pub fn deliver(
     launch: &VariantLaunch,
     model: &str,
     effort: &str,
     headless: bool,
+    user_args: &[String],
     existing: impl Fn(&str) -> Option<String>,
 ) -> ModelDelivery {
     let mut out = ModelDelivery::default();
@@ -197,10 +234,16 @@ pub fn deliver(
     }
     let model_applied = if value.is_empty() {
         false
-    } else if let Some((name, key)) = launch.model_env.as_ref().filter(|_| !headless) {
-        match merge_model_env(existing(name).as_deref(), key, &value) {
+    } else if let Some(env) = launch.model_env.as_ref().filter(|_| !headless) {
+        match merge_model_env(existing(&env.name).as_deref(), &env.json_key, &value) {
             Ok(json) => {
-                out.env = Some((name.clone(), json));
+                out.env = Some((env.name.clone(), json));
+                // Some CLIs read the variable only with these (a server of the
+                // session's own instead of one already running with the value
+                // it started with), unless the user already chose how it runs.
+                if !env.args_unless.iter().any(|flag| has_flag(user_args, flag)) {
+                    out.args.extend(env.args.iter().cloned());
+                }
                 true
             }
             Err(reason) => {

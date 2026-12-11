@@ -292,6 +292,14 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "json_key",
                 kind: "string",
             },
+            Field {
+                name: "args",
+                kind: "[]string",
+            },
+            Field {
+                name: "args_unless",
+                kind: "[]string",
+            },
         ],
     },
     Schema {

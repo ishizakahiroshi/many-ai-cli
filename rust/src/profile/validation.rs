@@ -1097,6 +1097,33 @@ fn version_variants(
                         "model_env.json_key is 1 to 64 letters, digits, '.', '-' or '_'",
                     ));
                 }
+                // Plain arguments: no placeholder is filled in for them.
+                out.extend(args(
+                    &format!("{field}.launch.model_env.args"),
+                    &env.args,
+                    false,
+                ));
+                out.extend(args(
+                    &format!("{field}.launch.model_env.args_unless"),
+                    &env.args_unless,
+                    false,
+                ));
+                if env.args.len() > 8 || env.args_unless.len() > 8 {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.args"),
+                        "model_env.args and model_env.args_unless are at most 8 arguments each",
+                    ));
+                }
+                if env.args.is_empty() && !env.args_unless.is_empty() {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.args_unless"),
+                        "model_env.args_unless only applies with model_env.args",
+                    ));
+                }
             }
         }
         if let Some(list) = v.models.as_ref().and_then(|m| m.list.as_ref()) {

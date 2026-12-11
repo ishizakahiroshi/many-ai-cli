@@ -592,6 +592,7 @@ pub fn prepare_launch_for_version(
                 &args.model,
                 level,
                 args.headless,
+                &provider_args,
                 |name| inherited_env(environment, name),
             );
             extra.extend(delivery.args);
@@ -2121,7 +2122,9 @@ mod tests {
 
         let v2 = plan(Some("opencode v2.5.1"), &interactive, &[]);
         assert_eq!(v2.version_variant, "v2");
-        assert_eq!(v2.provider_args, argv(&["--auto", "tail"]));
+        // With a model, the session runs its own server, which reads the
+        // variable (a background server keeps the value it started with).
+        assert_eq!(v2.provider_args, argv(&["--standalone", "--auto", "tail"]));
         assert_eq!(
             v2.provider_env,
             [(
@@ -2143,12 +2146,60 @@ mod tests {
             &["--model=synthetic-plan/model-one"],
             &[],
         );
-        assert!(no_effort.provider_args.is_empty());
+        assert_eq!(no_effort.provider_args, argv(&["--standalone"]));
         assert_eq!(
             no_effort.provider_env[0].1,
             r#"{"model":"synthetic-plan/model-one"}"#
         );
         assert_eq!(no_effort.effort, "");
+
+        // No model: the background server as before, nothing added.
+        for values in [
+            &["--permission-mode=bounded", "--", "tail"][..],
+            &["--effort=high", "--", "tail"],
+            &[],
+        ] {
+            let p = plan(Some("opencode v2.5.1"), values, &[]);
+            assert!(p.provider_env.is_empty(), "{values:?}");
+            assert!(
+                !p.provider_args.iter().any(|a| a == "--standalone"),
+                "{values:?}: {:?}",
+                p.provider_args
+            );
+        }
+        // v1 and a version that cannot be read never get it.
+        for unknown in [None, Some("1.19.5"), Some("garbage output")] {
+            assert!(
+                !plan(unknown, &interactive, &[])
+                    .provider_args
+                    .iter()
+                    .any(|a| a == "--standalone"),
+                "{unknown:?}"
+            );
+        }
+        // The user already chose the server (or standalone): nothing is
+        // added, and the model still goes in the variable.
+        for own in [
+            &["--server", "http://127.0.0.1:28999"][..],
+            &["--server=http://127.0.0.1:28999"],
+            &["--standalone"],
+        ] {
+            let values: Vec<&str> = ["--model=synthetic-plan/model-one", "--effort=high", "--"]
+                .into_iter()
+                .chain(own.iter().copied())
+                .collect();
+            let p = plan(Some("opencode v2.5.1"), values.as_slice(), &[]);
+            assert_eq!(p.provider_args, argv(own), "{own:?}");
+            assert_eq!(
+                p.provider_env,
+                [(
+                    "OPENCODE_CONFIG_CONTENT".to_owned(),
+                    r#"{"model":"synthetic-plan/model-one#high"}"#.to_owned()
+                )],
+                "{own:?}"
+            );
+            assert_eq!(p.effort, "high", "{own:?}");
+        }
 
         // A config environment the user set: an object is merged, anything
         // else is kept and the model is not passed.
@@ -2168,6 +2219,8 @@ mod tests {
             &["OPENCODE_CONFIG_CONTENT=synthetic-not-json".into()],
         );
         assert!(kept.provider_env.is_empty());
+        // The model is not passed, so the session stays on the background
+        // server: no `--standalone`.
         assert_eq!(kept.provider_args, argv(&["--auto", "tail"]));
         assert_eq!(kept.effort, "");
         assert!(
@@ -2217,9 +2270,21 @@ mod tests {
             ])
         );
 
-        // Login.
+        // Headless keeps the model in its argument: no `--standalone`.
+        assert!(!headless.provider_args.iter().any(|a| a == "--standalone"));
+
+        // Login (never `--standalone`, also with a model asked for).
         let login = |version| plan(version, &["--subscription-login"], &[]).provider_args;
         assert_eq!(login(Some("opencode v2.5.1")), argv(&["auth", "login"]));
+        assert_eq!(
+            plan(
+                Some("opencode v2.5.1"),
+                &["--subscription-login", "--model=synthetic-plan/model-one"],
+                &[]
+            )
+            .provider_args,
+            argv(&["auth", "login"])
+        );
         assert_eq!(login(Some("1.19.5")), argv(&["providers", "login"]));
         assert_eq!(login(None), argv(&["providers", "login"]));
 
