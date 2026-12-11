@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "f4b17a5e44f85e27bdde21b886d64fd2345ae413",
+    "commit": "cb37a2f4839a6066d531a498409a0d1078819b6b",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2207,
+    "discovered": 2208,
     "analyzed": 1742,
     "unresolved": 18,
     "unknown": 0,
-    "unclaimed": 447,
+    "unclaimed": 448,
     "skipped_by_config": 0
   },
   "files": [
@@ -1391,6 +1391,14 @@
     },
     {
       "path": "docs/samples/acp-agent-sample.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": "docs/samples/antigravity-terminal-sample.json",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},

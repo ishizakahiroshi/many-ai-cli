@@ -537,17 +537,34 @@ async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
     let registry = Registry::build(
         Layers {
             embedded: Some(embedded_definitions().unwrap()),
-            user: Some(vec![crate::proto::provider::Definition {
-                schema_version: 1,
-                id: "fixture-person".into(),
-                display_name: "Fixture Person".into(),
-                human_only: true,
-                launch: Some(crate::proto::provider::LaunchDefinition {
-                    executable: "fixture-person-bin".into(),
+            user: Some(vec![
+                crate::proto::provider::Definition {
+                    schema_version: 1,
+                    id: "fixture-person".into(),
+                    display_name: "Fixture Person".into(),
+                    human_only: true,
+                    launch: Some(crate::proto::provider::LaunchDefinition {
+                        executable: "fixture-person-bin".into(),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }]),
+                },
+                crate::proto::provider::Definition {
+                    schema_version: 1,
+                    id: "fixture-person-auto".into(),
+                    display_name: "Fixture Person Auto".into(),
+                    human_only: true,
+                    launch: Some(crate::proto::provider::LaunchDefinition {
+                        executable: "fixture-person-bin".into(),
+                        args: vec![format!(
+                            "{}=1",
+                            crate::profile::declared::AUTO_APPROVE_ARGS[0]
+                        )],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ]),
             ..Default::default()
         },
         &default_adapters(),
@@ -581,6 +598,16 @@ async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
     assert!(capture.requests.lock().unwrap().is_empty());
     let dashboard = VerifiedConfirmationRequest::after_server_authentication(epoch)
         .with_ui_origin(Some(VerifiedUiOrigin::after_server_verification(epoch)));
+    // A definition that passes a flag approving every tool call opens no
+    // grid, also from the dashboard.
+    let mut auto = body();
+    auto.provider = "fixture-person-auto".into();
+    let error = service.spawn(auto, &dashboard).await.err().unwrap();
+    assert_eq!(
+        error,
+        crate::application::ordinary_spawn::AUTO_APPROVE_REFUSED
+    );
+    assert!(capture.requests.lock().unwrap().is_empty());
     let result = service.spawn(body(), &dashboard).await.unwrap();
     assert_eq!(result.count, 2);
     let requests = capture.requests.lock().unwrap();

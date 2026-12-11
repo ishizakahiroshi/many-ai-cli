@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "antigravity-cli",
+  "display_name": "Antigravity",
+  "description": "Google Antigravity's official agy CLI in a terminal session. A person starts it from the dashboard and types into it; it is never a child, relay, routine, board or handoff target, and the Hub never runs it on its own.",
+  "human_only": true,
+  "launch": {
+    "executable": "agy",
+    "model_args": ["--model", "{model}"],
+    "effort_args": ["--effort", "{effort}"],
+    "effort_levels": ["low", "medium", "high", "xhigh", "max"]
+  },
+  "instructions": {
+    "rules_file": "AGENTS.md"
+  },
+  "presentation": {
+    "letter": "G"
+  }
+}

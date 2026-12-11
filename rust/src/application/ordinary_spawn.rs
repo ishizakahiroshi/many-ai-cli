@@ -48,12 +48,28 @@ pub(crate) const DASHBOARD_REQUIRED: SpawnError = SpawnError {
     code: "dashboard_required",
     detail: crate::profile::declared::HUMAN_ONLY_DASHBOARD,
 };
+/// The definition of a provider that only a person drives carries an argument
+/// that approves every tool call on its own: the start is refused before the
+/// wrapper runs (the wrapper refuses it again with the arguments added there).
+pub(crate) const AUTO_APPROVE_REFUSED: SpawnError = SpawnError {
+    status: 403,
+    code: "auto_approve_refused",
+    detail: crate::profile::declared::HUMAN_ONLY_AUTO_APPROVE,
+};
 /// A start of a terminal provider declared `human_only` is the person's own
 /// interactive session, asked for by the signed-in dashboard: not a conductor,
-/// not a handoff from another session, not a headless run.
-fn human_only_start(body: &OrdinarySpawnRequest, from_ui: bool) -> Result<(), SpawnError> {
+/// not a handoff from another session, not a headless run, and never with an
+/// argument that approves every tool call on its own.
+fn human_only_start(
+    body: &OrdinarySpawnRequest,
+    from_ui: bool,
+    declared: &crate::proto::provider::Definition,
+) -> Result<(), SpawnError> {
     if !from_ui {
         return Err(DASHBOARD_REQUIRED);
+    }
+    if crate::profile::declared::human_only_launch_refusal(declared, &[] as &[&str]).is_some() {
+        return Err(AUTO_APPROVE_REFUSED);
     }
     if body.orchestration
         || body.handoff_from != 0
@@ -243,8 +259,8 @@ impl OrdinarySpawnService {
         }
         // A terminal provider declared `human_only` starts only as a person's
         // own session from the signed-in dashboard.
-        if declared.as_ref().is_some_and(|d| d.human_only) {
-            human_only_start(&body, from_ui)?;
+        if let Some(declared) = declared.as_ref().filter(|d| d.human_only) {
+            human_only_start(&body, from_ui, declared)?;
         }
         let lease = self
             .core

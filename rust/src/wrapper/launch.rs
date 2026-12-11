@@ -695,6 +695,24 @@ pub fn prepare_launch_for_version(
     } else {
         None
     };
+    // A provider that only a person drives gets no argument that approves every
+    // tool call on its own: neither from its definition nor from what was added
+    // to the launch. Refused here, before anything starts.
+    if let Some(declared) = definition
+        .and_then(|d| crate::profile::declared::resolved_for(provider, Some(&d.definition)))
+    {
+        let effective: Vec<&str> = custom_argv
+            .iter()
+            .flat_map(|argv| argv.iter().skip(1))
+            .chain(&provider_args)
+            .map(String::as_str)
+            .collect();
+        if let Some(reason) =
+            crate::profile::declared::human_only_launch_refusal(&declared, &effective)
+        {
+            return Err(LaunchError(format!("provider {provider:?}: {reason}")));
+        }
+    }
     let shipped = crate::proto::provider::BUILTIN_PROVIDER_IDS
         .contains(&provider)
         .then(|| crate::profile::declared::builtin(provider))
@@ -1334,6 +1352,61 @@ mod tests {
         assert_eq!(p.provider_args, argv(&["--engine", "m", "--budget=high"]));
         assert_eq!(p.custom_argv, Some(argv(&["declared-command", "base"])));
         assert_eq!(p.effort, "high");
+    }
+    /// A provider that only a person drives never gets an argument that
+    /// approves every tool call on its own: whether it follows `--` or comes
+    /// from the definition (alone or as `flag=value`), the launch stops with
+    /// the reason before anything starts. Without `human_only` the same
+    /// arguments pass as before.
+    #[test]
+    fn a_human_only_launch_refuses_an_auto_approve_argument() {
+        let flag = crate::profile::declared::AUTO_APPROVE_ARGS[0];
+        let definition = |human_only: bool, args: &[&str]| {
+            let mut def = EffectiveDefinition::default();
+            def.definition.id = "synthetic-person".into();
+            def.definition.human_only = human_only;
+            def.definition.launch = Some(crate::proto::provider::LaunchDefinition {
+                executable: "synthetic-person-bin".into(),
+                args: argv(args),
+                model_args: argv(&["--model", "{model}"]),
+                ..Default::default()
+            });
+            def
+        };
+        let launch = |def: &EffectiveDefinition, tail: &[&str]| {
+            let mut args = vec!["--model=m", "--"];
+            args.extend(tail);
+            prepare_launch_with_definition(
+                &Config::default(),
+                "synthetic-person",
+                parse(&args),
+                Some(def),
+            )
+        };
+        let with_value = format!("{flag}=true");
+        for (own, tail) in [
+            (vec![], vec![flag]),
+            (vec![], vec![with_value.as_str()]),
+            (vec![flag], vec![]),
+            (vec![with_value.as_str()], vec!["tail"]),
+        ] {
+            let error = launch(&definition(true, &own), &tail)
+                .err()
+                .unwrap_or_else(|| panic!("accepted {own:?} {tail:?}"))
+                .to_string();
+            assert!(
+                error.contains(crate::profile::declared::HUMAN_ONLY_AUTO_APPROVE),
+                "{error}"
+            );
+        }
+        let p = launch(&definition(true, &["--verbose"]), &["tail"]).unwrap();
+        assert_eq!(p.provider_args, argv(&["--model", "m", "tail"]));
+        assert_eq!(
+            p.custom_argv,
+            Some(argv(&["synthetic-person-bin", "--verbose"]))
+        );
+        let p = launch(&definition(false, &[flag]), &[flag]).unwrap();
+        assert_eq!(p.provider_args, argv(&["--model", "m", flag]));
     }
     #[test]
     fn login_mode_replaces_tail_and_rejects_conflicts() {

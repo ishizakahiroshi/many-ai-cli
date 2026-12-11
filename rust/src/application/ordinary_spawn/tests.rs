@@ -265,6 +265,19 @@ impl Fixture {
                         }),
                         ..Default::default()
                     },
+                    // Its definition passes a flag that approves every tool call.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-person-auto".into(),
+                        display_name: "Fixture Person Auto".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-person-bin".into(),
+                            args: vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
                 ]),
                 ..Default::default()
             },
@@ -1055,17 +1068,39 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
         );
     }
     assert!(f.capture.requests.lock().unwrap().is_empty());
+    let declared = crate::proto::provider::Definition {
+        id: "fixture-person".into(),
+        human_only: true,
+        launch: Some(crate::proto::provider::LaunchDefinition {
+            executable: "fixture-person-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
     let mut conductor = person();
     conductor.orchestration = true;
     assert_eq!(
-        human_only_start(&conductor, true).unwrap_err().code,
+        human_only_start(&conductor, true, &declared)
+            .unwrap_err()
+            .code,
         "automation_refused"
     );
     assert_eq!(
-        human_only_start(&conductor, false).unwrap_err(),
+        human_only_start(&conductor, false, &declared).unwrap_err(),
         DASHBOARD_REQUIRED
     );
-    assert!(human_only_start(&person(), true).is_ok());
+    assert!(human_only_start(&person(), true, &declared).is_ok());
+    // A definition that passes a flag approving every tool call is refused,
+    // also from the dashboard, before the wrapper runs.
+    let mut body = person();
+    body.provider = "fixture-person-auto".into();
+    let error = f.spawn_with(body, true).await.unwrap_err();
+    assert_eq!(error, AUTO_APPROVE_REFUSED);
+    assert_eq!(
+        error.detail,
+        crate::profile::declared::HUMAN_ONLY_AUTO_APPROVE
+    );
+    assert!(f.capture.requests.lock().unwrap().is_empty());
     // An ordinary provider still starts with the Hub token alone.
     let mut body = f.body();
     body.isolate_worktree = Some(false);

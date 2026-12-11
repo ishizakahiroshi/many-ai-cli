@@ -56,6 +56,62 @@ pub const HUMAN_ONLY: &str = "this AI is declared human_only and is driven by a 
 /// of a terminal provider declared `human_only`.
 pub const HUMAN_ONLY_DASHBOARD: &str = "this AI is declared human_only and starts only from the signed-in dashboard; a request that carries only the Hub token, or a terminal that runs `many-ai-cli wrap` directly, cannot start it";
 
+/// Known arguments that make an AI CLI approve every tool call on its own. A
+/// person answers the permission prompts of a provider that only a person
+/// drives, so a launch of one whose arguments carry such a flag is refused: an
+/// ACP agent (`acp::spawn`) and a terminal provider declared `human_only` (the
+/// Hub's start and the wrapper's launch). A guard against a known flag, not a
+/// full check: the definition itself is written by the user and trusted as such.
+pub const AUTO_APPROVE_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+
+/// Why the launch of a provider that only a person drives stops when its
+/// arguments carry one of [`AUTO_APPROVE_ARGS`].
+pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only and a person answers its permission prompts; a launch argument that approves every tool call on its own (such as --dangerously-skip-permissions) cannot be passed to it";
+
+/// Why the Hub (or `provider test`) does not run the executable of a provider
+/// that only a person drives on its own: no version read, model list, update
+/// or test run. Only the person's own session starts it.
+pub const HUMAN_ONLY_NOT_RUN: &str = "not run: only a person starts this AI (it is reached over ACP or declared human_only), so the Hub does not run it on its own";
+
+/// The first of [`AUTO_APPROVE_ARGS`] that `args` carry, written alone or as
+/// `flag=value`.
+pub fn auto_approve_arg<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
+    args.iter().find_map(|arg| {
+        let arg = arg.as_ref();
+        AUTO_APPROVE_ARGS.iter().copied().find(|flag| {
+            arg == *flag
+                || arg
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
+    })
+}
+
+/// `Some(HUMAN_ONLY_AUTO_APPROVE)` when only a person drives `def` and the
+/// arguments of its launch carry one of [`AUTO_APPROVE_ARGS`]: the definition's
+/// own `launch.args` / `model_args` / `effort_args`, and `added` (the rest of
+/// the effective arguments, for example what follows `--` on `wrap`).
+pub fn human_only_launch_refusal<S: AsRef<str>>(
+    def: &Definition,
+    added: &[S],
+) -> Option<&'static str> {
+    human_only_reason(def)?;
+    let declared = def
+        .launch
+        .as_ref()
+        .map(|l| {
+            l.args
+                .iter()
+                .chain(&l.model_args)
+                .chain(&l.effort_args)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    (auto_approve_arg(&declared).is_some() || auto_approve_arg(added).is_some())
+        .then_some(HUMAN_ONLY_AUTO_APPROVE)
+}
+
 /// Whether `id` is declared `connection: acp` in the running registry (the
 /// connection only: such a provider is never a terminal session).
 pub fn is_acp(id: &str) -> bool {
@@ -944,6 +1000,80 @@ mod tests {
         );
         assert!(!automation_allowed(&def));
         assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+    }
+
+    /// The sample terminal definition of the same CLI (`agy` in a terminal
+    /// session). It goes through the same validation as a user-supplied file,
+    /// is a person-only terminal provider (not ACP), declares nothing that runs
+    /// it without a person, and takes an id of its own next to the ACP sample.
+    #[test]
+    fn the_terminal_sample_definition_validates_and_is_person_only() {
+        let raw = include_str!("../../../docs/samples/antigravity-terminal-sample.json");
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert!(def.human_only && !connects_over_acp(&def));
+        assert_eq!(human_only_reason(&def), Some(HUMAN_ONLY));
+        assert!(!automation_allowed(&def) && !routines_allowed(&def));
+        assert!(!handoff_candidates_of(std::slice::from_ref(&def)).contains(&def.id));
+        let launch = def.launch.as_ref().expect("launch");
+        assert_eq!(launch.executable, "agy");
+        assert!(launch.args.is_empty());
+        assert_eq!(launch.model_args, ["--model", "{model}"]);
+        assert_eq!(launch.effort_args, ["--effort", "{effort}"]);
+        assert_eq!(
+            launch.effort_levels,
+            ["low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(launch.headless.is_none() && launch.permission_args.is_empty());
+        assert!(def.permissions.is_none() && def.routines.is_none());
+        assert!(def.version_variants.is_empty() && def.update.is_none());
+        assert_eq!(
+            def.instructions.as_ref().map(|i| i.rules_file.as_str()),
+            Some("AGENTS.md")
+        );
+        assert_eq!(human_only_launch_refusal(&def, &[] as &[&str]), None);
+        assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+        let acp: Definition =
+            serde_json::from_str(include_str!("../../../docs/samples/acp-agent-sample.json"))
+                .unwrap();
+        assert_ne!(def.id, acp.id);
+    }
+
+    /// A flag that approves every tool call is found written alone or as
+    /// `flag=value`, never inside another word; only a provider that a person
+    /// drives is refused for it.
+    #[test]
+    fn an_auto_approve_flag_refuses_only_a_person_only_launch() {
+        let flag = AUTO_APPROVE_ARGS[0];
+        assert_eq!(auto_approve_arg(&["--model", "m", flag]), Some(flag));
+        assert_eq!(auto_approve_arg(&[format!("{flag}=true")]), Some(flag));
+        assert_eq!(auto_approve_arg(&[format!("{flag}x")]), None);
+        assert_eq!(auto_approve_arg(&["--model", "m"]), None);
+        let mut def = Definition {
+            id: "synthetic-person".into(),
+            human_only: true,
+            launch: Some(LaunchDefinition {
+                executable: "synthetic-person-bin".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(human_only_launch_refusal(&def, &[] as &[&str]), None);
+        assert_eq!(
+            human_only_launch_refusal(&def, &[flag]),
+            Some(HUMAN_ONLY_AUTO_APPROVE)
+        );
+        def.launch.as_mut().unwrap().args = vec![format!("{flag}=1")];
+        assert_eq!(
+            human_only_launch_refusal(&def, &[] as &[&str]),
+            Some(HUMAN_ONLY_AUTO_APPROVE)
+        );
+        def.human_only = false;
+        assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
     }
 
     /// The values of the per-provider tables that C2 removed from the code,

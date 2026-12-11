@@ -201,11 +201,15 @@ impl GridSpawn {
             return Err(error(401, "unauthorized", "authentication expired"));
         }
         let mut human_only = false;
+        let mut auto_approve = false;
         let plan = body.plan(&self.deps.hub_cwd, &self.deps.home, |provider| {
             let registry = (self.deps.registry)()
                 .map_err(|_| error(503, "unavailable", "provider registry unavailable"))?;
             let declared = registry.declared(provider);
             human_only = declared.as_ref().is_some_and(|d| d.human_only);
+            auto_approve = declared.as_ref().is_some_and(|d| {
+                crate::profile::declared::human_only_launch_refusal(d, &[] as &[&str]).is_some()
+            });
             // A provider reached over ACP is never a terminal session.
             Ok(registry
                 .lookup(provider)
@@ -218,6 +222,10 @@ impl GridSpawn {
         // signed-in dashboard.
         if human_only && !verified.from_ui() {
             return Err(super::ordinary_spawn::DASHBOARD_REQUIRED);
+        }
+        // Nor with an argument that approves every tool call on its own.
+        if human_only && auto_approve {
+            return Err(super::ordinary_spawn::AUTO_APPROVE_REFUSED);
         }
         if body.preset == "ai+shell" && self.deps.core.provider_updating(&plan.specs[0].0) {
             return Err(error(
