@@ -1248,6 +1248,33 @@ fn variant_withhold(
         &withhold.restart_args,
         false,
     ));
+    // Plain arguments: no placeholder is filled in for them.
+    out.extend(args(
+        &format!("{field}.withhold.args"),
+        &withhold.args,
+        false,
+    ));
+    out.extend(args(
+        &format!("{field}.withhold.args_unless"),
+        &withhold.args_unless,
+        false,
+    ));
+    if withhold.args.len() > 8 || withhold.args_unless.len() > 8 {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.args"),
+            "withhold.args and withhold.args_unless are at most 8 arguments each",
+        ));
+    }
+    if withhold.args.is_empty() && !withhold.args_unless.is_empty() {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.args_unless"),
+            "withhold.args_unless only applies with withhold.args",
+        ));
+    }
     out
 }
 

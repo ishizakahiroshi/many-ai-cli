@@ -2320,6 +2320,7 @@ mod tests {
         for p in [&v2, &headless] {
             let withhold = p.variant_withhold.as_ref().expect("v2 declares withhold");
             assert_eq!(withhold.restart_args, argv(&["service", "stop"]));
+            assert_eq!(withhold.args, argv(&["--standalone"]));
         }
         assert!(v1.variant_withhold.is_none());
         assert!(plan(None, &interactive, &[]).variant_withhold.is_none());

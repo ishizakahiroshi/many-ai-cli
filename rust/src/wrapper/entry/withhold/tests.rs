@@ -239,6 +239,51 @@ fn a_withholding_profile_gets_the_variable_and_the_rule_after_the_users_own() {
     }
 }
 
+/// An interactive or headless session of a withholding profile runs a server
+/// of its own (OpenCode 2: `--standalone`), so it never joins a background
+/// service that a session opened before the setting changed started again with
+/// what it passes. Not for the sign-in, not twice when the launch already runs
+/// that way (a chosen model), not when the user chose how the CLI runs, and
+/// never for a profile that passes them or a launch without a profile.
+#[test]
+fn a_withholding_session_runs_a_server_of_its_own() {
+    let f = fixture();
+    let closed = f.environment("closed", &[]);
+    let standalone = ["--standalone".to_owned()];
+    for args in [&[][..], &["--headless"], &["--", "--print-logs"]] {
+        let out = f.prepare(Some(V2), args, &closed).unwrap();
+        assert_eq!(out.args, standalone, "{args:?}");
+    }
+    for args in [
+        &["--subscription-login"][..],
+        // The chosen model already made the launch run a server of its own.
+        &["--model=synthetic-plan/model-one"],
+        // The user chose how the CLI runs.
+        &["--", "--standalone"],
+        &["--", "--server", "http://127.0.0.1:1"],
+        &["--", "--server=http://127.0.0.1:1"],
+    ] {
+        let out = f.prepare(Some(V2), args, &closed).unwrap();
+        assert!(out.args.is_empty(), "{args:?}: {:?}", out.args);
+    }
+    let with_model = f
+        .plan(Some(V2), &["--model=synthetic-plan/model-one"], &closed)
+        .provider_args;
+    assert_eq!(
+        with_model
+            .iter()
+            .filter(|arg| *arg == "--standalone")
+            .count(),
+        1
+    );
+    for environment in [f.environment("kept", &[]), f.environment("", &[])] {
+        for args in [&[][..], &["--headless"]] {
+            let out = f.prepare(Some(V2), args, &environment).unwrap();
+            assert!(out.args.is_empty(), "{args:?}");
+        }
+    }
+}
+
 /// A withholding profile whose launch cannot withhold does not start, and the
 /// reason never carries the value the user set.
 #[test]

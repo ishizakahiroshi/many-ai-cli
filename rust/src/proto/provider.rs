@@ -282,6 +282,27 @@ pub struct VariantWithholdDefinition {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub restart_args: Vec<String>,
+    /// Arguments added in front of the CLI's own for an interactive or
+    /// headless session of the profile (not the sign-in), such as a flag that
+    /// makes the CLI run a server of the session's own. Without it, a session
+    /// could join a background service that another session started with what
+    /// it passes (one opened before the setting changed starts it again after
+    /// the restart above), and the variables here would not reach it.
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// `args` is not added when the launch's arguments already hold one of
+    /// these, as written or as `<this>=<value>`: the launch already runs that
+    /// way, or the user chose how the CLI runs.
+    #[serde(
+        rename = "args_unless",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args_unless: Vec<String>,
 }
 
 /// Each object of `append` (string values) goes to the end of the list at JSON

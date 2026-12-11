@@ -581,6 +581,9 @@ fn opencode_v2_declares_how_a_profile_withholds() {
         serde_json::json!([{"action": "skill", "resource": "*", "effect": "deny"}])
     );
     assert_eq!(withhold.restart_args, ["service", "stop"]);
+    // A session of its own server: never one another session started.
+    assert_eq!(withhold.args, ["--standalone"]);
+    assert_eq!(withhold.args_unless, ["--server", "--standalone"]);
     // It shares the variable the interactive model goes in.
     assert_eq!(
         v2.launch.as_ref().unwrap().model_env.as_ref().unwrap().name,
@@ -688,6 +691,13 @@ fn a_variant_withhold_is_decoded_and_bad_ones_are_refused() {
     );
     assert_eq!(config.append[0]["effect"], "deny");
     assert_eq!(withhold.restart_args, ["service", "stop"]);
+    assert!(withhold.args.is_empty() && withhold.args_unless.is_empty());
+    let with_args = r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"args":["--own-server"],"args_unless":["--server","--own-server"]}"#;
+    let (def, errors) = check(with_args);
+    assert!(errors.is_empty(), "{errors:?}");
+    let withhold = def.version_variants[0].withhold.as_ref().unwrap();
+    assert_eq!(withhold.args, ["--own-server"]);
+    assert_eq!(withhold.args_unless, ["--server", "--own-server"]);
     // Either part alone is enough, and the restart is optional.
     assert!(check(r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"}}"#).1.is_empty());
     assert!(
@@ -716,6 +726,14 @@ fn a_variant_withhold_is_decoded_and_bad_ones_are_refused() {
         config_env(r#"{"name":"SYNTHETIC_JSON","json_key":"rules","append":[{"a b":"x"}]}"#),
         r#"{"env":{"SYNTHETIC_JSON":"1"},"config_env":{"name":"SYNTHETIC_JSON","json_key":"rules","append":[{"kind":"skill"}]}}"#.to_owned(),
         r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"restart_args":["$(whoami)"]}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"args":["$(whoami)"]}"#.to_owned(),
+        r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"args":["--own"],"args_unless":["$(whoami)"]}"#.to_owned(),
+        // `args_unless` alone changes nothing.
+        r#"{"env":{"SYNTHETIC_NO_GLOBAL":"1"},"args_unless":["--server"]}"#.to_owned(),
+        format!(
+            r#"{{"env":{{"SYNTHETIC_NO_GLOBAL":"1"}},"args":[{}]}}"#,
+            (0..9).map(|i| format!(r#""--a{i}""#)).collect::<Vec<_>>().join(",")
+        ),
     ] {
         let (_, errors) = check(&bad);
         assert!(

@@ -2137,7 +2137,7 @@
   "subs_browser_no": "Does not work",
   "subs_browser_failed": "Could not save the browser use setting",
   "subs_withhold_label": "Don't pass my own skills and global instructions",
-  "subs_withhold_note": "With \"Don't pass my own skills and global instructions\" on, a profile does not pass your skills or global instructions to {provider}. Skills in .agents and .claude folders in the working folder and above it are hidden too. AGENTS.md and CLAUDE.md in the working folder are still read. When you switch it, {provider} open with that profile is stopped at that profile's next launch. A version of {provider} that does not support this setting does not start with such a profile.",
+  "subs_withhold_note": "With \"Don't pass my own skills and global instructions\" on, a profile does not pass your skills or global instructions to {provider}. Skills in .agents and .claude folders in the working folder and above it are hidden too. AGENTS.md and CLAUDE.md in the working folder are still read. Sessions of such a profile run a server of their own. A switch applies from the next session you start with that profile; a session already open keeps the old setting until you close it. A version of {provider} that does not support this setting does not start with such a profile.",
   "subs_withhold_failed": "Could not save whether to pass your skills and instructions",
   "spawn_subscription_browser_yes": "browser use: works",
   "spawn_subscription_browser_no": "browser use: does not work",

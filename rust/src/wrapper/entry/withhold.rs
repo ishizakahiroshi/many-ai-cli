@@ -13,7 +13,12 @@
 //! What the CLI keeps running is brought in line before the launch
 //! (`profile::subscriptions::withhold`): the declared restart command runs with
 //! the profile's folders, its output is neither read nor logged, and a restart
-//! that does not end with exit code 0 stops the launch.
+//! that does not end with exit code 0 stops the launch. That is not enough on
+//! its own: a session opened before the setting changed can start the stopped
+//! service again with what it passes, and a later session would join it. So an
+//! interactive or headless session of a withholding profile also gets the
+//! declared `args` (OpenCode 2: `--standalone`, a server of its own that reads
+//! this launch's environment).
 use super::{CommandResolver, WrapperContext, overrides};
 use crate::{
     process::{Cancellation, ExitOutcome, ProcessPlan, SpawnOptions},
@@ -31,6 +36,15 @@ const RESTART_FAILED: &str = "this subscription profile's setting for passing yo
 pub(super) struct Settle {
     pub folder: PathBuf,
     pub withhold: bool,
+    pub args: Vec<String>,
+}
+
+/// What [`apply`] decided for the launch.
+#[derive(Default)]
+pub(super) struct Applied {
+    /// The restart the launch needs first.
+    pub settle: Option<Settle>,
+    /// Arguments to put in front of the launch's own (the declared `args`).
     pub args: Vec<String>,
 }
 
@@ -55,13 +69,16 @@ fn value_of(entries: &[String], environment: &[String], name: &str) -> Option<St
 /// Adds what the session's profile withholds to `entries` (the provider's own
 /// environment of this launch, the model value included) and its names to
 /// `protect`. Returns the restart the launch needs first, if the version
-/// declares one. An error stops the launch.
+/// declares one, and the arguments that keep an interactive or headless
+/// session of a withholding profile off a service another session started
+/// (the declared `args`, unless the launch's arguments already hold one of
+/// `args_unless`). An error stops the launch.
 pub(super) fn apply(
     context: &WrapperContext<'_>,
     launch: &LaunchPlan,
     entries: &mut Vec<String>,
     protect: &mut Vec<String>,
-) -> io::Result<Option<Settle>> {
+) -> io::Result<Applied> {
     let Some((profile, folder)) = crate::profile::subscriptions::session_profile(
         context.paths,
         context.home_dir,
@@ -69,15 +86,25 @@ pub(super) fn apply(
         &launch.provider,
         context.environment,
     ) else {
-        return Ok(None);
+        return Ok(Applied::default());
     };
     let withhold = profile.withholds_user_context();
     let Some(declared) = &launch.variant_withhold else {
         if withhold && !launch.login_mode {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_WAY));
         }
-        return Ok(None);
+        return Ok(Applied::default());
     };
+    let mut args = Vec::new();
+    if withhold
+        && !launch.login_mode
+        && !declared
+            .args_unless
+            .iter()
+            .any(|flag| crate::profile::version_variant::has_flag(&launch.provider_args, flag))
+    {
+        args = declared.args.clone();
+    }
     if withhold {
         let added = crate::profile::version_variant::withhold_environment(declared, |name| {
             value_of(entries, context.environment, name)
@@ -95,11 +122,14 @@ pub(super) fn apply(
             protect.push(name);
         }
     }
-    Ok((!declared.restart_args.is_empty()).then(|| Settle {
-        folder,
-        withhold,
-        args: declared.restart_args.clone(),
-    }))
+    Ok(Applied {
+        settle: (!declared.restart_args.is_empty()).then(|| Settle {
+            folder,
+            withhold,
+            args: declared.restart_args.clone(),
+        }),
+        args,
+    })
 }
 
 /// The restart command: the provider's executable with the declared

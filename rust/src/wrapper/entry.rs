@@ -506,6 +506,8 @@ async fn launch_version(
 struct ProviderEnvironment {
     entries: Vec<String>,
     settle: Option<withhold::Settle>,
+    /// Arguments to put in front of the launch's own (see `withhold::apply`).
+    args: Vec<String>,
 }
 /// What this launch sets in the provider's own environment: the version
 /// variant's model value and, for a session that runs with a subscription
@@ -544,7 +546,7 @@ fn provider_environment(
                 .map(|(name, value)| format!("{name}={value}")),
         );
     }
-    let settle = withhold::apply(context, launch, &mut out, &mut protect)?;
+    let applied = withhold::apply(context, launch, &mut out, &mut protect)?;
     if !protect.is_empty() {
         out.push(super::launch_payload::protected_names_entry(
             context.environment,
@@ -553,7 +555,8 @@ fn provider_environment(
     }
     Ok(ProviderEnvironment {
         entries: out,
-        settle,
+        settle: applied.settle,
+        args: applied.args,
     })
 }
 /// The effective Hub must already be running. Startup/discovery is owned by the
@@ -616,6 +619,15 @@ pub async fn run_cli(
     let connector = LoopbackConnector::new(port, context.config.token.clone(), write_timeout)?
         .with_local_proof(crate::hub::pin::cli_local_proof(context.config));
     let resolver = CommandResolver::new(context.paths, context.environment, context.cwd);
+    // A version variant's model environment, profile folders and withheld
+    // context go to this provider's own environment only, through the same
+    // path as the session's other values. A withholding profile's arguments go
+    // in front of the launch's own, before the command is described below.
+    let provider_env = provider_environment(&context, &launch)?;
+    if !provider_env.args.is_empty() {
+        let own = std::mem::take(&mut launch.provider_args);
+        launch.provider_args = provider_env.args.iter().cloned().chain(own).collect();
+    }
     // Only describes the launch until registration: `prepare` below resolves
     // the provider again and starts nothing when it cannot be found (U19).
     let command = resolver.describe_provider(
@@ -629,10 +641,6 @@ pub async fn run_cli(
     } else {
         &context.config.hub.terminal_color
     };
-    // A version variant's model environment, profile folders and withheld
-    // context go to this provider's own environment only, through the same
-    // path as the session's other values.
-    let provider_env = provider_environment(&context, &launch)?;
     if let Some(settle) = &provider_env.settle {
         // Before the CLI starts: what it keeps running for the profile must
         // carry the profile's current setting (see `withhold`).

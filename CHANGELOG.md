@@ -52,9 +52,12 @@ Release artifacts are published at
   that hides every skill added to the end of `OPENCODE_CONFIG_CONTENT` (your
   own JSON there is kept), so skills in `.agents` and `.claude` folders above
   the working folder are hidden too, while the working folder's `AGENTS.md` and
-  `CLAUDE.md` are still read. When the switch changes, the profile's OpenCode
-  background server is stopped (`opencode service stop`) before its next launch
-  so the new setting applies. If the rule cannot be added (your
+  `CLAUDE.md` are still read. Such a session (interactive or headless) also
+  starts with `--standalone`, a server of its own, so it never joins a
+  background server that another session of the profile started without the
+  switch. When the switch changes, the profile's OpenCode background server is
+  stopped (`opencode service stop`) before its next launch; a session already
+  open keeps its setting until you close it. If the rule cannot be added (your
   `OPENCODE_CONFIG_CONTENT` is not a JSON object) or the installed OpenCode is
   version 1 or unreadable, such a profile does not start instead of passing
   them.

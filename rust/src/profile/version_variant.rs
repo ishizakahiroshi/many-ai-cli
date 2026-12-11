@@ -150,7 +150,7 @@ pub fn launch(
 
 /// Whether the user's own arguments hold `flag`, as written or as
 /// `<flag>=<value>`.
-fn has_flag(user_args: &[String], flag: &str) -> bool {
+pub fn has_flag(user_args: &[String], flag: &str) -> bool {
     user_args.iter().any(|arg| {
         arg == flag
             || arg
