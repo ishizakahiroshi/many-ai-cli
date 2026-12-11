@@ -40,6 +40,26 @@ pub(crate) fn loopback_peer_is_own(peer_port: u16, server_port: u16) -> io::Resu
     imp::peer_is_own(peer_port, server_port)
 }
 
+/// Whether the loopback connection that comes from `peer_port` to this
+/// process's `server_port` was opened by root. On Linux `tailscaled` runs as
+/// root, so this is how the Hub tells a request `tailscale serve` forwarded
+/// (whose identity headers Tailscale sets after removing any the client sent)
+/// from one another local user made with the same headers. Other systems
+/// answer `false`: there the Hub does not take Tailscale's identity.
+pub(crate) fn loopback_peer_is_superuser(peer_port: u16, server_port: u16) -> io::Result<bool> {
+    if peer_port == 0 || server_port == 0 {
+        return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        imp::peer_is_superuser(peer_port, server_port)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
 /// [`loopback_listener_is_own`] for callers that must not send anything when
 /// the answer is unknown.
 pub(crate) fn require_own_loopback_listener(port: u16) -> io::Result<()> {
@@ -415,6 +435,10 @@ mod imp {
         Ok(all_own(uids(|text| {
             super::proc_net::peers(text, peer_port, server_port)
         })?))
+    }
+    pub(super) fn peer_is_superuser(peer_port: u16, server_port: u16) -> io::Result<bool> {
+        let uids = uids(|text| super::proc_net::peers(text, peer_port, server_port))?;
+        Ok(!uids.is_empty() && uids.iter().all(|uid| *uid == 0))
     }
 }
 

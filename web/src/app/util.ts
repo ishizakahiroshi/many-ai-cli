@@ -190,9 +190,31 @@ if (token) {
   void refreshAssetTicket();
   setInterval(() => { void refreshAssetTicket(); }, 60 * 60 * 1000);
 } else {
-  fetch('/api/auth/status', { credentials: 'same-origin' })
-    .then((res) => { if (res.status === 401) showSignedOut(); })
-    .catch(() => { /* Hub に届かないときは接続の表示に任せる */ });
+  void signInOrShowSignedOut();
+}
+
+// token を持たずに開いたとき、tailscale serve 経由で、Hub の設定（hub.tailscale_logins）が
+// 許した Tailscale のアカウントの端末なら、Hub が token を渡す（判定は Hub の pin::tailscale）。
+// 渡されたら置き場へ入れて読み直す。渡されなければ、今までどおり未サインインの案内を出す。
+async function signInOrShowSignedOut(): Promise<void> {
+  try {
+    const res = await fetch('/api/auth/tailscale', { method: 'POST', credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      if (typeof data?.token === 'string' && data.token) {
+        loadToken(data.token, tokenTabOnly, tokenStores);
+        // 置けたかを読み直して確かめる。置けないブラウザで読み直すと、同じ所を回り続けるため。
+        if (loadToken('', tokenTabOnly, tokenStores) === data.token) {
+          location.reload();
+          return;
+        }
+      }
+    }
+  } catch (_) { /* 渡されなければ下の確かめへ進む */ }
+  try {
+    const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+    if (res.status === 401) showSignedOut();
+  } catch (_) { /* Hub に届かないときは接続の表示に任せる */ }
 }
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.
