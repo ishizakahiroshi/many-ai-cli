@@ -16,6 +16,9 @@ export type ProviderDeclaration = {
   builtin?: boolean;
   // 'pty'（既定）か 'acp'。acp は人が直接操作する接続で、自動の経路からは使えない。
   connection?: string;
+  // 人だけが動かす AI か（acp、または human_only と宣言した端末の AI）。子・relay・定期実行の
+  // 選択肢に出さない。端末の AI は、画面の起動からは起動できる。
+  human_only?: boolean;
   presentation?: {
     icon_text?: string;
     color?: string;
@@ -84,12 +87,15 @@ export function hasProviderDeclarations(): boolean {
 export function declaredProviderIds(options?: {
   includeDisabled?: boolean;
   includeAcp?: boolean;
+  // false なら、人だけが動かす AI（acp も含む）を除く。子・relay・定期実行の選択肢用。
+  includeHumanOnly?: boolean;
   // 'hub'（Hub が送った順のまま）か 'order'（presentation.order の順・既定）。
   sort?: 'hub' | 'order';
 }): string[] {
   const list = Array.from(declarations.values()).filter((entry) => (
     (options?.includeDisabled || entry.enabled !== false)
     && (options?.includeAcp !== false || entry.connection !== 'acp')
+    && (options?.includeHumanOnly !== false || !isHumanOnlyEntry(entry))
   ));
   const rank = (entry: ProviderDeclaration): number => {
     const order = entry.presentation?.order;
@@ -206,4 +212,15 @@ export function providerContextLimit(id: unknown): number {
 // 'pty' の AI CLI か。acp は人が直接操作する別の接続（自動の経路からは使えない）。
 export function providerIsAcp(id: unknown): boolean {
   return providerDeclaration(id)?.connection === 'acp';
+}
+
+function isHumanOnlyEntry(entry: ProviderDeclaration): boolean {
+  return entry.human_only === true || entry.connection === 'acp';
+}
+
+// 人だけが動かす AI か（acp、または human_only と宣言した端末の AI）。子・relay・定期実行・
+// 引き継ぎには使えない（Hub も断る）。端末の AI は、画面の起動の選択肢には出す。
+export function providerIsHumanOnly(id: unknown): boolean {
+  const declaration = providerDeclaration(id);
+  return !!declaration && isHumanOnlyEntry(declaration);
 }
