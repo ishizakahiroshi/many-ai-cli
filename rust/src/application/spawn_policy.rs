@@ -241,11 +241,12 @@ impl SpawnLaunchPolicy for ConfigSpawnLaunchPolicy {
             (Vec::new(), None)
         } else {
             self.subscriptions
-                .launch(
+                .launch_for(
                     &cfg,
                     &spec.provider,
                     &spec.subscription_profile_id,
                     base_environment,
+                    spec.subscription_login,
                 )
                 .map_err(|error| policy_failure(PolicyFailureStage::Subscription, error))?
         };

@@ -516,3 +516,108 @@ fn relative_filesystem_inputs_are_resolved_before_trial_root_validation() {
         Path::new("../../profile/config.toml")
     );
 }
+
+#[test]
+fn login_runs_without_the_required_settings_and_a_consented_copy_unblocks_launch() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("codex".into(), vec![profile("main")]);
+    let defaults = home.join(".codex");
+    std::fs::create_dir(&defaults).unwrap();
+    std::fs::write(
+        defaults.join("config.toml"),
+        "model = 'gpt-5.1-codex'\nsandbox_mode = 'workspace-write'\n\
+         [shell_environment_policy.set]\nSYNTHETIC_NAME = 'synthetic-private-value'\n\
+         [windows]\nsandbox = 'elevated'\nagent_shell = 'powershell'\n\
+         [[hooks.PreToolUse]]\nmatcher = 'synthetic'\n\
+         [mcp_servers.synthetic]\ncommand = 'synthetic-server'\n",
+    )
+    .unwrap();
+    let launcher = SubscriptionLauncher::new(paths.clone(), home, paths.root().into());
+    let entry = profile("main");
+    let config = paths
+        .resource(Resource::Subscriptions)
+        .join("codex/main/config.toml");
+
+    // The same order as the screen: log in first, then copy, then start.
+    assert!(launcher.launch(&cfg, "codex", "main", &[]).is_err());
+    launcher
+        .launch_for(&cfg, "codex", "main", &[], true)
+        .unwrap();
+    assert!(!config.exists());
+
+    let missing = launcher
+        .policy_settings("codex", &entry, &[], false)
+        .unwrap();
+    assert!(missing.contains(&"shell_environment_policy.set.SYNTHETIC_NAME".to_owned()));
+    assert!(missing.contains(&"hooks.PreToolUse".to_owned()));
+    assert!(missing.iter().all(|name| !name.contains("private-value")));
+    assert!(!config.exists(), "listing the names must not write");
+
+    launcher
+        .policy_settings("codex", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "codex", "main", &[]).unwrap();
+    let copied = std::fs::read_to_string(&config).unwrap();
+    assert!(copied.contains("synthetic-private-value"));
+    assert!(copied.contains("gpt-5.1-codex"));
+    assert!(!copied.contains("synthetic-server"));
+    assert!(
+        launcher
+            .policy_settings("codex", &entry, &[], false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A later change of the default blocks launch until copied again, and the
+    // profile's own settings survive that copy.
+    std::fs::write(&config, format!("profile_only = true\n{copied}")).unwrap();
+    let changed = std::fs::read_to_string(defaults.join("config.toml"))
+        .unwrap()
+        .replace("synthetic-private-value", "synthetic-new-value");
+    std::fs::write(defaults.join("config.toml"), changed).unwrap();
+    assert!(launcher.launch(&cfg, "codex", "main", &[]).is_err());
+    launcher
+        .policy_settings("codex", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "codex", "main", &[]).unwrap();
+    let resynced = std::fs::read_to_string(&config).unwrap();
+    assert!(resynced.contains("profile_only = true"));
+    assert!(resynced.contains("synthetic-new-value"));
+}
+
+#[test]
+fn claude_login_and_consented_copy_follow_the_same_rule() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("claude".into(), vec![profile("main")]);
+    let defaults = home.join(".claude");
+    std::fs::create_dir_all(&defaults).unwrap();
+    std::fs::write(
+        defaults.join("settings.json"),
+        r#"{"permissions":{"allow":["Bash(synthetic-grant)"],"deny":["Bash(synthetic-private *)"]}}"#,
+    )
+    .unwrap();
+    let launcher = SubscriptionLauncher::new(paths.clone(), home, paths.root().into());
+    let entry = profile("main");
+    assert!(launcher.launch(&cfg, "claude", "main", &[]).is_err());
+    launcher
+        .launch_for(&cfg, "claude", "main", &[], true)
+        .unwrap();
+    let missing = launcher
+        .policy_settings("claude", &entry, &[], false)
+        .unwrap();
+    assert_eq!(missing, vec!["permissions.deny".to_owned()]);
+    launcher
+        .policy_settings("claude", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "claude", "main", &[]).unwrap();
+    let copied = std::fs::read_to_string(
+        paths
+            .resource(Resource::Subscriptions)
+            .join("claude/main/settings.json"),
+    )
+    .unwrap();
+    assert!(copied.contains("synthetic-private"));
+    assert!(!copied.contains("synthetic-grant"));
+}

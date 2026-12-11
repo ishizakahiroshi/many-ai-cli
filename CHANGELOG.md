@@ -19,6 +19,12 @@ Release artifacts are published at
 
 ### Fixed
 
+- A subscription profile added from the dashboard can now sign in even when your
+  default settings define permission, sandbox or environment policy. Before,
+  such a profile could not even open its login session, and the screen still
+  said it was ready. The row now shows "Not signed in" and "Safety settings
+  missing", and **Copy from default settings** copies the missing settings after
+  you confirm their names. A failed login also shows its reason on the row.
 - When signing in to a subscription profile failed to open its login session,
   the error always said the wrapper did not register. It now says which way it
   failed: the launch failed (with the reason the launcher gave), the session

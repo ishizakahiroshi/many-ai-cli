@@ -20,6 +20,7 @@ struct Body {
     browser_use: Option<String>,
     delete_credentials: bool,
     session_id: i64,
+    apply: bool,
     cwd: String,
 }
 pub struct SubscriptionHttp {
@@ -51,7 +52,10 @@ impl SubscriptionHttp {
         }
         let current_action = action(&r.path);
         if r.path.starts_with("/api/subscriptions/")
-            && !matches!(current_action, "update" | "remove" | "test" | "login")
+            && !matches!(
+                current_action,
+                "update" | "remove" | "test" | "login" | "policy"
+            )
         {
             return Some(Response::error(404, "not_found", "not found"));
         }
@@ -80,6 +84,13 @@ impl SubscriptionHttp {
                 &body.provider,
                 &body.id,
                 body.delete_credentials,
+            )));
+        }
+        if current_action == "policy" {
+            return Some(result(self.service.policy(
+                &body.provider,
+                &body.id,
+                body.apply,
             )));
         }
         let permit = match self.service.effect_permit() {
@@ -137,7 +148,10 @@ pub fn methods(path: &str) -> Option<&'static [&'static str]> {
         "/api/subscription-usage/refresh" => Some(&["POST"]),
         "/api/subscription-usage/probe" => Some(&["POST", "DELETE"]),
         _ if path.starts_with("/api/subscriptions/") => Some(
-            if matches!(action(path), "update" | "remove" | "test" | "login") {
+            if matches!(
+                action(path),
+                "update" | "remove" | "test" | "login" | "policy"
+            ) {
                 &["POST"]
             } else {
                 &["GET", "POST"]
@@ -223,6 +237,23 @@ fn decode(r: &Request, action: &str) -> Result<Body, serde_json::Error> {
             },
         ],
     }];
+    const POLICY: &[Schema] = &[Schema {
+        name: "SubscriptionRequest",
+        fields: &[
+            Field {
+                name: "provider",
+                kind: "string",
+            },
+            Field {
+                name: "id",
+                kind: "string",
+            },
+            Field {
+                name: "apply",
+                kind: "bool",
+            },
+        ],
+    }];
     const ID: &[Schema] = &[Schema {
         name: "SubscriptionRequest",
         fields: &[
@@ -262,6 +293,7 @@ fn decode(r: &Request, action: &str) -> Result<Body, serde_json::Error> {
             "update" => UPDATE,
             "remove" => REMOVE,
             "login" => LOGIN,
+            "policy" => POLICY,
             _ => ID,
         }
     };

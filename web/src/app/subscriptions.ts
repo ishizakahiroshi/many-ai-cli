@@ -22,6 +22,8 @@ export interface SubscriptionProfileEntry {
   profile_dir?: string;
   exists: boolean;
   issue?: string;
+  /** この契約に足りない安全設定の項目名（値は来ない）。 */
+  policy_missing?: string[];
   /** 同じアカウントでログインしている他の契約の表示名。アカウントの値そのものは来ない。 */
   same_account_as?: string[];
 }
@@ -53,6 +55,8 @@ function readmeSecurityUrl(): string {
 }
 
 let cachedProviders: SubscriptionProviderEntry[] = [];
+/** ログインしていないと確認できた契約（"provider/id"）。 */
+let loggedOut = new Set<string>();
 let loadPromise: Promise<SubscriptionProviderEntry[]> | null = null;
 const changeListeners = new Set<() => void>();
 
@@ -141,7 +145,11 @@ function sameAccountNames(p: SubscriptionProfileEntry): string {
 function statusText(p: SubscriptionProfileEntry): string {
   if (p.issue) return p.issue;
   if (!p.enabled) return t('subs_status_disabled');
-  if (!p.exists) return t('subs_status_needs_login');
+  const missing = p.policy_missing?.length ? t('subs_status_policy_missing') : '';
+  if (!p.exists || loggedOut.has(`${p.provider}/${p.id}`)) {
+    return missing ? `${t('subs_status_needs_login')}・${missing}` : t('subs_status_needs_login');
+  }
+  if (missing) return missing;
   const base = p.plan ? t('subs_status_ready_plan', { plan: p.plan }) : t('subs_status_ready');
   const names = sameAccountNames(p);
   // 別の契約として並べたのに実際は同じアカウント、という取り違えを見えるようにする。
@@ -191,6 +199,9 @@ function renderList(): void {
         browserUseControl(p) +
         `<span class="subs-status${sameAccountNames(p) ? ' subs-status--warn' : ''}">${escapeHtml(statusText(p))}</span>` +
         `<div class="subs-actions">` +
+        (p.policy_missing?.length
+          ? `<button type="button" class="ui-button ui-button--primary ui-button--compact settings-inline-btn subs-policy">${escapeHtml(t('subs_policy_copy'))}</button>`
+          : '') +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-login">${escapeHtml(t('subs_login'))}</button>` +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-test">${escapeHtml(t('subs_test'))}</button>` +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-toggle">${escapeHtml(p.enabled ? t('subs_disable') : t('subs_enable'))}</button>` +
@@ -400,6 +411,63 @@ async function removeProfile(btn: HTMLElement): Promise<void> {
   await postAndRefresh('/api/subscriptions/remove', { ...ctx, delete_credentials: alsoDelete }, btn, 'subs_remove_failed');
 }
 
+/** ログインの有無は CLI への問い合わせで分かるので、一覧のあとから反映する。 */
+async function refreshLoginState(retries = 3): Promise<void> {
+  try {
+    const res = await subsApi('/api/subscription-usage');
+    if (!res.ok) return;
+    const data = await res.json() as {
+      providers?: { provider: string; profiles?: { id: string; auth_status?: string; auth_checking?: boolean }[] }[];
+    };
+    const next = new Set<string>();
+    let checking = false;
+    for (const entry of data.providers || []) {
+      for (const p of entry.profiles || []) {
+        if (p.auth_status === 'login_required') next.add(`${entry.provider}/${p.id}`);
+        if (p.auth_checking) checking = true;
+      }
+    }
+    const changed = next.size !== loggedOut.size || [...next].some((key) => !loggedOut.has(key));
+    loggedOut = next;
+    // 名前の入力中に描き直すと入力が消えるので、そのときは次の描画に任せる。
+    if (changed && !document.getElementById('subs-list')?.contains(document.activeElement)) renderList();
+    if (checking && retries > 0) setTimeout(() => { void refreshLoginState(retries - 1); }, 2500);
+  } catch (_) { /* 分からないときは今の表示のまま */ }
+}
+
+/** 足りない安全設定の項目名を見せ、承認されたら普段の設定から写す。 */
+async function copyPolicy(btn: HTMLButtonElement): Promise<void> {
+  const ctx = rowContext(btn);
+  if (!ctx) return;
+  const names = cachedProviders.find((p) => p.provider === ctx.provider)
+    ?.profiles.find((p) => p.id === ctx.id)?.policy_missing || [];
+  const ok = await appConfirm({
+    action: 'copy',
+    title: t('subs_policy_copy'),
+    message: t('subs_policy_confirm_message', { items: names.join(', ') }),
+    kind: 'warn',
+  });
+  if (!ok) return;
+  btn.disabled = true;
+  try {
+    const res = await subsApi('/api/subscriptions/policy', jsonInit({ ...ctx, apply: true }));
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({} as { detail?: string }));
+      setError(detail.detail || t('subs_policy_failed'));
+      showToast(t('subs_policy_failed'), btn);
+      return;
+    }
+    setError('');
+    showToast(t('subs_policy_copied'), btn);
+    await loadSubscriptions(true);
+    renderList();
+  } catch (_) {
+    showToast(t('subs_policy_failed'), btn);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function testProfile(btn: HTMLButtonElement): Promise<void> {
   const ctx = rowContext(btn);
   if (!ctx) return;
@@ -442,6 +510,9 @@ async function loginProfile(btn: HTMLButtonElement): Promise<void> {
       const detail = await res.json().catch(() => ({} as { detail?: string }));
       const message = (detail && typeof detail.detail === 'string' && detail.detail) ? detail.detail : t('subs_login_failed');
       setError(message);
+      // 下の欄は画面の外になりやすいので、押した行にも理由を出す。
+      const rowStatus = btn.closest('.subs-row')?.querySelector('.subs-status');
+      if (rowStatus) rowStatus.textContent = `${t('subs_login_failed')}: ${message}`;
       showToast(t('subs_login_failed'), btn);
       return;
     }
@@ -462,6 +533,7 @@ export function initSubscriptions(): void {
     const target = e.target as HTMLElement | null;
     if (!target) return;
     e.stopPropagation();
+    if (target.classList.contains('subs-policy')) { void copyPolicy(target as HTMLButtonElement); return; }
     if (target.classList.contains('subs-add-btn')) { void addProfile(target); return; }
     if (target.classList.contains('subs-test')) { void testProfile(target as HTMLButtonElement); return; }
     if (target.classList.contains('subs-login')) { void loginProfile(target as HTMLButtonElement); return; }
@@ -491,7 +563,7 @@ export function initSubscriptions(): void {
 
   // 設定パネルを開いたときに取り直す。spawn パネル側も起動時に 1 回読む。
   document.getElementById('settings-btn')?.addEventListener('click', () => {
-    void loadSubscriptions(true).then(renderList);
+    void loadSubscriptions(true).then(() => { renderList(); void refreshLoginState(); });
   });
 
   // 初回描画が i18n 辞書のロードより先に走ると、ラベルが翻訳キーのまま出る。

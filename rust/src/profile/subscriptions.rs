@@ -80,6 +80,46 @@ impl SubscriptionLauncher {
             &directory,
             profile,
             &self.codex_plugin_installer,
+            false,
+        )
+    }
+    /// Names of the required safety settings the profile lacks. With `write`,
+    /// copies them from the default settings and returns what was copied.
+    pub fn policy_settings(
+        &self,
+        provider: &str,
+        profile: &config::SubscriptionProfile,
+        base_environment: &[String],
+        write: bool,
+    ) -> io::Result<Vec<String>> {
+        if adapter(provider).is_none() {
+            return Err(invalid("provider does not support subscription profiles"));
+        }
+        let path = config::resolve_subscription_profile_dir(
+            &self.paths,
+            provider,
+            profile,
+            Some(&self.home),
+        )
+        .map_err(|_| invalid("invalid subscription profile directory"))?;
+        check_path(&self.paths, &path)?;
+        let destination = existing_target(&path);
+        let directory = if write {
+            Some(Dir::open_or_create_private(&destination)?)
+        } else if destination.is_dir() {
+            Some(Dir::open(&destination)?)
+        } else {
+            None
+        };
+        seed::policy(
+            &self.paths,
+            &self.home,
+            &self.hub_cwd,
+            base_environment,
+            provider,
+            directory.as_ref(),
+            profile,
+            write,
         )
     }
     pub fn launch(
@@ -88,6 +128,17 @@ impl SubscriptionLauncher {
         provider: &str,
         raw_id: &str,
         base_environment: &[String],
+    ) -> io::Result<(Vec<String>, Option<SeedNotice>)> {
+        self.launch_for(cfg, provider, raw_id, base_environment, false)
+    }
+    /// `login` marks the vendor's own login command (see `seed::run`).
+    pub fn launch_for(
+        &self,
+        cfg: &Config,
+        provider: &str,
+        raw_id: &str,
+        base_environment: &[String],
+        login: bool,
     ) -> io::Result<(Vec<String>, Option<SeedNotice>)> {
         let mut id = config::normalize_subscription_id(raw_id);
         if id.is_empty() {
@@ -136,6 +187,7 @@ impl SubscriptionLauncher {
             &directory,
             &profile,
             &self.codex_plugin_installer,
+            login,
         )?;
         Ok((
             vec![

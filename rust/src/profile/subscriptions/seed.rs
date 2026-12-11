@@ -4,7 +4,10 @@ use crate::{
     files::safe_fs::Dir,
     profile::{
         persistence::seed_codex,
-        seed::{SettingsFormat, SyncOptions, merge_toml_preferences},
+        seed::{
+            SeedError, SettingsFormat, SyncOptions, codex_policy, fill_toml_gaps,
+            merge_toml_preferences,
+        },
     },
 };
 use serde_json::value::RawValue;
@@ -269,6 +272,163 @@ pub fn sync_drift(
     changed.sort();
     Ok((added, changed))
 }
+fn json_names(prefix: String, value: &serde_json::Value, out: &mut Vec<String>) {
+    match value.as_object().filter(|fields| !fields.is_empty()) {
+        Some(fields) => {
+            for (key, child) in fields {
+                json_names(format!("{prefix}.{key}"), child, out);
+            }
+        }
+        None => out.push(prefix),
+    }
+}
+fn merge_required(current: &mut serde_json::Value, required: &serde_json::Value) {
+    match (current.as_object_mut(), required.as_object()) {
+        // Extra profile-local members stay; required ones take the default's value.
+        (Some(current), Some(required)) => {
+            for (key, value) in required {
+                current.insert(key.clone(), value.clone());
+            }
+        }
+        _ => *current = required.clone(),
+    }
+}
+/// Compares the profile's settings file with the default one and returns the
+/// names of the required settings it lacks. With `write`, copies exactly those
+/// settings: only a person who has seen the names asks for that.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn policy(
+    paths: &RuntimePaths,
+    home: &Path,
+    hub_cwd: &Path,
+    environment: &[String],
+    provider: &str,
+    destination: Option<&Dir>,
+    profile: &SubscriptionProfile,
+    write: bool,
+) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in entries(paths, home, hub_cwd, environment, provider)? {
+        if !matches!(entry.kind, Kind::Json | Kind::Toml | Kind::Codex) {
+            continue;
+        }
+        check_path(paths, &entry.source)?;
+        match std::fs::symlink_metadata(&entry.source) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        let source = read(&entry.source)?;
+        let existing = match destination.map(|dir| dir.read(entry.dest, LIMIT + 1)) {
+            Some(Ok(data)) if data.len() > LIMIT => {
+                return Err(invalid("profile settings exceeds size limit"));
+            }
+            Some(Ok(data)) => Some(data),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => None,
+        };
+        let sync = profile.settings_sync != Some(false);
+        let data = match entry.kind {
+            Kind::Json => {
+                type Object = BTreeMap<String, Box<RawValue>>;
+                let mut current = match &existing {
+                    Some(data) => serde_json::from_slice::<Option<Object>>(data)
+                        .map_err(|_| invalid("profile settings is not a JSON object"))?
+                        .unwrap_or_default(),
+                    None => Object::new(),
+                };
+                let owned = owned(profile, CLAUDE_STATE);
+                let (defaults, gaps) = claude_policy(&source, &current, |key| {
+                    existing.is_some() && (!sync || owned.contains(key))
+                })?;
+                for (key, value) in &gaps {
+                    json_names(key.clone(), value, &mut names);
+                }
+                if !write || gaps.is_empty() {
+                    continue;
+                }
+                let encode = |value: &serde_json::Value| {
+                    serde_json::value::to_raw_value(value)
+                        .map_err(|_| invalid("cannot encode profile setting"))
+                };
+                if existing.is_none() {
+                    for (key, value) in &defaults {
+                        current.insert(key.clone(), encode(value)?);
+                    }
+                }
+                for (key, required) in &gaps {
+                    let mut value = current
+                        .get(key)
+                        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+                        .unwrap_or(serde_json::Value::Null);
+                    merge_required(&mut value, required);
+                    current.insert(key.clone(), encode(&value)?);
+                }
+                let mut bytes = serde_json::to_vec_pretty(&current)
+                    .map_err(|_| invalid("cannot encode profile settings"))?;
+                bytes.push(b'\n');
+                bytes
+            }
+            Kind::Codex | Kind::Toml => {
+                let source = std::str::from_utf8(&source)
+                    .map_err(|_| invalid("default settings is not UTF-8"))?;
+                let current = existing
+                    .as_deref()
+                    .map(std::str::from_utf8)
+                    .transpose()
+                    .map_err(|_| invalid("profile settings is not UTF-8"))?;
+                let (gaps, mut document) = if matches!(entry.kind, Kind::Codex) {
+                    let options = SyncOptions {
+                        enabled: sync,
+                        profile_owned_keys: profile.profile_owned_keys.clone(),
+                        default_wins_keys: profile.default_wins_keys.clone(),
+                    };
+                    codex_policy(source, current, &options).map_err(io::Error::other)?
+                } else {
+                    let parse = |data: &str| {
+                        data.parse::<DocumentMut>()
+                            .map_err(|_| invalid("settings is not a TOML document"))
+                    };
+                    let source = parse(source)?;
+                    let defaults = SettingsFormat::Grok.toml_defaults(&source);
+                    let document = parse(current.unwrap_or(""))?;
+                    let owned = owned(profile, &["cli", "ui"]);
+                    let gaps = SettingsFormat::Grok.toml_policy_gaps(
+                        &source,
+                        &document,
+                        &defaults,
+                        |key| current.is_some() && (!sync || owned.contains(key)),
+                    );
+                    let base = if current.is_some() {
+                        document
+                    } else {
+                        defaults
+                    };
+                    (gaps, base)
+                };
+                names.extend(gaps.iter().flat_map(|gap| gap.names()));
+                if !write || gaps.is_empty() {
+                    continue;
+                }
+                fill_toml_gaps(&mut document, &gaps);
+                document.to_string().into_bytes()
+            }
+            _ => continue,
+        };
+        let Some(destination) = destination else {
+            return Err(invalid("profile directory is missing"));
+        };
+        if existing.is_some() {
+            destination.replace(entry.dest, &data, 0o600)?;
+        } else {
+            destination.create_new(entry.dest, &data, 0o600)?;
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 // Both callers hand over the launcher's fields one by one; a parameter struct
 // would only rename them.
 #[allow(clippy::too_many_arguments)]
@@ -281,6 +441,7 @@ pub(super) fn run(
     destination: &Dir,
     profile: &SubscriptionProfile,
     codex_plugin_installer: &std::sync::Arc<super::codex_browser::Installer>,
+    login: bool,
 ) -> io::Result<SeedNotice> {
     let mut notice = SeedNotice::default();
     for entry in entries(paths, home, hub_cwd, environment, provider)? {
@@ -298,6 +459,15 @@ pub(super) fn run(
         let result = apply(&entry, destination, profile, exists);
         match result {
             Ok(None) => {}
+            // A login runs only the vendor's login command, no tools, so a
+            // missing safety setting must not stop it. Nothing is written.
+            Err(error)
+                if login
+                    && error.get_ref().and_then(|e| e.downcast_ref::<SeedError>())
+                        == Some(&SeedError::LocalPolicyRequired) =>
+            {
+                notice.failed.push(entry.dest.into());
+            }
             Ok(Some((degraded, changed))) => {
                 if exists {
                     notice.synced.extend(changed);
@@ -470,10 +640,25 @@ fn claude_defaults(
     existing: &BTreeMap<String, Box<RawValue>>,
     keep_local: impl Fn(&str) -> bool,
 ) -> io::Result<BTreeMap<String, serde_json::Value>> {
+    let (defaults, gaps) = claude_policy(data, existing, keep_local)?;
+    if gaps.is_empty() {
+        Ok(defaults)
+    } else {
+        Err(io::Error::other(SeedError::LocalPolicyRequired))
+    }
+}
+type JsonSettings = BTreeMap<String, serde_json::Value>;
+/// The portable preferences, and every required setting the profile lacks.
+fn claude_policy(
+    data: &[u8],
+    existing: &BTreeMap<String, Box<RawValue>>,
+    keep_local: impl Fn(&str) -> bool,
+) -> io::Result<(JsonSettings, JsonSettings)> {
+    let mut gaps = BTreeMap::new();
     let input = serde_json::from_slice::<Option<BTreeMap<String, Box<RawValue>>>>(data)
         .map_err(|_| invalid("default settings is not a JSON object"))?
         .unwrap_or_default();
-    let required_local = || io::Error::other(crate::profile::seed::SeedError::LocalPolicyRequired);
+    let required_local = || io::Error::other(SeedError::LocalPolicyRequired);
     let mut defaults = BTreeMap::new();
     for (key, raw) in input {
         use serde_json::Value;
@@ -586,12 +771,12 @@ fn claude_defaults(
                 _ => local == required,
             };
             if !matches {
-                return Err(required_local());
+                gaps.insert(key, required);
             }
         } else if portable {
             defaults.insert(key, required);
         } else {
-            return Err(required_local());
+            gaps.insert(key, required);
         }
     }
     for (key, value) in &defaults {
@@ -614,11 +799,11 @@ fn claude_defaults(
                     == Some(value)
             })
         {
-            return Err(required_local());
+            gaps.insert(key.clone(), value.clone());
         }
     }
     defaults.retain(|key, _| !keep_local(key));
-    Ok(defaults)
+    Ok((defaults, gaps))
 }
 fn merge_json(
     defaults: &[u8],

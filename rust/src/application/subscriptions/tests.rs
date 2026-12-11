@@ -113,7 +113,7 @@ async fn profile_add_keeps_its_directory_for_required_local_policy_and_rechecks_
         .add("codex", "test", "test")
         .unwrap_or_else(|e| panic!("{}", e.detail));
     let row = &list["providers"][1]["profiles"][0];
-    assert!(row["issue"].as_str().unwrap().contains("security policy"));
+    assert!(!row["policy_missing"].as_array().unwrap().is_empty());
     let folder = PathBuf::from(row["profile_dir"].as_str().unwrap());
     let mut cfg = f.service.config.snapshot().unwrap().config;
     cfg.subscriptions.get_mut("codex").unwrap()[0].settings_sync = Some(false);

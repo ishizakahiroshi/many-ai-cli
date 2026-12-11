@@ -133,6 +133,21 @@ impl SubscriptionService {
             path,
         }))
     }
+    /// Names (never values) of the safety settings this profile lacks; with
+    /// `apply`, copies them from the default settings after the person agreed.
+    pub fn policy(&self, provider: &str, raw: &str, apply: bool) -> Result<Value, ServiceError> {
+        let provider = provider.trim();
+        let resolved = self
+            .resolve(provider, raw)?
+            .ok_or_else(|| ServiceError::bad("subscription id is required"))?;
+        let names = self
+            .launcher
+            .policy_settings(provider, &resolved.profile, &self.environment, apply)
+            .map_err(|error| {
+                ServiceError::new(500, "policy_error", format!("safety settings: {error}"))
+            })?;
+        Ok(json!({"ok":true,"applied":apply,"settings":names}))
+    }
     pub fn list(&self) -> Result<Value, ServiceError> {
         let cfg = self.config.snapshot().map_err(save_error)?.config;
         Ok(
@@ -152,7 +167,7 @@ impl SubscriptionService {
    if !profile.plan.is_empty(){row["plan"]=profile.plan.clone().into();}
    if let Some(browser_use)=profile.browser_use{row["browser_use"]=(if browser_use{"yes"}else{"no"}).into();}
     let issue=if let Err(error)=config::validate_subscription_provider(&provider){Some(error.to_string())}else if let Err(error)=config::validate_subscription_id(&id){row["id"]=profile.id.clone().into();Some(error.to_string())}else if !seen.insert(id.clone()){Some(format!("duplicate profile id {}",crate::proto::go_quote::quote(&id)))}else{match config::resolve_subscription_profile_dir(&self.paths,&provider,profile,Some(&self.home)){Ok(path)=>{row["profile_dir"]=path.to_string_lossy().into_owned().into();row["exists"]=path.is_dir().into();None},Err(error)=>Some(error.to_string())}};
-    if let Some(issue)=issue{row["issue"]=issue.into();}entries.push(row);
+    if let Some(issue)=issue{row["issue"]=issue.into();}else if cli::env_key(&provider).is_some()&&let Ok(missing)=self.launcher.policy_settings(&provider,profile,&self.environment,false)&&!missing.is_empty(){row["policy_missing"]=missing.into();}entries.push(row);
    }self.usage.mark_same_account(&provider,&mut entries);section["profiles"]=entries.into();section}).collect()
     }
     pub fn add(&self, provider: &str, raw_id: &str, name: &str) -> Result<Value, ServiceError> {
@@ -224,49 +239,32 @@ impl SubscriptionService {
                 Err(error) => return Err(save_error(error)),
             }
         };
-        // A policy that needs provisioning is a usable registration: the
-        // person needs its stable directory to install the local policy.
-        // Every launch checks the policy again before returning a child env.
-        let setup =
-            match self
-                .launcher
-                .seed_existing_profile(provider, &reserved, &self.environment)
-            {
-                Ok(_) => None,
-                Err(error)
-                    if error
-                        .get_ref()
-                        .and_then(|e| e.downcast_ref::<crate::profile::seed::SeedError>())
-                        == Some(&crate::profile::seed::SeedError::LocalPolicyRequired) =>
-                {
-                    Some(error.to_string())
-                }
-                Err(error) => {
-                    self.rollback_add(provider, &reserved);
-                    return Err(ServiceError::new(
-                        500,
-                        "profile_dir_error",
-                        format!("create profile dir: {error}"),
-                    ));
-                }
-            };
+        // A missing safety setting still leaves a usable registration: `list`
+        // reports it and the person can copy it from the screen.
+        match self
+            .launcher
+            .seed_existing_profile(provider, &reserved, &self.environment)
+        {
+            Ok(_) => {}
+            Err(error)
+                if error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<crate::profile::seed::SeedError>())
+                    == Some(&crate::profile::seed::SeedError::LocalPolicyRequired) => {}
+            Err(error) => {
+                self.rollback_add(provider, &reserved);
+                return Err(ServiceError::new(
+                    500,
+                    "profile_dir_error",
+                    format!("create profile dir: {error}"),
+                ));
+            }
+        }
         if let Err(error) = self.persist_current() {
             self.rollback_add(provider, &reserved);
             return Err(error);
         }
-        let mut list = self.list()?;
-        if let Some(reason) = setup
-            && let Some(row) = list["providers"]
-                .as_array_mut()
-                .into_iter()
-                .flatten()
-                .find(|group| group["provider"] == provider)
-                .and_then(|group| group["profiles"].as_array_mut())
-                .and_then(|rows| rows.iter_mut().find(|row| row["id"] == reserved.id))
-        {
-            row["issue"] = reason.into();
-        }
-        Ok(list)
+        self.list()
     }
     fn rollback_add(&self, provider: &str, reserved: &SubscriptionProfile) {
         loop {

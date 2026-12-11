@@ -207,7 +207,7 @@ This is **not an API key router**. It does not pool metered API keys to make req
 
 - **Only recognized preference names and values are synchronized.** Examples include supported models, Claude's theme and Codex's approval policy. Configure MCP servers, HTTP headers, environment variables, credential helpers, custom hooks and workspace trust in each profile. Older versions could copy these settings, including credentials written directly in them. Review existing profiles and rotate any key shared with an unintended account.
 - Values are copied from parsed settings. Comments in the default settings file are excluded.
-- If the default defines a security policy that the Hub cannot safely copy, the profile status reports the problem and launch waits until the same policy is configured in the profile. This check also runs with `settings_sync: false`.
+- Permission limits, sandbox settings, environment settings and similar policy are not copied automatically. A profile that lacks them shows "Safety settings missing"; **Copy from default settings** lists the setting names (never values) and copies them once you confirm. Sessions wait until the policy matches. **Log in** is not blocked by this. If you change the default later, the same button brings the profile back in line. This check also runs with `settings_sync: false`.
 - **Per-profile controls** in `~/.many-ai-cli/config.yaml` apply to supported preferences. `settings_sync: false` applies the same filter on first use and skips subsequent sync. `profile_owned_keys` keeps a supported preference local. `default_wins_keys` lets the default update a supported preference the profile normally owns. The dashboard preserves these hand-written options.
 
   ```yaml

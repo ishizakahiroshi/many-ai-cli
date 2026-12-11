@@ -18,7 +18,7 @@
 | 調査用の観測コードは同じコミットで `instrumentation.json` へ登録し、リリース成果物には入れない（build tag オプトイン＋成果物検査） | `scripts/check-instrumentation.mjs` の冒頭 / `web/src/debug/probe.ts` / `docs/local/archive/v0.8.x/plan_instrumentation-probe-lifecycle.md` | `scripts/check-instrumentation.mjs`（Validate CI） / `scripts/check-artifact-clean.mjs` |
 | 版数を手で直す場所は無い（タグが単一ソース。古いままが正常） | `scripts/check-version-sources.mjs` の冒頭 | 同スクリプト（Validate CI） |
 | `resources/` は `main` へ push した時点で全ユーザーへ live 配信される | [`resources/README.md`](../resources/README.md) | `scripts/check-slash-commands.mjs` |
-| profile へ持ち込む設定は additive のみ。credential は運ばず、書くのは自分のツリーの中だけ | `go/internal/subscription/seed.go` のパッケージ doc | `TestSeedIsAdditiveOnly` / `TestSeedNeverCarriesCredentials` |
+| profile へ持ち込む設定は additive のみ。credential は運ばず、書くのは自分のツリーの中だけ。例外は 1 つ: 足りない安全設定は、利用者が項目名（値は出さない）を見て承認したときだけ写し、同じ名前の項目は上書きする（認証ファイルは運ばない） | `go/internal/subscription/seed.go` のパッケージ doc | `TestSeedIsAdditiveOnly` / `TestSeedNeverCarriesCredentials` |
 | 本ファイルを索引のまま保つ（本文を書き戻さない） | `scripts/check-claude-md.mjs` の冒頭 | 同スクリプト（Validate CI） |
 | provider の id（同梱 7 本）をコードに文字列で直接書かない。固定が要るときは定義の宣言（`rust/assets/provider/declarations.json`）へ出す | `scripts/check-provider-hardcode.mjs` の冒頭 / `scripts/provider-hardcode-baseline.json` | 同スクリプト（Validate CI）・`scripts/check-provider-hardcode.test.mjs` |
 | 代替画面を CLI が全面管理している端末へこちらのテキストを差し込まない（消せない残骸になる）／マーカーは端末の折り返しで分断される前提で照合する（連続バイト完全一致にしない）／端末出力を溜めて捨てる状態機械を置かない（再描画フレームに CLOSE が描かれないことがある） | `web/src/app/hub-marker-filter.ts` の案 H・案 I・案 J | `hub-marker-filter-fixtures.ts` の案 H 5 件・案 I 8 件・案 J 6 件 |
