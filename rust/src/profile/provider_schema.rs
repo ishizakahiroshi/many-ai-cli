@@ -132,6 +132,73 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "login",
                 kind: "*LoginDefinition",
             },
+            Field {
+                name: "profile",
+                kind: "*VariantProfileDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantProfileDefinition",
+        fields: &[
+            Field {
+                name: "dirs",
+                kind: "[]ProfileDirDefinition",
+            },
+            Field {
+                name: "service",
+                kind: "*ProfileServiceDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "ProfileDirDefinition",
+        fields: &[
+            Field {
+                name: "env",
+                kind: "string",
+            },
+            Field {
+                name: "dir",
+                kind: "string",
+            },
+        ],
+    },
+    Schema {
+        name: "ProfileServiceDefinition",
+        fields: &[
+            Field {
+                name: "dir",
+                kind: "string",
+            },
+            Field {
+                name: "folder",
+                kind: "string",
+            },
+            Field {
+                name: "file",
+                kind: "string",
+            },
+            Field {
+                name: "port_field",
+                kind: "string",
+            },
+            Field {
+                name: "port_first",
+                kind: "int",
+            },
+            Field {
+                name: "port_last",
+                kind: "int",
+            },
+            Field {
+                name: "secret_field",
+                kind: "string",
+            },
+            Field {
+                name: "secret_bytes",
+                kind: "int",
+            },
         ],
     },
     Schema {
@@ -1019,6 +1086,18 @@ impl GoWire for ModelEnvDefinition {
 }
 impl GoWire for VariantModelsDefinition {
     const GO_TYPE: &'static str = "VariantModelsDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantProfileDefinition {
+    const GO_TYPE: &'static str = "VariantProfileDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ProfileDirDefinition {
+    const GO_TYPE: &'static str = "ProfileDirDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ProfileServiceDefinition {
+    const GO_TYPE: &'static str = "ProfileServiceDefinition";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for AdapterRefs {

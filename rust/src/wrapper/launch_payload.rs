@@ -361,6 +361,29 @@ fn protected_environment_names(environment: &[String]) -> Vec<String> {
     }
     names.into_iter().collect()
 }
+/// The protected-names entry of `environment` (the names the Hub selected)
+/// with `names` added, for the provider environment of a launch that sets
+/// more variables of its own. The last entry wins when the payload is made.
+pub fn protected_names_entry(environment: &[String], names: &[String]) -> String {
+    let mut list: Vec<String> = environment
+        .iter()
+        .rev()
+        .find_map(|entry| {
+            entry
+                .split_once('=')
+                .filter(|(name, _)| name.eq_ignore_ascii_case(PROTECTED_ENV_NAMES_ENV))
+                .map(|(_, value)| value)
+        })
+        .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+        .unwrap_or_default();
+    for name in names {
+        if valid_environment_name(name) && !list.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            list.push(name.clone());
+        }
+    }
+    let serialized = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+    format!("{PROTECTED_ENV_NAMES_ENV}={serialized}")
+}
 fn valid_environment_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])
 }
@@ -625,6 +648,38 @@ mod tests {
         );
         assert!(!names.iter().any(|name| name == "PATH"));
         assert!(!names.iter().any(|name| name == "AWS_REGION"));
+    }
+
+    /// Variables a launch sets on its own (a version's profile folders) join
+    /// the names the Hub selected, and the later entry is the one the payload
+    /// reads.
+    #[test]
+    fn launch_owned_names_are_added_to_the_selected_protected_names() {
+        let hub = format!(
+            "{PROTECTED_ENV_NAMES_ENV}={}",
+            serde_json::to_string(&["SYNTHETIC_ACCOUNT_HOME"]).unwrap()
+        );
+        let entry = protected_names_entry(
+            std::slice::from_ref(&hub),
+            &[
+                "SYNTHETIC_STATE_HOME".into(),
+                "synthetic_account_home".into(),
+                "BAD=NAME".into(),
+            ],
+        );
+        let (name, value) = entry.split_once('=').unwrap();
+        assert_eq!(name, PROTECTED_ENV_NAMES_ENV);
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(value).unwrap(),
+            ["SYNTHETIC_ACCOUNT_HOME", "SYNTHETIC_STATE_HOME"]
+        );
+        let names =
+            protected_environment_names(&[hub, "SYNTHETIC_STATE_HOME=synthetic".into(), entry]);
+        assert!(names.iter().any(|n| n == "SYNTHETIC_ACCOUNT_HOME"));
+        assert!(names.iter().any(|n| n == "SYNTHETIC_STATE_HOME"));
+        // Without a Hub selection the launch's own names still count.
+        let alone = protected_names_entry(&[], &["SYNTHETIC_STATE_HOME".into()]);
+        assert!(protected_environment_names(&[alone]).contains(&"SYNTHETIC_STATE_HOME".into()));
     }
 
     #[test]

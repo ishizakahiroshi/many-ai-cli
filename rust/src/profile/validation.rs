@@ -826,7 +826,13 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
             }
         }
     }
-    out.extend(version_variants(&def.version_variants));
+    out.extend(version_variants(
+        &def.version_variants,
+        def.launch
+            .as_ref()
+            .map(|l| l.config_dir_env.as_str())
+            .unwrap_or_default(),
+    ));
     if let Some(p) = &def.presentation {
         if !p.letter.is_empty() && !valid_icon(&p.letter) {
             out.push(diag(
@@ -876,8 +882,127 @@ fn reserved_env_name(name: &str) -> bool {
         .contains(&upper.as_str())
 }
 
+/// A folder or file name the Hub creates inside a subscription profile: one
+/// plain lower case name, never a path, `.`/`..`, a name Windows reserves for
+/// a device, or one ending in a dot (Windows would drop it).
+pub fn profile_entry_name(value: &str) -> bool {
+    let stem = value.split('.').next().unwrap_or_default();
+    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+        })
+        && !value.contains("..")
+        && !value.ends_with('.')
+        && !device
+}
+
+fn json_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// `version_variants[i].profile` (see [`VariantProfileDefinition`]).
+/// `config_dir_env` is the definition's own profile folder variable, which a
+/// child folder may not take over.
+fn variant_profile(
+    field: &str,
+    profile: &VariantProfileDefinition,
+    config_dir_env: &str,
+) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.profile.{name}"),
+            message,
+        ));
+    };
+    if profile.dirs.len() > 8 {
+        problem("dirs", "at most 8 profile folders");
+    }
+    let (mut envs, mut dirs) = (BTreeSet::new(), BTreeSet::new());
+    for (i, d) in profile.dirs.iter().enumerate() {
+        if !env_name(&d.env)
+            || reserved_env_name(&d.env)
+            || d.env == config_dir_env
+            || !envs.insert(d.env.clone())
+        {
+            problem(
+                &format!("dirs[{i}].env"),
+                "a profile folder variable is an upper case environment variable name the Hub does not use itself, other than launch.config_dir_env, and named once",
+            );
+        }
+        if !profile_entry_name(&d.dir) || !dirs.insert(d.dir.clone()) {
+            problem(
+                &format!("dirs[{i}].dir"),
+                "a profile folder is one plain lower case name (letters, digits, '.', '-', '_'), named once",
+            );
+        }
+    }
+    if let Some(s) = &profile.service {
+        if !dirs.contains(&s.dir) {
+            problem(
+                "service.dir",
+                "service.dir must be one of the profile folders",
+            );
+        }
+        if !s.folder.is_empty() && !profile_entry_name(&s.folder) {
+            problem(
+                "service.folder",
+                "service.folder is empty or one plain lower case name",
+            );
+        }
+        if !profile_entry_name(&s.file) {
+            problem(
+                "service.file",
+                "service.file is one plain lower case file name",
+            );
+        }
+        if !json_key(&s.port_field) {
+            problem(
+                "service.port_field",
+                "service.port_field is 1 to 64 letters, digits, '.', '-' or '_'",
+            );
+        }
+        if !(1024..=65535).contains(&s.port_first) || !(s.port_first..=65535).contains(&s.port_last)
+        {
+            problem(
+                "service.port_first",
+                "service.port_first..=service.port_last is a port range between 1024 and 65535",
+            );
+        }
+        if !s.secret_field.is_empty()
+            && (!json_key(&s.secret_field)
+                || s.secret_field == s.port_field
+                || !(16..=64).contains(&s.secret_bytes))
+        {
+            problem(
+                "service.secret_field",
+                "service.secret_field is a JSON key other than port_field, with secret_bytes between 16 and 64",
+            );
+        }
+    }
+    out
+}
+
 /// `version_variants` (see [`VersionVariantDefinition`]).
-fn version_variants(variants: &[VersionVariantDefinition]) -> Vec<Diagnostic> {
+fn version_variants(
+    variants: &[VersionVariantDefinition],
+    config_dir_env: &str,
+) -> Vec<Diagnostic> {
     let mut out = vec![];
     if variants.len() > 8 {
         out.push(diag(
@@ -996,6 +1121,9 @@ fn version_variants(variants: &[VersionVariantDefinition]) -> Vec<Diagnostic> {
         }
         if let Some(login) = &v.login {
             out.extend(args(&format!("{field}.login.args"), &login.args, false));
+        }
+        if let Some(profile) = &v.profile {
+            out.extend(variant_profile(&field, profile, config_dir_env));
         }
     }
     out

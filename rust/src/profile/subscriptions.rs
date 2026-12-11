@@ -8,6 +8,7 @@ mod links;
 mod seed;
 #[cfg(test)]
 mod tests;
+mod variant;
 use crate::{
     config::{self, Config, Resource, RuntimePaths},
     files::safe_fs::Dir,
@@ -18,6 +19,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Mutex,
 };
+pub use variant::variant_environment;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeedNotice {
@@ -192,7 +194,7 @@ impl SubscriptionLauncher {
         Ok((
             vec![
                 format!("{env_key}={}", path.to_string_lossy()),
-                format!("MANY_AI_CLI_SUBSCRIPTION_ID={id}"),
+                format!("{}={id}", variant::SUBSCRIPTION_ID_ENV),
             ],
             Some(notice),
         ))

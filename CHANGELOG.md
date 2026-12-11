@@ -26,6 +26,15 @@ Release artifacts are published at
   data folder that session used: its subscription profile, else an inherited
   `XDG_DATA_HOME`, else `~/.local/share`. Before, the chat stayed empty and a
   subscription session pointed at the default folder.
+- **OpenCode 2 subscription profiles no longer share your settings or
+  background server.** A session (and the sign-in) of an OpenCode 2 profile now
+  uses its own settings and state folders inside the profile, and its own
+  background server port, which the Hub assigns once (from 28895 up, one per
+  profile) when the profile has none. Your global OpenCode settings
+  (`~/.config/opencode`) are not copied into the profile. Before, a profile used
+  your global settings and the same default port as every other OpenCode, so
+  an OpenCode started with other folders could stop at "Starting background
+  server...". OpenCode 1 profiles are unchanged.
 
 ### Fixed
 

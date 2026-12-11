@@ -270,6 +270,101 @@ fn version_variants_are_decoded_and_bad_ones_are_refused_for_new_input() {
     assert!(!check(&too_many).1.is_empty());
 }
 
+#[test]
+fn profile_folders_of_a_variant_are_decoded_and_bad_ones_are_refused() {
+    use crate::profile::{registry::default_adapters, validation::validate_definition};
+    let check = |profile: &str| {
+        let raw = format!(
+            r#"{{"schema_version":1,"id":"synthetic-tool","display_name":"Synthetic","launch":{{"executable":"synthetic","config_dir_env":"SYNTHETIC_DATA"}},"version_variants":[{{"name":"v2","version_pattern":"^synthetic v2","profile":{profile}}}]}}"#
+        );
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        let errors: Vec<String> = diagnostics
+            .iter()
+            .filter(|d| d.severity.as_str() == "error")
+            .map(|d| d.field.clone())
+            .collect();
+        (def, errors)
+    };
+    let good = r#"{"dirs":[{"env":"SYNTHETIC_CONFIG","dir":"config"},{"env":"SYNTHETIC_STATE","dir":"state"}],"service":{"dir":"config","folder":"synthetic","file":"service.json","port_field":"port","port_first":30000,"port_last":30009,"secret_field":"password","secret_bytes":32}}"#;
+    let (def, errors) = check(good);
+    assert!(errors.is_empty(), "{errors:?}");
+    let profile = def.version_variants[0].profile.as_ref().unwrap();
+    assert_eq!(profile.dirs.len(), 2);
+    assert_eq!(profile.dirs[1].env, "SYNTHETIC_STATE");
+    let service = profile.service.as_ref().unwrap();
+    assert_eq!((service.port_first, service.port_last), (30000, 30009));
+    assert_eq!(service.secret_bytes, 32);
+    // No secret and no middle folder is fine too.
+    let plain = r#"{"dirs":[{"env":"SYNTHETIC_CONFIG","dir":"config"}],"service":{"dir":"config","file":"service.json","port_field":"port","port_first":30000,"port_last":30000}}"#;
+    assert!(check(plain).1.is_empty());
+
+    let dirs = |dirs: &str| format!(r#"{{"dirs":{dirs}}}"#);
+    let service = |service: &str| {
+        format!(r#"{{"dirs":[{{"env":"SYNTHETIC_CONFIG","dir":"config"}}],"service":{service}}}"#)
+    };
+    let ok_service = |change: &str| {
+        service(&format!(
+            r#"{{"dir":"config","file":"service.json","port_field":"port","port_first":30000,"port_last":30009,{change}}}"#
+        ))
+    };
+    for bad in [
+        dirs(r#"[{"env":"lower","dir":"config"}]"#),
+        dirs(r#"[{"env":"PATH","dir":"config"}]"#),
+        dirs(r#"[{"env":"MANY_AI_CLI_SYNTHETIC","dir":"config"}]"#),
+        // The profile folder variable itself cannot be moved again.
+        dirs(r#"[{"env":"SYNTHETIC_DATA","dir":"config"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x"},{"env":"SYNTHETIC_A","dir":"y"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x"},{"env":"SYNTHETIC_B","dir":"x"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"../escape"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"a/b"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"a\\b"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"Config"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"con"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"lpt1.txt"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"trailing."}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":""}]"#),
+        service(
+            r#"{"dir":"elsewhere","file":"service.json","port_field":"port","port_first":30000,"port_last":30009}"#,
+        ),
+        ok_service(r#""folder":"../up""#),
+        service(
+            r#"{"dir":"config","file":"x/service.json","port_field":"port","port_first":30000,"port_last":30009}"#,
+        ),
+        service(
+            r#"{"dir":"config","file":"service.json","port_field":"","port_first":30000,"port_last":30009}"#,
+        ),
+        service(
+            r#"{"dir":"config","file":"service.json","port_field":"port","port_first":80,"port_last":90}"#,
+        ),
+        service(
+            r#"{"dir":"config","file":"service.json","port_field":"port","port_first":30009,"port_last":30000}"#,
+        ),
+        service(
+            r#"{"dir":"config","file":"service.json","port_field":"port","port_first":30000,"port_last":70000}"#,
+        ),
+        ok_service(r#""secret_field":"port","secret_bytes":32"#),
+        ok_service(r#""secret_field":"password","secret_bytes":8"#),
+        ok_service(r#""secret_field":"password""#),
+        ok_service(r#""secret_field":"a b","secret_bytes":32"#),
+    ] {
+        let (_, errors) = check(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.starts_with("version_variants[0].profile")),
+            "{bad}: {errors:?}"
+        );
+    }
+    let nine = format!(
+        r#"{{"dirs":[{}]}}"#,
+        (0..9)
+            .map(|i| format!(r#"{{"env":"SYNTHETIC_{i}","dir":"d{i}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(!check(&nine).1.is_empty());
+}
+
 #[tokio::test]
 async fn detection_runs_the_version_command_once_per_unchanged_executable() {
     let root = tempfile::tempdir().unwrap();

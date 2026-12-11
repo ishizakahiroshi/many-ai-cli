@@ -238,6 +238,115 @@ pub struct VersionVariantDefinition {
     /// The login arguments of this version.
     #[serde(rename = "login", skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginDefinition>,
+    /// What this version keeps in folders of its own inside a subscription
+    /// profile (see [`VariantProfileDefinition`]).
+    #[serde(rename = "profile", skip_serializing_if = "Option::is_none")]
+    pub profile: Option<VariantProfileDefinition>,
+}
+
+/// The folders a version of a CLI gets inside a subscription profile, besides
+/// the one `launch.config_dir_env` already points there. Applies only to a
+/// session that runs with a profile; any other launch is not changed. Nothing
+/// from the person's own folders is copied into them: they start empty, except
+/// for the service file the Hub writes when the version declares one.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantProfileDefinition {
+    /// Each one is an environment variable set to a child folder of the
+    /// profile folder.
+    #[serde(
+        rename = "dirs",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub dirs: Vec<ProfileDirDefinition>,
+    #[serde(rename = "service", skip_serializing_if = "Option::is_none")]
+    pub service: Option<ProfileServiceDefinition>,
+}
+
+/// Environment variable `env` names `<profile folder>/<dir>`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileDirDefinition {
+    #[serde(
+        rename = "env",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub env: String,
+    /// One plain folder name (no path).
+    #[serde(
+        rename = "dir",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub dir: String,
+}
+
+/// The settings file of a background service the CLI starts on its own, which
+/// listens on a port given in that file. Two profiles (or a profile and the
+/// person's own CLI) that use the same port stop each other, so the Hub writes
+/// this file before the first launch with a profile: a port from
+/// `port_first..=port_last` that no other profile of the provider has in its
+/// file, and, with `secret_field`, a random secret of `secret_bytes` bytes
+/// (base64url, no padding). A file that is already there is never touched. The
+/// secret is not logged, returned or shown.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileServiceDefinition {
+    /// The `dirs` entry (its `dir`) the file lives under.
+    #[serde(
+        rename = "dir",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub dir: String,
+    /// An optional folder between that one and the file (one plain name).
+    #[serde(
+        rename = "folder",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub folder: String,
+    /// The file name (one plain name).
+    #[serde(
+        rename = "file",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub file: String,
+    /// The JSON key of the port.
+    #[serde(
+        rename = "port_field",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub port_field: String,
+    #[serde(
+        rename = "port_first",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub port_first: i64,
+    #[serde(
+        rename = "port_last",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub port_last: i64,
+    /// The JSON key of the secret; empty writes none.
+    #[serde(
+        rename = "secret_field",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub secret_field: String,
+    #[serde(
+        rename = "secret_bytes",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub secret_bytes: i64,
 }
 
 /// How a version takes the chosen model and effort. A field left empty keeps

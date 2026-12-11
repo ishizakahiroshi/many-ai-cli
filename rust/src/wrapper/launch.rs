@@ -228,6 +228,9 @@ pub struct LaunchPlan {
     /// The name of the version variant this launch follows; empty when the
     /// definition applies as written (no variant, or the version is unknown).
     pub version_variant: String,
+    /// The folders that version keeps inside a subscription profile (its
+    /// `profile`); applied by the runtime only to a session with a profile.
+    pub variant_profile: Option<crate::proto::provider::VariantProfileDefinition>,
     /// Reasons only, never a prompt, environment, token, or command body.
     pub diagnostics: Vec<String>,
 }
@@ -799,6 +802,7 @@ pub fn prepare_launch_for_version(
         required_hooks,
         provider_env,
         version_variant: variant.map(|v| v.name.clone()).unwrap_or_default(),
+        variant_profile: variant.and_then(|v| v.profile.clone()),
         diagnostics,
     })
 }
@@ -2104,7 +2108,10 @@ mod tests {
             assert!(p.provider_env.is_empty());
             assert_eq!(p.version_variant, "");
             assert_eq!(p.effort, "high");
+            // v1 keeps only its data folder in a profile, as before.
+            assert!(p.variant_profile.is_none(), "{unknown:?}");
         }
+        assert!(v1.variant_profile.is_none());
 
         let v2 = plan(Some("opencode v2.5.1"), &interactive, &[]);
         assert_eq!(v2.version_variant, "v2");
@@ -2209,6 +2216,30 @@ mod tests {
         assert_eq!(login(Some("opencode v2.5.1")), argv(&["auth", "login"]));
         assert_eq!(login(Some("1.19.5")), argv(&["providers", "login"]));
         assert_eq!(login(None), argv(&["providers", "login"]));
+
+        // v2 keeps its settings and state in folders of its own inside a
+        // profile: an interactive session, a headless run and the login alike.
+        for p in [
+            &v2,
+            &headless,
+            &plan(Some("opencode v2.5.1"), &["--subscription-login"], &[]),
+        ] {
+            let profile = p.variant_profile.as_ref().expect("v2 declares its folders");
+            let dirs: Vec<(&str, &str)> = profile
+                .dirs
+                .iter()
+                .map(|d| (d.env.as_str(), d.dir.as_str()))
+                .collect();
+            assert_eq!(
+                dirs,
+                [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")]
+            );
+        }
+        assert!(
+            plan(Some("1.19.5"), &["--subscription-login"], &[])
+                .variant_profile
+                .is_none()
+        );
 
         // Only a provider that declares variants reads its version.
         assert!(version_probe(&Config::default(), "opencode", &registry).is_some());
