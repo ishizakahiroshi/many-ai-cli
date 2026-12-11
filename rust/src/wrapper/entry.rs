@@ -1704,6 +1704,10 @@ mod tests {
             crate::wrapper::launch_payload::PROTECTED_ENV_NAMES_ENV,
             serde_json::to_string(&["XDG_DATA_HOME", "MANY_AI_CLI_SUBSCRIPTION_ID"]).unwrap()
         ));
+        // A settings folder of OpenCode's own variable from outside the
+        // profile (the person's, or a trial runtime's): OpenCode 2 would read
+        // its service file there instead, so every profile would share a port.
+        environment.push("OPENCODE_CONFIG_DIR=synthetic-shared-settings".into());
         let executable = temp.path().join("synthetic-runner.exe");
         let context = WrapperContext {
             config: &config,
@@ -1764,6 +1768,12 @@ mod tests {
                 Some(folder.join("state").to_string_lossy().as_ref()),
                 "{args:?}"
             );
+            let settings = folder.join("config").join("opencode");
+            assert_eq!(
+                value(&out, "OPENCODE_CONFIG_DIR").as_deref(),
+                Some(settings.to_string_lossy().as_ref()),
+                "{args:?}"
+            );
             // The data folder stays the profile folder the Hub set.
             assert!(value(&out, "XDG_DATA_HOME").is_none(), "{args:?}");
             let child = launch::child_env(&environment, "off", &out);
@@ -1771,7 +1781,12 @@ mod tests {
                 value(&child, "XDG_DATA_HOME").as_deref(),
                 Some(folder.to_string_lossy().as_ref())
             );
-            // The payload a PowerShell launch reads protects all three.
+            // The profile's settings folder wins over the one from outside.
+            assert_eq!(
+                value(&child, "OPENCODE_CONFIG_DIR").as_deref(),
+                Some(settings.to_string_lossy().as_ref())
+            );
+            // The payload a PowerShell launch reads protects all of them.
             let payload = PreparedLaunchPayload::create(
                 &paths,
                 &ResolvedCommand {
@@ -1787,7 +1802,12 @@ mod tests {
             let decoded: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(payload.path()).unwrap()).unwrap();
             let names = decoded["protected_environment_names"].as_array().unwrap();
-            for name in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+            for name in [
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_STATE_HOME",
+                "OPENCODE_CONFIG_DIR",
+            ] {
                 assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
             }
         }

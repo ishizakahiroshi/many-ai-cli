@@ -2303,7 +2303,11 @@ mod tests {
                 .collect();
             assert_eq!(
                 dirs,
-                [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")]
+                [
+                    ("XDG_CONFIG_HOME", "config"),
+                    ("OPENCODE_CONFIG_DIR", "config"),
+                    ("XDG_STATE_HOME", "state")
+                ]
             );
         }
         assert!(

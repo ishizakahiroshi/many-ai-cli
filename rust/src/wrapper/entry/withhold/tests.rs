@@ -204,7 +204,13 @@ fn a_withholding_profile_gets_the_variable_and_the_rule_after_the_users_own() {
     let decoded: serde_json::Value =
         serde_json::from_slice(&std::fs::read(payload.path()).unwrap()).unwrap();
     let names = decoded["protected_environment_names"].as_array().unwrap();
-    for name in [DISABLE, CONFIG, "XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+    for name in [
+        DISABLE,
+        CONFIG,
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "OPENCODE_CONFIG_DIR",
+    ] {
         assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
     }
     let settle = interactive.settle.as_ref().unwrap();
@@ -355,6 +361,10 @@ fn the_restart_runs_the_declared_command_with_the_profiles_folders() {
     let folder = f.folder("closed");
     assert_eq!(env("XDG_DATA_HOME"), Some(folder.clone()));
     assert_eq!(env("XDG_CONFIG_HOME"), Some(folder.join("config")));
+    assert_eq!(
+        env("OPENCODE_CONFIG_DIR"),
+        Some(folder.join("config").join("opencode"))
+    );
     assert_eq!(env("XDG_STATE_HOME"), Some(folder.join("state")));
 }
 

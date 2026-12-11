@@ -228,6 +228,7 @@ fn status_fixture(with_profiles: bool) -> StatusFixture {
             format!("PATH={}", root.path().display()),
             "XDG_CONFIG_HOME=synthetic-person-settings".into(),
             "XDG_STATE_HOME=synthetic-person-state".into(),
+            "OPENCODE_CONFIG_DIR=synthetic-person-opencode-settings".into(),
         ],
     );
     if with_profiles {
@@ -334,6 +335,10 @@ async fn the_installed_version_picks_the_status_check_and_v1_is_unchanged() {
     for (name, value) in [
         ("XDG_DATA_HOME", folder.clone()),
         ("XDG_CONFIG_HOME", folder.join("config")),
+        (
+            "OPENCODE_CONFIG_DIR",
+            folder.join("config").join("opencode"),
+        ),
         ("XDG_STATE_HOME", folder.join("state")),
     ] {
         assert_eq!(
@@ -370,7 +375,11 @@ async fn without_the_hubs_profiles_the_status_check_gets_the_folders_only() {
         .native
         .variant_folders("opencode", &folder, Some(&variant))
         .unwrap();
-    assert_eq!(folders.len(), 2);
+    assert_eq!(folders.len(), 3);
     assert!(folder.join("config").is_dir() && folder.join("state").is_dir());
-    assert!(!folder.join("config").join("opencode").exists());
+    // The settings folder `OPENCODE_CONFIG_DIR` names is there, empty: no
+    // service file is written without the Hub's profiles to pick a port from.
+    let settings = folder.join("config").join("opencode");
+    assert!(settings.is_dir());
+    assert!(std::fs::read_dir(&settings).unwrap().next().is_none());
 }

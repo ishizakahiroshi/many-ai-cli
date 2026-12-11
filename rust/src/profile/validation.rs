@@ -945,15 +945,21 @@ fn variant_profile(
                 "a profile folder variable is an upper case environment variable name the Hub does not use itself, other than launch.config_dir_env, and named once",
             );
         }
-        if !profile_entry_name(&d.dir) || !dirs.insert(d.dir.clone()) {
+        if !profile_entry_name(&d.dir) || !dirs.insert((d.dir.clone(), d.folder.clone())) {
             problem(
                 &format!("dirs[{i}].dir"),
-                "a profile folder is one plain lower case name (letters, digits, '.', '-', '_'), named once",
+                "a profile folder is one plain lower case name (letters, digits, '.', '-', '_'), and each folder with its inner folder is named once",
+            );
+        }
+        if !d.folder.is_empty() && !profile_entry_name(&d.folder) {
+            problem(
+                &format!("dirs[{i}].folder"),
+                "dirs[].folder is empty or one plain lower case name",
             );
         }
     }
     if let Some(s) = &profile.service {
-        if !dirs.contains(&s.dir) {
+        if !dirs.iter().any(|(dir, _)| dir == &s.dir) {
             problem(
                 "service.dir",
                 "service.dir must be one of the profile folders",

@@ -365,7 +365,12 @@ pub struct VariantProfileDefinition {
     pub service: Option<ProfileServiceDefinition>,
 }
 
-/// Environment variable `env` names `<profile folder>/<dir>`.
+/// Environment variable `env` names `<profile folder>/<dir>`, or
+/// `<profile folder>/<dir>/<folder>` when `folder` is given. Two entries may
+/// share a `dir` with different `folder`s: a CLI whose own variable replaces
+/// a folder that another variable implies (OpenCode 2 reads its settings from
+/// `OPENCODE_CONFIG_DIR` instead of `<XDG_CONFIG_HOME>/opencode` when that is
+/// set) gets the same folder through both.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProfileDirDefinition {
@@ -382,6 +387,13 @@ pub struct ProfileDirDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub dir: String,
+    /// An optional folder inside `dir` (one plain name).
+    #[serde(
+        rename = "folder",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub folder: String,
 }
 
 /// The settings file of a background service the CLI starts on its own, which

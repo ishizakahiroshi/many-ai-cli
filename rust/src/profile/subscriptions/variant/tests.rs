@@ -106,16 +106,23 @@ fn entries(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn the_shipped_v2_declaration_names_two_folders_and_a_service_file() {
+fn the_shipped_v2_declaration_names_its_folders_and_a_service_file() {
     let profile = shipped_v2();
-    let dirs: Vec<(&str, &str)> = profile
+    let dirs: Vec<(&str, &str, &str)> = profile
         .dirs
         .iter()
-        .map(|d| (d.env.as_str(), d.dir.as_str()))
+        .map(|d| (d.env.as_str(), d.dir.as_str(), d.folder.as_str()))
         .collect();
+    // OpenCode 2 reads its settings (the service file too) from
+    // `OPENCODE_CONFIG_DIR` instead of `<XDG_CONFIG_HOME>/opencode` when that
+    // is set, so both name the same folder.
     assert_eq!(
         dirs,
-        [("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state")]
+        [
+            ("XDG_CONFIG_HOME", "config", ""),
+            ("OPENCODE_CONFIG_DIR", "config", "opencode"),
+            ("XDG_STATE_HOME", "state", "")
+        ]
     );
     let service = profile.service.unwrap();
     assert_eq!(
@@ -155,6 +162,14 @@ fn a_v2_profile_session_gets_empty_folders_of_its_own_and_a_service_file() {
             (
                 "XDG_CONFIG_HOME".to_owned(),
                 folder.join("config").to_string_lossy().into_owned()
+            ),
+            (
+                "OPENCODE_CONFIG_DIR".to_owned(),
+                folder
+                    .join("config")
+                    .join("opencode")
+                    .to_string_lossy()
+                    .into_owned()
             ),
             (
                 "XDG_STATE_HOME".to_owned(),
@@ -315,6 +330,11 @@ fn unsafe_folder_names_are_refused_before_anything_is_created() {
     for dir in ["../escape", "a/b", "a\\b", "..", ".", "Config", "con", ""] {
         let mut bad = shipped_v2();
         bad.dirs[0].dir = dir.into();
+        cases.push(bad);
+    }
+    for inner in ["../escape", "a/b", "a\\b", "..", ".", "Opencode", "nul"] {
+        let mut bad = shipped_v2();
+        bad.dirs[1].folder = inner.into();
         cases.push(bad);
     }
     for file in ["..", "x/service.json", "nul"] {

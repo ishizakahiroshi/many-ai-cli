@@ -99,11 +99,13 @@ pub fn folder_environment(
     let root = Dir::open_or_create_private(&existing_target(folder))?;
     let mut out = Vec::with_capacity(profile.dirs.len());
     for d in &profile.dirs {
-        root.child_dir(&d.dir, true)?;
-        out.push((
-            d.env.clone(),
-            folder.join(&d.dir).to_string_lossy().into_owned(),
-        ));
+        let dir = root.child_dir(&d.dir, true)?;
+        let mut path = folder.join(&d.dir);
+        if !d.folder.is_empty() {
+            dir.child_dir(&d.folder, true)?;
+            path.push(&d.folder);
+        }
+        out.push((d.env.clone(), path.to_string_lossy().into_owned()));
     }
     if let (Some(service), Some(set)) = (&profile.service, others) {
         let ports = ServicePorts {
@@ -120,10 +122,12 @@ pub fn folder_environment(
 /// under a declared folder with a port range and a secret length that work.
 fn usable(profile: &VariantProfileDefinition) -> bool {
     use crate::profile::validation::profile_entry_name;
-    let dirs = profile
-        .dirs
-        .iter()
-        .all(|d| profile_entry_name(&d.dir) && !d.env.is_empty() && !d.env.contains(['=', '\0']));
+    let dirs = profile.dirs.iter().all(|d| {
+        profile_entry_name(&d.dir)
+            && (d.folder.is_empty() || profile_entry_name(&d.folder))
+            && !d.env.is_empty()
+            && !d.env.contains(['=', '\0'])
+    });
     let service = profile.service.as_ref().is_none_or(|s| {
         profile.dirs.iter().any(|d| d.dir == s.dir)
             && (s.folder.is_empty() || profile_entry_name(&s.folder))

@@ -34,7 +34,9 @@ Release artifacts are published at
   background server.** A session (and the sign-in) of an OpenCode 2 profile now
   uses its own settings and state folders inside the profile, and its own
   background server port, which the Hub assigns once (from 28895 up, one per
-  profile) when the profile has none. Your global OpenCode settings
+  profile) when the profile has none. `OPENCODE_CONFIG_DIR`, which OpenCode 2
+  reads its settings from instead when it is set, points at the profile's
+  settings folder too. Your global OpenCode settings
   (`~/.config/opencode`) are not copied into the profile. Before, a profile used
   your global settings and the same default port as every other OpenCode, so
   an OpenCode started with other folders could stop at "Starting background

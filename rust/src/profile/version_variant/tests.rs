@@ -421,6 +421,15 @@ fn profile_folders_of_a_variant_are_decoded_and_bad_ones_are_refused() {
     // No secret and no middle folder is fine too.
     let plain = r#"{"dirs":[{"env":"SYNTHETIC_CONFIG","dir":"config"}],"service":{"dir":"config","file":"service.json","port_field":"port","port_first":30000,"port_last":30000}}"#;
     assert!(check(plain).1.is_empty());
+    // A second variable may name a folder inside one already named.
+    let inner = r#"{"dirs":[{"env":"SYNTHETIC_CONFIG","dir":"config"},{"env":"SYNTHETIC_OWN","dir":"config","folder":"synthetic"}],"service":{"dir":"config","folder":"synthetic","file":"service.json","port_field":"port","port_first":30000,"port_last":30000}}"#;
+    let (def, errors) = check(inner);
+    assert!(errors.is_empty(), "{errors:?}");
+    let own = &def.version_variants[0].profile.as_ref().unwrap().dirs[1];
+    assert_eq!(
+        (own.dir.as_str(), own.folder.as_str()),
+        ("config", "synthetic")
+    );
 
     let dirs = |dirs: &str| format!(r#"{{"dirs":{dirs}}}"#);
     let service = |service: &str| {
@@ -447,6 +456,14 @@ fn profile_folders_of_a_variant_are_decoded_and_bad_ones_are_refused() {
         dirs(r#"[{"env":"SYNTHETIC_A","dir":"lpt1.txt"}]"#),
         dirs(r#"[{"env":"SYNTHETIC_A","dir":"trailing."}]"#),
         dirs(r#"[{"env":"SYNTHETIC_A","dir":""}]"#),
+        // The same folder with the same inner folder twice.
+        dirs(
+            r#"[{"env":"SYNTHETIC_A","dir":"x","folder":"y"},{"env":"SYNTHETIC_B","dir":"x","folder":"y"}]"#,
+        ),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x","folder":"../up"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x","folder":"a/b"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x","folder":"Upper"}]"#),
+        dirs(r#"[{"env":"SYNTHETIC_A","dir":"x","folder":"aux"}]"#),
         service(
             r#"{"dir":"elsewhere","file":"service.json","port_field":"port","port_first":30000,"port_last":30009}"#,
         ),

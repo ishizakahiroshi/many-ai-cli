@@ -221,6 +221,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "dir",
                 kind: "string",
             },
+            Field {
+                name: "folder",
+                kind: "string",
+            },
         ],
     },
     Schema {
