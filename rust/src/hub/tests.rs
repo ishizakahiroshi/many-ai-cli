@@ -1970,7 +1970,7 @@ fn tailscale_request(login: &str) -> Request {
     r.query.clear();
     r.headers.extend([
         ("X-Forwarded-Proto".to_string(), "https".to_string()),
-        ("X-Forwarded-For".to_string(), "100.64.0.2".to_string()),
+        ("X-Forwarded-For".to_string(), "203.0.113.2".to_string()),
         ("Tailscale-User-Login".to_string(), login.to_string()),
     ]);
     r
@@ -2033,7 +2033,7 @@ fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https()
     plain.headers.retain(|(k, _)| k != "X-Forwarded-Proto");
     refused(&plain, &cfg, true);
     let mut direct = tailscale_request("owner@example.com");
-    direct.remote_addr = "100.64.0.2:5000".into();
+    direct.remote_addr = "203.0.113.2:5000".into();
     refused(&direct, &cfg, true);
 }
 
