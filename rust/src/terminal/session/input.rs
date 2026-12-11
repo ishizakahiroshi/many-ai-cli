@@ -11,6 +11,32 @@ struct FrameReservationGuard<'a> {
     engine: &'a SessionEngine,
     reservation: Option<InputReservation>,
 }
+/// Why a session of `provider` refuses input of this origin, and whether the
+/// provider is reached over ACP. A provider that only a person drives takes
+/// input from the authenticated dashboard only (typing, an approval button,
+/// the person's own approval answer). A `human_only` terminal session also
+/// takes its first prompt (`InitialPrompt`): it can only have been started
+/// from the signed-in dashboard, so that prompt is what the person typed in
+/// the start form. ACP takes none. `None` for every other provider.
+fn human_only_input_refusal(
+    provider: &str,
+    authority: &InputAuthority,
+) -> Option<(&'static str, bool)> {
+    if matches!(
+        authority,
+        InputAuthority::Ui(_)
+            | InputAuthority::UiApproval { .. }
+            | InputAuthority::NativeApproval(_)
+    ) {
+        return None;
+    }
+    let (reason, acp) = crate::profile::declared::with_declared(provider, |d| {
+        crate::profile::declared::human_only_reason(d)
+            .map(|reason| (reason, crate::profile::declared::connects_over_acp(d)))
+    })
+    .flatten()?;
+    (acp || !matches!(authority, InputAuthority::InitialPrompt)).then_some((reason, acp))
+}
 impl Session {
     fn ui_approval_matches(&self, identity: &CandidateIdentity) -> bool {
         !identity.key.is_empty()
@@ -110,16 +136,15 @@ impl SessionEngine {
         let s = state.session(binding)?;
         // A session of a provider reached over ACP takes input only from the
         // authenticated dashboard (a person); never from the Hub's own paths.
-        if !matches!(
-            authority,
-            InputAuthority::Ui(_)
-                | InputAuthority::UiApproval { .. }
-                | InputAuthority::NativeApproval(_)
-        ) && crate::profile::declared::is_acp(&s.snapshot.provider)
+        // A `human_only` terminal session is refused its Hub input where it
+        // enters (`submit`, by origin), because the dashboard's own typing and
+        // the queue it waits in are delivered here as `Internal`; only the
+        // Hub's guarded text, which never comes from a person, is refused here
+        // as well.
+        if let Some((reason, acp)) = human_only_input_refusal(&s.snapshot.provider, authority)
+            && (acp || matches!(authority, InputAuthority::GuardedInternal))
         {
-            return Err(SessionError::InvalidRequest(
-                crate::profile::declared::ACP_HUMAN_ONLY.into(),
-            ));
+            return Err(SessionError::InvalidRequest(reason.into()));
         }
         if !s.connected {
             return Err(SessionError::Transport("wrapper not connected".into()));
@@ -747,6 +772,27 @@ impl InputQueue for SessionEngine {
                 receipt.disposition = InputDisposition::Failed {
                     unsent_remainder: request.bytes,
                     detail: "cancelled".into(),
+                };
+                return receipt;
+            }
+            // A `human_only` terminal session takes no input from the Hub's own
+            // paths. Refused here, by the input's origin, before it could touch
+            // the session's turn state, wait in its queue or be held for a
+            // retry (the dashboard's typing is delivered onward as `Internal`,
+            // so the delivery check cannot tell the two apart). An ACP session
+            // keeps its check at delivery (`input_valid`), as before.
+            let provider = lock(&self.state)
+                .sessions
+                .get(&binding.session)
+                .filter(|s| s.binding == binding)
+                .map(|s| s.snapshot.provider.clone());
+            if let Some((reason, false)) = provider
+                .as_deref()
+                .and_then(|provider| human_only_input_refusal(provider, &request.authority))
+            {
+                receipt.disposition = InputDisposition::Failed {
+                    unsent_remainder: request.bytes,
+                    detail: reason.into(),
                 };
                 return receipt;
             }

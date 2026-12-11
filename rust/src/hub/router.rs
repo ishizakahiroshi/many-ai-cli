@@ -810,8 +810,20 @@ impl ServiceRouter {
                     "grid spawn service unavailable",
                 ));
             };
-            return Dispatch::response(owner.spawn_authenticated(request,
-                &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch)).await);
+            // The dashboard's proof travels with the start: a terminal provider
+            // declared `human_only` starts only from the signed-in dashboard.
+            let ui = self.ui_proof(request, now, Some(epoch));
+            return Dispatch::response(
+                owner
+                    .spawn_authenticated(
+                        request,
+                        &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(
+                            epoch,
+                        )
+                        .with_ui_origin(ui),
+                    )
+                    .await,
+            );
         }
         if request.path == super::handoff_routes::PATH
             || request.path.starts_with(super::handoff_routes::PREFIX)
@@ -871,10 +883,14 @@ impl ServiceRouter {
             });
         }
         if request.path == "/api/spawn" {
+            // The dashboard's proof travels with the start: a terminal provider
+            // declared `human_only` starts only from the signed-in dashboard.
+            let ui = self.ui_proof(request, now, epoch);
             return Dispatch::response(match (&self.spawn, epoch) {
                 (Some((spawn, offset)), Some(epoch)) => spawn.spawn_authenticated(
                     request,
-                    &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch),
+                    &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch)
+                        .with_ui_origin(ui),
                     waiter,
                     at,
                     offset(),

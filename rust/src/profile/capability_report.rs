@@ -71,7 +71,7 @@ pub fn summary(d: &Definition) -> CapabilitySummary {
 /// The list for `provider test` and the registration screen. `d` is the
 /// definition with its declarations resolved (`profile::declared::resolve`).
 pub fn report(d: &Definition) -> Vec<CapabilityLine> {
-    let acp = !crate::profile::declared::automation_allowed(d);
+    let acp = crate::profile::declared::connects_over_acp(d);
     let launch = d.launch.as_ref();
     let mut out = vec![];
     out.push(declared(
@@ -158,6 +158,12 @@ pub fn report(d: &Definition) -> Vec<CapabilityLine> {
             "automation",
             UNAVAILABLE,
             "reached over ACP: driven by a person only, so children, relay, routines, boards and automatic approval cannot use it",
+        ));
+    } else if d.human_only {
+        out.push(line(
+            "automation",
+            UNAVAILABLE,
+            "declared human_only: driven by a person only and started from the signed-in dashboard, so children, relay, routines, boards, handoffs, automatic approval and input from the Hub cannot use it",
         ));
     } else {
         out.push(declared(
@@ -290,6 +296,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state(&report(&def), "automation"), UNAVAILABLE);
+    }
+
+    #[test]
+    fn a_human_only_terminal_provider_is_never_available_to_automation() {
+        let def = Definition {
+            id: "fixture".into(),
+            human_only: true,
+            launch: Some(LaunchDefinition {
+                executable: "fixture-agent".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let lines = report(&def);
+        assert_eq!(state(&lines, "launch"), AVAILABLE);
+        let automation = lines.iter().find(|l| l.key == "automation").unwrap();
+        assert_eq!(automation.state, UNAVAILABLE);
+        assert!(automation.detail.contains("human_only") && !automation.detail.contains("ACP"));
     }
 
     #[test]

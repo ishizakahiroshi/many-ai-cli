@@ -74,6 +74,16 @@ impl SessionEngine {
         connection: WrapperConnectionId,
         now: Timestamp,
     ) -> Result<Registration, SessionError> {
+        // A terminal provider declared `human_only` starts only from the
+        // signed-in dashboard, whose start issues the one-use proof for that
+        // provider. A terminal that runs `many-ai-cli wrap` directly has none.
+        if request.spawn_proof.is_none()
+            && crate::profile::declared::is_human_only_terminal(&request.message.provider)
+        {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::HUMAN_ONLY_DASHBOARD.into(),
+            ));
+        }
         // Like Go registration, resolve the initial branch before publishing the
         // card, without holding the session-state or admission locks.
         let branch = (self.options.branch_lookup)(request.message.cwd.clone()).await;

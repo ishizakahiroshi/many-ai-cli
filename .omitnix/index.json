@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "920ac2beaa9a1087a1645e9a658ade102ff28a06",
+    "commit": "f4b17a5e44f85e27bdde21b886d64fd2345ae413",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2206,
-    "analyzed": 1741,
+    "discovered": 2207,
+    "analyzed": 1742,
     "unresolved": 18,
     "unknown": 0,
     "unclaimed": 447,
@@ -37874,6 +37874,35 @@
         "summary": {
           "state": "value",
           "value": "Structured headless observations belong to the existing session incarnation."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/terminal/session/human_only_gate_tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "A terminal (PTY) provider declared `human_only` is driven by a person only,"
         },
         "authentication": {
           "state": "not_configured"

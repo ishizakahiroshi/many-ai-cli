@@ -2599,25 +2599,43 @@ fn relay_refuses_an_acp_provider_as_a_role() {
         }),
         ..Default::default()
     };
+    // A terminal provider declared `human_only` is refused the same way, with
+    // its own reason.
+    let person = Definition {
+        schema_version: 1,
+        id: "fixture-person".into(),
+        display_name: "Fixture Person".into(),
+        human_only: true,
+        launch: Some(LaunchDefinition {
+            executable: "fixture-person-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
     let providers =
         crate::orchestration::child_options::RegisteredProviders::from_registry(&Registry::build(
             Layers {
                 embedded: Some(embedded_definitions().unwrap()),
-                user: Some(vec![acp]),
+                user: Some(vec![acp, person]),
                 ..Default::default()
             },
             &default_adapters(),
         ));
-    assert!(providers.is_acp("fixture-acp"));
-    let error = validate_roles(
-        relay_roles("fixture-acp", "auto"),
-        &Config::default(),
-        &providers,
-    )
-    .err()
-    .unwrap();
-    assert_eq!(
-        (error.status, error.code.as_str()),
-        (403, "automation_refused")
-    );
+    assert!(providers.is_human_only("fixture-acp"));
+    assert!(providers.is_human_only("fixture-person"));
+    assert!(!providers.is_valid("fixture-person"));
+    for (id, reason) in [
+        ("fixture-acp", crate::profile::declared::ACP_HUMAN_ONLY),
+        ("fixture-person", crate::profile::declared::HUMAN_ONLY),
+    ] {
+        let error = validate_roles(relay_roles(id, "auto"), &Config::default(), &providers)
+            .err()
+            .unwrap();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (403, "automation_refused"),
+            "{id}"
+        );
+        assert_eq!(error.detail, reason, "{id}");
+    }
 }

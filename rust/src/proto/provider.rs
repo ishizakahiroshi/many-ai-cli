@@ -177,6 +177,17 @@ pub struct Definition {
         skip_serializing_if = "String::is_empty"
     )]
     pub connection: String,
+    /// A terminal (PTY) provider that only a person drives. Like `connection:
+    /// acp`, no automated path may use it (child, relay, routine, board,
+    /// handoff, automatic approval, Hub input); unlike it, it runs as a
+    /// terminal session, started only from the signed-in dashboard. Such a
+    /// definition declares no headless mode, routines or permission modes.
+    #[serde(
+        rename = "human_only",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_false"
+    )]
+    pub human_only: bool,
     #[serde(rename = "slash_commands", skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<SlashCommandsDefinition>,
     #[serde(rename = "permissions", skip_serializing_if = "Option::is_none")]

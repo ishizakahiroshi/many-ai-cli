@@ -96,7 +96,9 @@ impl WrappedSessionSpawner for SessionEngine {
         Box::pin(async move {
             let spec = &mut request.spec;
             // A provider reached over ACP is never started as a terminal session.
-            if let Some(reason) = crate::profile::declared::automation_refusal(&spec.provider) {
+            // (A `human_only` terminal provider is: the ordinary and grid starts
+            // that call this accept it only with the dashboard's proof.)
+            if let Some(reason) = crate::profile::declared::acp_refusal(&spec.provider) {
                 return SpawnStartOutcome::Failed(reason.into());
             }
             let lease = if let Some(id) = spec.spawn_attempt {
@@ -167,6 +169,9 @@ impl WrappedSessionSpawner for SessionEngine {
         waiter: &'a HttpWaitCancellation,
     ) -> CoreFuture<'a, SpawnWaitOutcome> {
         Box::pin(async move {
+            // Every caller of this start is a Hub path that no person typed
+            // (child, relay, routine, board run, sign-in or usage probe of a
+            // subscription), so a provider that only a person drives is refused.
             if let Some(reason) = crate::profile::declared::automation_refusal(&spec.provider) {
                 return SpawnWaitOutcome::Failed(reason.into());
             }

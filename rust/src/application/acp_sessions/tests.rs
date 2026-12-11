@@ -638,8 +638,9 @@ async fn the_antigravity_sample_runs_end_to_end_and_every_automatic_path_refuses
 
     // 5. Every automatic path refuses it.
     let registered = RegisteredProviders::from_registry(&registry);
-    assert!(
-        registered.is_acp(id),
+    assert_eq!(
+        registered.human_only_refusal(id),
+        Some(declared::ACP_HUMAN_ONLY),
         "children and relay roles are refused"
     );
     assert!(!registered.is_valid(id));

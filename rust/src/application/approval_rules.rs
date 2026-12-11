@@ -199,8 +199,9 @@ impl ApprovalRules {
             let Some(details) = core.details(session) else {
                 return Ok(false);
             };
-            // An ACP provider's permission requests are answered by a person.
-            if crate::profile::declared::is_acp(&details.snapshot.provider) {
+            // The permission requests of a provider that only a person drives
+            // (ACP, or declared `human_only`) are answered by a person.
+            if crate::profile::declared::is_human_only(&details.snapshot.provider) {
                 return Ok(false);
             }
             // Audit U23: a heading prompt is decided on its whole command, which

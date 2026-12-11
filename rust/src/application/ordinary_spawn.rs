@@ -40,6 +40,33 @@ impl SpawnError {
         }
     }
 }
+/// A request that does not carry the signed-in dashboard's proof (the Hub
+/// token alone: the CLI, another AI, a script) may not start a terminal
+/// provider declared `human_only`.
+pub(crate) const DASHBOARD_REQUIRED: SpawnError = SpawnError {
+    status: 403,
+    code: "dashboard_required",
+    detail: crate::profile::declared::HUMAN_ONLY_DASHBOARD,
+};
+/// A start of a terminal provider declared `human_only` is the person's own
+/// interactive session, asked for by the signed-in dashboard: not a conductor,
+/// not a handoff from another session, not a headless run.
+fn human_only_start(body: &OrdinarySpawnRequest, from_ui: bool) -> Result<(), SpawnError> {
+    if !from_ui {
+        return Err(DASHBOARD_REQUIRED);
+    }
+    if body.orchestration
+        || body.handoff_from != 0
+        || config::is_headless_execution_mode(&body.execution_mode)
+    {
+        return Err(SpawnError {
+            status: 403,
+            code: "automation_refused",
+            detail: crate::profile::declared::HUMAN_ONLY,
+        });
+    }
+    Ok(())
+}
 pub trait OrdinarySpawnHooks: Send + Sync {
     /// Required registration delivery owner; execute only after core accepts
     /// metadata, never against an unregistered label or an invented session ID.
@@ -158,6 +185,7 @@ impl OrdinarySpawnService {
         body.validate()?;
         let service = self.clone();
         let waiter = waiter.clone();
+        let from_ui = verified.from_ui();
         // Dropping TaskWaiter detaches only the HTTP observer. The retained Hub
         // request lane drains the owned worktree/native workflow at shutdown.
         let permit = self
@@ -165,7 +193,11 @@ impl OrdinarySpawnService {
             .request_permit()
             .map_err(|_| unavailable("Hub is stopping"))?;
         permit
-            .start(async move { service.spawn_owned(body, waiter, now, offset).await })
+            .start(async move {
+                service
+                    .spawn_owned(body, from_ui, waiter, now, offset)
+                    .await
+            })
             .wait()
             .await
             .unwrap_or({
@@ -179,6 +211,7 @@ impl OrdinarySpawnService {
     async fn spawn_owned(
         &self,
         mut body: OrdinarySpawnRequest,
+        from_ui: bool,
         waiter: HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
@@ -196,16 +229,22 @@ impl OrdinarySpawnService {
         {
             return Err(SpawnError::bad("invalid provider"));
         }
+        let declared = registry.declared(&body.provider);
         // A provider reached over ACP is never started as a terminal session.
-        if registry
-            .declared(&body.provider)
-            .is_some_and(|d| !crate::profile::declared::automation_allowed(&d))
+        if declared
+            .as_ref()
+            .is_some_and(crate::profile::declared::connects_over_acp)
         {
             return Err(SpawnError {
                 status: 400,
                 code: "acp_provider",
                 detail: "this AI is reached over ACP and cannot start as a terminal session",
             });
+        }
+        // A terminal provider declared `human_only` starts only as a person's
+        // own session from the signed-in dashboard.
+        if declared.as_ref().is_some_and(|d| d.human_only) {
+            human_only_start(&body, from_ui)?;
         }
         let lease = self
             .core

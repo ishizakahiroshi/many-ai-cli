@@ -825,10 +825,22 @@ fn acp_registry_build() -> crate::profile::registry::Registry {
         }),
         ..Default::default()
     };
+    // A terminal provider declared `human_only`: driven by a person only, too.
+    let person = Definition {
+        schema_version: 1,
+        id: "fixture-person".into(),
+        display_name: "Fixture Person".into(),
+        human_only: true,
+        launch: Some(LaunchDefinition {
+            executable: "fixture-person-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
     crate::profile::registry::Registry::build(
         Layers {
             embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
-            user: Some(vec![acp("fixture-acp")]),
+            user: Some(vec![acp("fixture-acp"), person]),
             ..Default::default()
         },
         &crate::profile::registry::default_adapters(),
@@ -897,6 +909,97 @@ async fn an_acp_session_takes_no_inject_from_another_session() {
     };
     let response = control.handle_authenticated(&req, Timestamp::now());
     assert_eq!(response.status, 403);
+}
+/// What a refused route answered: the status and the `detail` reason.
+fn refusal(response: Response) -> (u16, String) {
+    let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    (
+        response.status,
+        body["detail"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+#[tokio::test]
+async fn a_human_only_terminal_provider_is_refused_as_a_child_even_from_the_dashboard() {
+    let f = fixture_with_registry("off", 4, acp_registry()).await;
+    for origin in ["", "ui"] {
+        let response = f
+            .route
+            .spawn_authenticated(
+                &child_request(
+                    f.parent,
+                    serde_json::json!({"role":"worker","provider":"fixture-person","same_tree":true,"origin":origin}),
+                ),
+                Some(VerifiedUiOrigin::after_server_verification(
+                    f.core.auth_epoch(),
+                )),
+                &HttpWaitCancellation::default(),
+                Timestamp::now(),
+            )
+            .await;
+        assert_eq!(
+            refusal(response),
+            (403, crate::profile::declared::HUMAN_ONLY.to_owned()),
+            "{origin:?}"
+        );
+    }
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn no_child_is_started_under_a_human_only_terminal_parent() {
+    let f = fixture_with_parent("off", 4, acp_registry(), "fixture-person").await;
+    let response = f
+        .route
+        .spawn_authenticated(
+            &child_request(
+                f.parent,
+                serde_json::json!({"role":"worker","provider":"claude","same_tree":true}),
+            ),
+            None,
+            &HttpWaitCancellation::default(),
+            Timestamp::now(),
+        )
+        .await;
+    assert_eq!(
+        refusal(response),
+        (403, crate::profile::declared::HUMAN_ONLY.to_owned())
+    );
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_human_only_terminal_session_takes_no_inject_or_child_message() {
+    // The parent registers before the registry that declares it person-only is
+    // installed (a registration without a Hub start's proof would be refused).
+    let f = fixture_with_parent("off", 4, registered_registry(), "fixture-person").await;
+    let _guard = crate::profile::declared::install_test_registry(acp_registry_build());
+    let control = crate::hub::child_control::ChildControl::new(
+        f.core.clone(),
+        f.route.program.clone(),
+        f._tasks.handle(),
+        Arc::new(|_, _| {}),
+    );
+    for (path, body) in [
+        (
+            format!("/api/sessions/{}/inject", f.parent.session.0),
+            br#"{"text":"hello","press_enter":true}"#.to_vec(),
+        ),
+        (
+            format!("/api/sessions/{}/send-child", f.parent.session.0),
+            br#"{"role":"worker","text":"hello"}"#.to_vec(),
+        ),
+    ] {
+        let req = Request {
+            method: "POST".into(),
+            path: path.clone(),
+            body,
+            ..Default::default()
+        };
+        let response = control.handle_authenticated(&req, Timestamp::now());
+        assert_eq!(
+            refusal(response),
+            (403, crate::profile::declared::HUMAN_ONLY.to_owned()),
+            "{path}"
+        );
+    }
 }
 
 // ---- Issue #14: API key billing needs a person's spawn confirmation. ----

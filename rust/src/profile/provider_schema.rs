@@ -64,6 +64,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 kind: "string",
             },
             Field {
+                name: "human_only",
+                kind: "bool",
+            },
+            Field {
                 name: "slash_commands",
                 kind: "*SlashCommandsDefinition",
             },

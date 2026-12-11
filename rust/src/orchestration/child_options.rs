@@ -27,9 +27,11 @@ pub struct RegisteredProviders {
     /// carried into the session without ever reaching the CLI.
     takes_model: BTreeMap<String, bool>,
     takes_effort: BTreeMap<String, bool>,
-    /// Providers declared `connection: acp`: driven by a person only, so never a
-    /// child, a relay role, a routine or the parent of either.
-    acp: std::collections::BTreeSet<String>,
+    /// Providers driven by a person only (declared `connection: acp`, or a
+    /// terminal provider declared `human_only`), with the reason an automated
+    /// path gives: never a child, a relay role, a routine or the parent of
+    /// either.
+    human_only: BTreeMap<String, &'static str>,
 }
 
 impl RegisteredProviders {
@@ -37,15 +39,15 @@ impl RegisteredProviders {
         let mut headless = BTreeMap::new();
         let mut takes_model = BTreeMap::new();
         let mut takes_effort = BTreeMap::new();
-        let mut acp = std::collections::BTreeSet::new();
+        let mut human_only = BTreeMap::new();
         for summary in registry.list() {
-            // A provider that is reached over ACP is driven by a person only (this
-            // is checked for the built-in ids too, whatever a layer wrote).
-            if registry
+            // A provider that only a person drives (this is checked for the
+            // built-in ids too, whatever a layer wrote).
+            if let Some(reason) = registry
                 .declared(&summary.id)
-                .is_some_and(|d| !crate::profile::declared::automation_allowed(&d))
+                .and_then(|d| crate::profile::declared::human_only_reason(&d))
             {
-                acp.insert(summary.id.clone());
+                human_only.insert(summary.id.clone(), reason);
                 continue;
             }
             if summary.id == "shell" || ORCHESTRATION_PROVIDERS.contains(&summary.id.as_str()) {
@@ -68,12 +70,18 @@ impl RegisteredProviders {
             headless,
             takes_model,
             takes_effort,
-            acp,
+            human_only,
         }
     }
-    /// Whether `provider` is reached over ACP (a person drives it; no automation).
-    pub fn is_acp(&self, provider: &str) -> bool {
-        self.acp.contains(provider)
+    /// Whether only a person drives `provider` (reached over ACP, or a terminal
+    /// provider declared `human_only`); no automation may use it.
+    pub fn is_human_only(&self, provider: &str) -> bool {
+        self.human_only.contains_key(provider)
+    }
+    /// The reason an automated path refuses `provider`, when only a person
+    /// drives it (`declared::ACP_HUMAN_ONLY` or `declared::HUMAN_ONLY`).
+    pub fn human_only_refusal(&self, provider: &str) -> Option<&'static str> {
+        self.human_only.get(provider).copied()
     }
     /// A registered provider whose definition has no `model_args`.
     fn ignores_model(&self, provider: &str) -> bool {

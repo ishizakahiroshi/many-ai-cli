@@ -435,6 +435,7 @@ pub fn validate_definition(
                 "source",
                 "update",
                 "connection",
+                "human_only",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -633,6 +634,9 @@ pub fn rules_file_name(value: &str) -> bool {
 fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     let mut out = vec![];
     one_of(&def.connection, "connection", &["pty", "acp"], &mut out);
+    if def.human_only {
+        out.extend(human_only_problems(def));
+    }
     if let Some(s) = &def.slash_commands {
         if !s.source.is_empty() && !https_url(&s.source) {
             out.push(diag(
@@ -860,6 +864,48 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
                 "presentation.order and presentation.handoff_order must not be negative",
             ));
         }
+    }
+    out
+}
+
+/// A `human_only` provider is started and typed into by a person only, so it
+/// declares nothing that runs it without one: no headless mode, no routines,
+/// and no permission mode or allowed tool list that would answer its
+/// permission prompts at launch. `routines: {"enabled": false}` only says
+/// what is already true and is accepted.
+fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut refuse = |field: &str, what: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            field,
+            &format!("a human_only provider is driven by a person only and cannot declare {what}"),
+        ));
+    };
+    if let Some(launch) = &def.launch {
+        if launch.headless.is_some() {
+            refuse("launch.headless", "a headless mode");
+        }
+        if !launch.permission_args.is_empty() {
+            refuse("launch.permission_args", "permission modes");
+        }
+    }
+    if let Some(p) = &def.permissions {
+        if !p.modes.is_empty() {
+            refuse("permissions.modes", "permission modes");
+        }
+        if !p.allowed_tools_args.is_empty() {
+            refuse("permissions.allowed_tools_args", "an allowed tool list");
+        }
+        if p.choices.iter().any(|choice| choice != "default") {
+            refuse("permissions.choices", "permission modes");
+        }
+    }
+    if let Some(r) = &def.routines
+        && (r.enabled != Some(false) || !r.completion_mode.is_empty())
+    {
+        refuse("routines", "routines");
     }
     out
 }

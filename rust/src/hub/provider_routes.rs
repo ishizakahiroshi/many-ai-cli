@@ -76,6 +76,10 @@ struct DeclarationEntry {
     builtin: bool,
     /// `pty` or `acp`.
     connection: String,
+    /// Only a person drives it (`acp`, or a terminal provider declared
+    /// `human_only`): the screen does not offer it to children, relays or
+    /// routines.
+    human_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     presentation: Option<PresentationDefinition>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +116,7 @@ fn declarations(registry: &Registry) -> DeclarationsResponse {
             .map(|def| DeclarationEntry {
                 capability_report: crate::profile::capability_report::report(&def),
                 builtin: is_builtin(&def.id),
+                human_only: !crate::profile::declared::automation_allowed(&def),
                 connection: if def.connection.is_empty() {
                     "pty".into()
                 } else {

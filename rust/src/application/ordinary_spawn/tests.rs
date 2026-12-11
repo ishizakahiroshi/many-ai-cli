@@ -242,17 +242,30 @@ impl Fixture {
         let registry = Registry::build(
             Layers {
                 embedded: Some(embedded_definitions().unwrap()),
-                user: Some(vec![crate::proto::provider::Definition {
-                    schema_version: 1,
-                    id: "fixture-acp".into(),
-                    display_name: "Fixture ACP".into(),
-                    connection: "acp".into(),
-                    launch: Some(crate::proto::provider::LaunchDefinition {
-                        executable: "fixture-acp-bin".into(),
+                user: Some(vec![
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-acp".into(),
+                        display_name: "Fixture ACP".into(),
+                        connection: "acp".into(),
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-acp-bin".into(),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    }),
-                    ..Default::default()
-                }]),
+                    },
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-person".into(),
+                        display_name: "Fixture Person".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-person-bin".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ]),
                 ..Default::default()
             },
             &default_adapters(),
@@ -363,12 +376,23 @@ impl Fixture {
         &self,
         body: OrdinarySpawnRequest,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
+        self.spawn_with(body, false).await
+    }
+    /// A start with the dashboard's proof (`from_ui`) or with the Hub token
+    /// alone.
+    async fn spawn_with(
+        &self,
+        body: OrdinarySpawnRequest,
+        from_ui: bool,
+    ) -> Result<Option<OrchestrationId>, SpawnError> {
+        let epoch = self.service.core.auth_epoch();
+        let verified = VerifiedConfirmationRequest::after_server_authentication(epoch)
+            .with_ui_origin(from_ui.then(|| VerifiedUiOrigin::after_server_verification(epoch)));
+        assert_eq!(verified.from_ui(), from_ui);
         self.service
             .spawn(
                 body,
-                &VerifiedConfirmationRequest::after_server_authentication(
-                    self.service.core.auth_epoch(),
-                ),
+                &verified,
                 &HttpWaitCancellation::default(),
                 UNIX_EPOCH + Duration::from_secs(1767323045),
                 0,
@@ -970,4 +994,81 @@ async fn an_acp_provider_is_refused_as_a_terminal_session() {
     let error = f.spawn(body).await.unwrap_err();
     assert_eq!((error.status, error.code), (400, "acp_provider"));
     assert!(f.capture.requests.lock().unwrap().is_empty());
+    // The dashboard's proof does not change that.
+    let mut body = f.body();
+    body.provider = "fixture-acp".into();
+    let error = f.spawn_with(body, true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (400, "acp_provider"));
+}
+
+/// A terminal provider declared `human_only` starts as a terminal session, but
+/// only from the signed-in dashboard, and only as the person's own session.
+#[tokio::test]
+async fn a_human_only_provider_starts_only_from_the_dashboard() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let person = || {
+        let mut body = f.body();
+        body.provider = "fixture-person".into();
+        body.isolate_worktree = Some(false);
+        body
+    };
+    // The Hub token alone (the CLI, another AI, a script) is refused.
+    let error = f.spawn_with(person(), false).await.unwrap_err();
+    assert_eq!(
+        (error.status, error.code, error.detail),
+        (
+            403,
+            "dashboard_required",
+            crate::profile::declared::HUMAN_ONLY_DASHBOARD
+        )
+    );
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // With the dashboard's proof it starts, with the person's own first prompt.
+    let mut body = person();
+    body.client_request_id = "request_person-1".into();
+    f.spawn_with(body, true).await.unwrap();
+    let request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(request.spec.provider, "fixture-person");
+    assert_eq!(
+        request.spec.registration_metadata.initial_prompt,
+        "synthetic injection"
+    );
+    assert!(matches!(request.kind, WrappedStartKind::OrdinaryAi { .. }));
+    // Not a handoff from another session, not headless, even from the
+    // dashboard. (This fixture has no conductor owner, so a conductor start is
+    // checked on the rule itself below.)
+    let refusals: [fn(&mut OrdinarySpawnRequest); 2] = [
+        |body| body.handoff_from = 7,
+        |body| body.execution_mode = "headless".into(),
+    ];
+    for change in refusals {
+        let mut body = person();
+        change(&mut body);
+        let error = f.spawn_with(body, true).await.unwrap_err();
+        assert_eq!(
+            (error.status, error.code, error.detail),
+            (
+                403,
+                "automation_refused",
+                crate::profile::declared::HUMAN_ONLY
+            )
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    let mut conductor = person();
+    conductor.orchestration = true;
+    assert_eq!(
+        human_only_start(&conductor, true).unwrap_err().code,
+        "automation_refused"
+    );
+    assert_eq!(
+        human_only_start(&conductor, false).unwrap_err(),
+        DASHBOARD_REQUIRED
+    );
+    assert!(human_only_start(&person(), true).is_ok());
+    // An ordinary provider still starts with the Hub token alone.
+    let mut body = f.body();
+    body.isolate_worktree = Some(false);
+    f.spawn_with(body, false).await.unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
 }

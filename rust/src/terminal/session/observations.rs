@@ -914,6 +914,9 @@ impl Session {
 #[path = "acp_gate_tests.rs"]
 mod acp_gate_tests;
 #[cfg(test)]
+#[path = "human_only_gate_tests.rs"]
+mod human_only_gate_tests;
+#[cfg(test)]
 #[path = "numbering_tests.rs"]
 mod numbering_tests;
 #[cfg(test)]

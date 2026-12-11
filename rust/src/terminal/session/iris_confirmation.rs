@@ -83,7 +83,7 @@ impl Session {
         self.connected
             && self.native_detection_eligible(Timestamp::now())
             && !self.subscription_login
-            && !crate::profile::declared::is_acp(&self.snapshot.provider)
+            && !crate::profile::declared::is_human_only(&self.snapshot.provider)
             && self.snapshot.execution_mode != "headless"
             && self.ended.is_none()
             && !self.native_prompt_visible
