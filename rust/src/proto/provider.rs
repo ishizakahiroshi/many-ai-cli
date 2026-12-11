@@ -242,6 +242,42 @@ pub struct VersionVariantDefinition {
     /// profile (see [`VariantProfileDefinition`]).
     #[serde(rename = "profile", skip_serializing_if = "Option::is_none")]
     pub profile: Option<VariantProfileDefinition>,
+    /// How the Hub asks this version whether a subscription profile is signed
+    /// in (see [`VariantStatusDefinition`]).
+    #[serde(rename = "status", skip_serializing_if = "Option::is_none")]
+    pub status: Option<VariantStatusDefinition>,
+}
+
+/// The sign-in status check of a version: the arguments the Hub runs it with
+/// (with the profile's folders), and how its output is read. It counts as
+/// signed in only when it exits 0, prints something on standard output, and
+/// prints none of `error_phrases` (an argument the CLI did not take prints its
+/// usage and may still exit 0) and none of `logged_out_phrases`. The output
+/// (an account, often an email address) is never kept, logged or returned.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantStatusDefinition {
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// Text that means "not signed in" (letter case ignored).
+    #[serde(
+        rename = "logged_out_phrases",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub logged_out_phrases: Vec<String>,
+    /// Text, on either output stream, that means the command did not run as
+    /// asked (matched as written); the status is then unknown.
+    #[serde(
+        rename = "error_phrases",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub error_phrases: Vec<String>,
 }
 
 /// The folders a version of a CLI gets inside a subscription profile, besides

@@ -8,7 +8,9 @@
 //! provider's profile folder variable holds that profile's folder, exactly as
 //! the Hub set it (`launch_for`). Anything else (no profile, a profile of
 //! another provider inherited from a parent session, a folder variable the
-//! person changed) launches as before.
+//! person changed) launches as before. The sign-in status check the Hub runs
+//! in a profile folder it resolved itself gets the same folders
+//! ([`folder_environment`]).
 //!
 //! Nothing is copied from the person's own folders: the new folders start
 //! empty. The only file the Hub writes is the service file, once, when it is
@@ -55,12 +57,46 @@ pub fn variant_environment(
     let Some(folder) = session_folder(paths, home, cfg, provider, environment) else {
         return Ok(vec![]);
     };
+    folder_environment(
+        paths,
+        &folder,
+        profile,
+        Some(&ProfileSet {
+            home,
+            cfg,
+            provider,
+        }),
+    )
+}
+
+/// The profiles of a provider, whose service files the port of another one
+/// must not repeat.
+pub struct ProfileSet<'a> {
+    pub home: &'a Path,
+    pub cfg: &'a Config,
+    pub provider: &'a str,
+}
+
+/// [`variant_environment`] for a command the Hub runs itself in a profile
+/// folder it resolved (the sign-in status check), so that command reads the
+/// profile's own settings and state too. The service file is written as for a
+/// launch when `others` is given; without it the folders only.
+pub fn folder_environment(
+    paths: &RuntimePaths,
+    folder: &Path,
+    profile: &VariantProfileDefinition,
+    others: Option<&ProfileSet<'_>>,
+) -> io::Result<Vec<(String, String)>> {
+    if profile.dirs.is_empty() {
+        return Ok(vec![]);
+    }
+    check_path(paths, folder)?;
     // Checked again here (a definition is validated when it is loaded), so a
     // name that could leave the profile folder never reaches the disk.
     if !usable(profile) {
         return Err(invalid("the provider declares unusable profile folders"));
     }
-    let root = Dir::open_or_create_private(&existing_target(&folder))?;
+    let root = Dir::open_or_create_private(&existing_target(folder))?;
     let mut out = Vec::with_capacity(profile.dirs.len());
     for d in &profile.dirs {
         root.child_dir(&d.dir, true)?;
@@ -69,13 +105,11 @@ pub fn variant_environment(
             folder.join(&d.dir).to_string_lossy().into_owned(),
         ));
     }
-    if let Some(service) = &profile.service {
+    if let (Some(service), Some(set)) = (&profile.service, others) {
         let ports = ServicePorts {
             paths,
-            home,
-            cfg,
-            provider,
-            own: &folder,
+            set,
+            own: folder,
         };
         seed_service(paths, &root, service, &ports)?;
     }
@@ -136,26 +170,25 @@ fn env<'a>(environment: &'a [String], name: &str) -> Option<&'a str> {
 /// Where the other profiles of the provider keep their service files.
 struct ServicePorts<'a> {
     paths: &'a RuntimePaths,
-    home: &'a Path,
-    cfg: &'a Config,
-    provider: &'a str,
+    set: &'a ProfileSet<'a>,
     own: &'a Path,
 }
 impl ServicePorts<'_> {
     /// The ports the other profiles' service files name. A file that is
     /// missing or cannot be read names none.
     fn in_use(&self, service: &ProfileServiceDefinition) -> BTreeSet<i64> {
-        self.cfg
+        self.set
+            .cfg
             .subscriptions
-            .get(self.provider)
+            .get(self.set.provider)
             .into_iter()
             .flatten()
             .filter_map(|profile| {
                 let folder = config::resolve_subscription_profile_dir(
                     self.paths,
-                    self.provider,
+                    self.set.provider,
                     profile,
-                    Some(self.home),
+                    Some(self.set.home),
                 )
                 .ok()?;
                 if folder == self.own {

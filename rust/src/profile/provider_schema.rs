@@ -136,6 +136,27 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "profile",
                 kind: "*VariantProfileDefinition",
             },
+            Field {
+                name: "status",
+                kind: "*VariantStatusDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantStatusDefinition",
+        fields: &[
+            Field {
+                name: "args",
+                kind: "[]string",
+            },
+            Field {
+                name: "logged_out_phrases",
+                kind: "[]string",
+            },
+            Field {
+                name: "error_phrases",
+                kind: "[]string",
+            },
         ],
     },
     Schema {
@@ -1098,6 +1119,10 @@ impl GoWire for ProfileDirDefinition {
 }
 impl GoWire for ProfileServiceDefinition {
     const GO_TYPE: &'static str = "ProfileServiceDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantStatusDefinition {
+    const GO_TYPE: &'static str = "VariantStatusDefinition";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for AdapterRefs {

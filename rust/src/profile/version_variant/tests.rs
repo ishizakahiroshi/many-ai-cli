@@ -365,6 +365,61 @@ fn profile_folders_of_a_variant_are_decoded_and_bad_ones_are_refused() {
     assert!(!check(&nine).1.is_empty());
 }
 
+#[test]
+fn a_variant_status_check_is_decoded_and_bad_ones_are_refused() {
+    use crate::profile::{registry::default_adapters, validation::validate_definition};
+    let check = |status: &str| {
+        let raw = format!(
+            r#"{{"schema_version":1,"id":"synthetic-tool","display_name":"Synthetic","launch":{{"executable":"synthetic"}},"version_variants":[{{"name":"v2","version_pattern":"^synthetic v2","status":{status}}}]}}"#
+        );
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        let errors: Vec<String> = diagnostics
+            .iter()
+            .filter(|d| d.severity.as_str() == "error")
+            .map(|d| d.field.clone())
+            .collect();
+        (def, errors)
+    };
+    let good = r#"{"args":["auth","list","--standalone"],"logged_out_phrases":["Not signed in"],"error_phrases":["ERROR","Unexpected"]}"#;
+    let (def, errors) = check(good);
+    assert!(errors.is_empty(), "{errors:?}");
+    let status = def.version_variants[0].status.as_ref().unwrap();
+    assert_eq!(status.args, ["auth", "list", "--standalone"]);
+    assert_eq!(status.logged_out_phrases, ["Not signed in"]);
+    assert_eq!(status.error_phrases, ["ERROR", "Unexpected"]);
+    // Error phrases are optional.
+    assert!(
+        check(r#"{"args":["whoami"],"logged_out_phrases":["Not signed in"]}"#)
+            .1
+            .is_empty()
+    );
+    let nine = format!(
+        r#"{{"args":["whoami"],"logged_out_phrases":["x"],"error_phrases":[{}]}}"#,
+        (0..9)
+            .map(|i| format!(r#""e{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for bad in [
+        r#"{"logged_out_phrases":["Not signed in"]}"#.to_owned(),
+        r#"{"args":["whoami"]}"#.to_owned(),
+        r#"{"args":["whoami"],"logged_out_phrases":[" "]}"#.to_owned(),
+        r#"{"args":["whoami"],"logged_out_phrases":["a\u0007b"]}"#.to_owned(),
+        r#"{"args":["$(whoami)"],"logged_out_phrases":["Not signed in"]}"#.to_owned(),
+        r#"{"args":["whoami"],"logged_out_phrases":["Not signed in"],"error_phrases":[""]}"#
+            .to_owned(),
+        nine,
+    ] {
+        let (_, errors) = check(&bad);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.starts_with("version_variants[0].status")),
+            "{bad}: {errors:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn detection_runs_the_version_command_once_per_unchanged_executable() {
     let root = tempfile::tempdir().unwrap();

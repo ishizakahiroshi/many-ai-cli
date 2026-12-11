@@ -1,9 +1,12 @@
 //! Official CLI authentication-status boundary. Raw stdout never reaches HTTP,
 //! logs, configuration or errors; credentials remain vendor-owned files.
 use crate::{
-    config::RuntimePaths,
+    config::{ConfigStore, RuntimePaths},
     process::{self, ExitOutcome, ManagedProcess, ProcessPlan, SpawnOptions},
-    proto::core::{CoreFuture, TaskCancellation},
+    proto::{
+        core::{CoreFuture, TaskCancellation},
+        provider::{VariantStatusDefinition, VersionVariantDefinition},
+    },
 };
 use serde::Serialize;
 use std::{
@@ -12,6 +15,7 @@ use std::{
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 #[derive(Clone, Default, PartialEq, Eq, Serialize)]
@@ -44,6 +48,10 @@ pub struct NativeSubscriptionCli {
     paths: RuntimePaths,
     cwd: PathBuf,
     pub(super) environment: Vec<String>,
+    /// The Hub's configuration and vendor home, so a version that keeps a
+    /// background service file in a profile gets it before its first run here
+    /// too, with a port no other profile uses (see `with_profiles`).
+    profiles: Option<(Arc<ConfigStore>, PathBuf)>,
 }
 impl NativeSubscriptionCli {
     pub fn new(paths: RuntimePaths, cwd: PathBuf, environment: Vec<String>) -> Self {
@@ -51,7 +59,14 @@ impl NativeSubscriptionCli {
             paths,
             cwd,
             environment,
+            profiles: None,
         }
+    }
+    /// Without this, a version that declares profile folders still gets them
+    /// for its status check, but no service file is written.
+    pub fn with_profiles(mut self, config: Arc<ConfigStore>, home: PathBuf) -> Self {
+        self.profiles = Some((config, home));
+        self
     }
     pub(super) fn lookup(&self, provider: &str) -> io::Result<String> {
         process::execpath::Resolver::new(
@@ -68,22 +83,17 @@ impl NativeSubscriptionCli {
         profile: &Path,
         timeout: Duration,
     ) -> io::Result<ProcessPlan> {
-        let key = env_key(provider)
-            .ok_or_else(|| io::Error::other("provider does not support subscription profiles"))?;
-        crate::profile::subscriptions::check_path(&self.paths, profile)?;
-        let resolver = process::execpath::Resolver::new(
-            process::execpath::Platform::native(),
-            &self.environment,
-            &self.cwd,
-            &process::execpath::NativeFs,
-        );
-        let executable = resolver.look_path(provider).map_err(|_| {
+        self.command_for(provider, profile, timeout, None, &[])
+    }
+    /// The provider's CLI on PATH. Trial acceptance can invoke only an
+    /// explicitly supplied synthetic CLI.
+    fn executable(&self, provider: &str) -> io::Result<String> {
+        let executable = self.lookup(provider).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("provider CLI not found in PATH: {provider}"),
             )
         })?;
-        // Trial acceptance can invoke only an explicitly supplied synthetic CLI.
         if self.paths.is_trial()
             && !crate::files::scope::under_roots(
                 Path::new(&executable),
@@ -95,38 +105,48 @@ impl NativeSubscriptionCli {
                 "trial requires a synthetic profile CLI",
             ));
         }
-        let args: Vec<OsString> = match provider {
-            "claude" => vec!["auth".into(), "status".into()],
-            "codex" => vec!["login".into(), "status".into()],
-            "grok" => vec!["models".into()],
-            _ => vec!["providers".into(), "list".into()],
-        };
-        let (executable, args) = vendor_command(&self.environment, executable, args);
-        let mut env: BTreeMap<OsString, Option<OsString>> = BTreeMap::new();
+        Ok(executable)
+    }
+    /// The Hub's environment (the last spelling of a name wins).
+    fn base_env(&self) -> BTreeMap<OsString, Option<OsString>> {
+        let mut env = BTreeMap::new();
         for entry in &self.environment {
             if let Some((name, value)) = entry.split_once('=') {
-                if cfg!(windows) {
-                    let old = env
-                        .keys()
-                        .find(|name0| name0.to_string_lossy().eq_ignore_ascii_case(name))
-                        .cloned();
-                    if let Some(old) = old {
-                        env.remove(&old);
-                    }
-                }
-                env.insert(name.into(), Some(value.into()));
+                set_env(&mut env, name, value.into());
             }
         }
-        if cfg!(windows) {
-            let old = env
-                .keys()
-                .find(|name0| name0.to_string_lossy().eq_ignore_ascii_case(&key))
-                .cloned();
-            if let Some(old) = old {
-                env.remove(&old);
-            }
+        env
+    }
+    /// The status command: `args` declared by the installed version (else the
+    /// provider's fixed status arguments), run with the profile folder and the
+    /// `folders` that version keeps inside it.
+    fn command_for(
+        &self,
+        provider: &str,
+        profile: &Path,
+        timeout: Duration,
+        args: Option<&[String]>,
+        folders: &[(String, String)],
+    ) -> io::Result<ProcessPlan> {
+        let key = env_key(provider)
+            .ok_or_else(|| io::Error::other("provider does not support subscription profiles"))?;
+        crate::profile::subscriptions::check_path(&self.paths, profile)?;
+        let executable = self.executable(provider)?;
+        let args: Vec<OsString> = match args {
+            Some(args) => args.iter().map(OsString::from).collect(),
+            None => match provider {
+                "claude" => vec!["auth".into(), "status".into()],
+                "codex" => vec!["login".into(), "status".into()],
+                "grok" => vec!["models".into()],
+                _ => vec!["providers".into(), "list".into()],
+            },
+        };
+        let (executable, args) = vendor_command(&self.environment, executable, args);
+        let mut env = self.base_env();
+        set_env(&mut env, &key, profile.as_os_str().to_owned());
+        for (name, value) in folders {
+            set_env(&mut env, name, value.into());
         }
-        env.insert(key.into(), Some(profile.as_os_str().to_owned()));
         Ok(ProcessPlan {
             executable: executable.into(),
             args,
@@ -138,6 +158,112 @@ impl NativeSubscriptionCli {
             pipe_drain_timeout: Duration::from_secs(2),
         })
     }
+    /// The version variant of the provider's installed CLI, read the way a
+    /// launch reads it (`profile::version_variant`: cached by executable, so an
+    /// unchanged CLI starts nothing extra). `None` for a provider without
+    /// variants, or a version that is unknown or matches none: the status
+    /// check then runs as before.
+    async fn variant(
+        &self,
+        provider: &str,
+        cancel: &TaskCancellation,
+    ) -> Option<VersionVariantDefinition> {
+        use crate::profile::version_variant::{self, VersionCache};
+        let declared = crate::profile::declared::builtin(provider)?;
+        if declared.version_variants.is_empty() {
+            return None;
+        }
+        let executable = self.executable(provider).ok()?;
+        let stamp = version_variant::stamp(Path::new(&executable));
+        let cache = VersionCache::new(&self.paths);
+        let line = version_variant::detect(Some(&cache), stamp, || async {
+            let args = crate::update::plan::version_args(declared.update.as_ref())
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            let (program, args) = vendor_command(&self.environment, executable.clone(), args);
+            let plan = ProcessPlan {
+                executable: program.into(),
+                args,
+                cwd: self.cwd.clone(),
+                env: self.base_env(),
+                stdin: vec![],
+                timeout: version_variant::VERSION_TIMEOUT,
+                output_cap: version_variant::VERSION_OUTPUT_CAP,
+                pipe_drain_timeout: Duration::from_secs(1),
+            };
+            let output = process::run_capped_with_options(
+                &plan,
+                cancel.token(),
+                SpawnOptions {
+                    no_window: true,
+                    stderr_null: true,
+                    stdin_null: true,
+                    env_clear: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()?;
+            let clean = output.outcome
+                == (ExitOutcome::Exited {
+                    code: Some(0),
+                    signal: None,
+                });
+            (clean && !output.stdout_truncated).then_some(output.stdout)
+        })
+        .await;
+        version_variant::select(&declared.version_variants, line.as_deref()).cloned()
+    }
+    /// The folders a version keeps inside the profile, prepared as a launch
+    /// prepares them (with the service file when the Hub's profiles are known).
+    fn variant_folders(
+        &self,
+        provider: &str,
+        profile: &Path,
+        variant: Option<&VersionVariantDefinition>,
+    ) -> io::Result<Vec<(String, String)>> {
+        let Some(declared) = variant.and_then(|v| v.profile.as_ref()) else {
+            return Ok(vec![]);
+        };
+        let snapshot = match &self.profiles {
+            Some((config, home)) => Some((
+                config
+                    .snapshot()
+                    .map_err(|_| io::Error::other("subscription configuration unavailable"))?
+                    .config,
+                home,
+            )),
+            None => None,
+        };
+        let set = snapshot
+            .as_ref()
+            .map(|(cfg, home)| crate::profile::subscriptions::ProfileSet {
+                home,
+                cfg,
+                provider,
+            });
+        crate::profile::subscriptions::folder_environment(
+            &self.paths,
+            profile,
+            declared,
+            set.as_ref(),
+        )
+    }
+}
+/// Sets `name` (Windows names compare case-insensitively, so an older spelling
+/// is replaced).
+fn set_env(env: &mut BTreeMap<OsString, Option<OsString>>, name: &str, value: OsString) {
+    if cfg!(windows) {
+        let old = env
+            .keys()
+            .find(|name0| name0.to_string_lossy().eq_ignore_ascii_case(name))
+            .cloned();
+        if let Some(old) = old {
+            env.remove(&old);
+        }
+    }
+    env.insert(name.into(), Some(value));
 }
 impl SubscriptionCli for NativeSubscriptionCli {
     fn status<'a>(
@@ -154,13 +280,29 @@ impl SubscriptionCli for NativeSubscriptionCli {
                     "provider status command cancelled",
                 ));
             }
-            let plan = self.command(provider, profile, timeout)?;
+            // The installed version decides the arguments, how the output is
+            // read, and which folders of the profile it needs (C2's version
+            // variants; v1 or an unknown version keeps the fixed check).
+            let variant = self.variant(provider, cancel).await;
+            let declared = variant
+                .as_ref()
+                .and_then(|v| v.status.clone())
+                .filter(|s| !s.args.is_empty());
+            let folders = self.variant_folders(provider, profile, variant.as_ref())?;
+            let plan = self.command_for(
+                provider,
+                profile,
+                timeout,
+                declared.as_ref().map(|s| s.args.as_slice()),
+                &folders,
+            )?;
             let (mut child, _) = ManagedProcess::spawn_owned_with_options(
                 plan,
                 1,
                 SpawnOptions {
                     no_window: true,
-                    stderr_null: true,
+                    // A declared check also reads its error output for a usage error.
+                    stderr_null: declared.is_none(),
                     stdin_null: true,
                     env_clear: true,
                     ..Default::default()
@@ -187,9 +329,56 @@ impl SubscriptionCli for NativeSubscriptionCli {
                     ));
                 }
             };
-            parse_status(provider, &String::from_utf8_lossy(&output.stdout), code)
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            match &declared {
+                Some(declared) => declared_status(
+                    declared,
+                    &stdout,
+                    &String::from_utf8_lossy(&output.stderr),
+                    code,
+                ),
+                None => parse_status(provider, &stdout, code),
+            }
         })
     }
+}
+/// The sign-in status a version declares (`version_variants[].status`, see
+/// [`VariantStatusDefinition`]): unknown (an error) when the command failed or
+/// printed a declared error phrase on either stream (a usage error can still
+/// exit 0), signed out on a declared signed-out phrase, unknown when it printed
+/// nothing, and signed in otherwise. Nothing of the output is kept: a signed-in
+/// listing names the account, often an email address.
+pub fn declared_status(
+    declared: &VariantStatusDefinition,
+    stdout: &str,
+    stderr: &str,
+    code: i32,
+) -> io::Result<Status> {
+    if code != 0 {
+        return Err(io::Error::other("provider status command failed"));
+    }
+    let said = |phrase: &String| {
+        !phrase.is_empty() && (stdout.contains(phrase.as_str()) || stderr.contains(phrase.as_str()))
+    };
+    if declared.error_phrases.iter().any(said) {
+        return Err(io::Error::other(
+            "provider status command did not accept its arguments",
+        ));
+    }
+    let lower = crate::proto::unicode::simple_lower(stdout);
+    if declared.logged_out_phrases.iter().any(|phrase| {
+        let phrase = crate::proto::unicode::simple_lower(phrase.trim());
+        !phrase.is_empty() && lower.contains(&phrase)
+    }) {
+        return Ok(Status::default());
+    }
+    if stdout.trim().is_empty() {
+        return Err(io::Error::other("provider status command printed nothing"));
+    }
+    Ok(Status {
+        logged_in: true,
+        ..Default::default()
+    })
 }
 pub(super) fn vendor_command(
     environment: &[String],

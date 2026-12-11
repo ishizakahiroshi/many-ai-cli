@@ -19,7 +19,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Mutex,
 };
-pub use variant::variant_environment;
+pub use variant::{ProfileSet, folder_environment, variant_environment};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeedNotice {

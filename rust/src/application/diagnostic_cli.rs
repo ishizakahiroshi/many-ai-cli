@@ -61,11 +61,14 @@ pub async fn run(
             cwd: context.cwd.clone(),
             environment: context.environment.clone(),
         }),
-        subscription_cli: Arc::new(super::subscriptions::cli::NativeSubscriptionCli::new(
-            context.paths.clone(),
-            context.cwd.clone(),
-            context.environment.clone(),
-        )),
+        subscription_cli: Arc::new(
+            super::subscriptions::cli::NativeSubscriptionCli::new(
+                context.paths.clone(),
+                context.cwd.clone(),
+                context.environment.clone(),
+            )
+            .with_profiles(context.config.clone(), context.vendor_home.clone()),
+        ),
     });
     let report = doctor
         .run(cancel)

@@ -34,7 +34,10 @@ Release artifacts are published at
   (`~/.config/opencode`) are not copied into the profile. Before, a profile used
   your global settings and the same default port as every other OpenCode, so
   an OpenCode started with other folders could stop at "Starting background
-  server...". OpenCode 1 profiles are unchanged.
+  server...". The profile's sign-in check also uses those folders, and for
+  OpenCode 2 runs `opencode auth list --standalone` (without a background
+  server) instead of OpenCode 1's `providers list`. OpenCode 1 profiles are
+  unchanged.
 
 ### Fixed
 

@@ -1125,6 +1125,43 @@ fn version_variants(
         if let Some(profile) = &v.profile {
             out.extend(variant_profile(&field, profile, config_dir_env));
         }
+        if let Some(status) = &v.status {
+            out.extend(variant_status(&field, status));
+        }
+    }
+    out
+}
+
+/// `version_variants[i].status` (see [`VariantStatusDefinition`]). Without a
+/// signed-out phrase any output would read as signed in, so one is required.
+fn variant_status(field: &str, status: &VariantStatusDefinition) -> Vec<Diagnostic> {
+    let mut out = args(&format!("{field}.status.args"), &status.args, false);
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.status.{name}"),
+            message,
+        ));
+    };
+    if status.args.is_empty() {
+        problem("args", "status.args names the status command's arguments");
+    }
+    let phrase = |p: &String| !p.trim().is_empty() && p.chars().count() <= 120 && !control(p);
+    if status.logged_out_phrases.is_empty()
+        || status.logged_out_phrases.len() > 8
+        || !status.logged_out_phrases.iter().all(phrase)
+    {
+        problem(
+            "logged_out_phrases",
+            "status.logged_out_phrases is 1 to 8 phrases of 1 to 120 characters without control characters",
+        );
+    }
+    if status.error_phrases.len() > 8 || !status.error_phrases.iter().all(phrase) {
+        problem(
+            "error_phrases",
+            "status.error_phrases is at most 8 phrases of 1 to 120 characters without control characters",
+        );
     }
     out
 }

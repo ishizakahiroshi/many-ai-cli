@@ -959,7 +959,8 @@ impl HubComposition {
                 paths.clone(),
                 context.cwd.clone(),
                 context.environment.clone(),
-            ),
+            )
+            .with_profiles(context.config.clone(), context.vendor_home.clone()),
         );
         let subscriptions = crate::application::subscriptions::SubscriptionService::new(
             crate::application::subscriptions::SubscriptionDependencies {
