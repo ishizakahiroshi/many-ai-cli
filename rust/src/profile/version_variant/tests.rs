@@ -26,14 +26,23 @@ fn the_version_line_decides_the_variant_and_anything_unknown_keeps_v1() {
             .map(|v| v.name.as_str()),
         Some("v2")
     );
-    // A bare v2 number is v2 as well.
-    assert!(select(variants, Some("2.0.3")).is_some());
+    // A bare v2 number is v2 as well, and so is every later major version:
+    // a future CLI is far more likely to keep v2's flags than to go back to v1's.
+    for later in [
+        "2.0.3",
+        "opencode v3.0.0",
+        "v9.1.0",
+        "12.5.1",
+        "opencode v10.0.0",
+    ] {
+        assert!(select(variants, Some(later)).is_some(), "{later:?}");
+    }
     // v1 prints a bare version, and garbage or nothing is not a version.
     for unknown in [
         "1.19.5",
         "opencode v1.19.5",
+        "0.9.0",
         "error: unknown option --version",
-        "12.5.1",
         "",
         "   ",
     ] {
