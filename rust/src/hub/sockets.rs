@@ -163,7 +163,10 @@ impl SocketRegistry {
         connection: WrapperConnectionId,
         rejection: proto::Message,
     ) -> Result<(), SessionError> {
-        if rejection.r#type != "reattach_reject" {
+        if !matches!(
+            rejection.r#type.as_str(),
+            "reattach_reject" | super::websocket::REGISTER_REJECT
+        ) {
             return Err(SessionError::InvalidRequest(
                 "invalid handshake rejection".into(),
             ));

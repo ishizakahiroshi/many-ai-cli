@@ -405,13 +405,18 @@ impl WebSocketService {
             let (binding, mut ack, effects, receipt, metadata) = match registration {
                 Ok(registration) => registration,
                 Err(error) => {
-                    if reattach && let Some(rejection) = reattach_rejection(requested, &error) {
+                    let rejection = if reattach {
+                        reattach_rejection(requested, &error)
+                    } else {
+                        register_rejection(&error)
+                    };
+                    if let Some(rejection) = rejection {
                         let sent = self
                             .sockets
                             .reject_pending_wrapper(connection, rejection)
                             .await;
                         if let Err(error) = sent {
-                            (self.warning)("reattach rejection", &error);
+                            (self.warning)("registration rejection", &error);
                         }
                     }
                     self.sockets.close_pending_wrapper(connection).await?;
@@ -863,6 +868,23 @@ fn reattach_rejection(requested: i64, error: &SessionError) -> Option<proto::Mes
         ..Default::default()
     })
 }
+/// The refusal of a first registration that the person who ran the wrapper
+/// can act on (an AI only the dashboard starts): the wrapper prints its reason
+/// in that terminal instead of a bare transport failure. Only this fixed reason
+/// is sent; any other refusal still just closes the socket.
+fn register_rejection(error: &SessionError) -> Option<proto::Message> {
+    let SessionError::InvalidRequest(reason) = error else {
+        return None;
+    };
+    (reason == crate::profile::declared::HUMAN_ONLY_DASHBOARD).then(|| proto::Message {
+        r#type: REGISTER_REJECT.into(),
+        reason: reason.clone(),
+        ..Default::default()
+    })
+}
+/// The frame type of [`register_rejection`]; the wrapper reads it in
+/// `wrapper::transport::register`.
+pub(crate) const REGISTER_REJECT: &str = "register_reject";
 fn size(message: &proto::Message) -> Option<TerminalSize> {
     (message.cols > 0 && message.rows > 0).then_some(TerminalSize {
         cols: message.cols,
@@ -1281,6 +1303,24 @@ mod tests {
         assert!(
             reattach_rejection(7, &SessionError::Transport("private diagnostic".into())).is_none()
         );
+    }
+    /// A first registration refused for a reason the person can act on (an AI
+    /// only the dashboard starts) tells the wrapper why; other refusals do not.
+    #[test]
+    fn a_registration_refused_for_the_dashboard_tells_the_wrapper_why() {
+        let reason = crate::profile::declared::HUMAN_ONLY_DASHBOARD;
+        let rejection = register_rejection(&SessionError::InvalidRequest(reason.into())).unwrap();
+        assert_eq!(
+            (rejection.r#type.as_str(), rejection.reason.as_str()),
+            (REGISTER_REJECT, reason)
+        );
+        for other in [
+            SessionError::InvalidRequest("invalid startup process identity".into()),
+            SessionError::InvalidRequest(INVALID_PROVIDER.into()),
+            SessionError::Transport("private diagnostic".into()),
+        ] {
+            assert!(register_rejection(&other).is_none());
+        }
     }
     #[test]
     fn internal_registration_header_is_bounded_one_claim_and_never_disclosed() {
