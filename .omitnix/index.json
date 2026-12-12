@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "cb37a2f4839a6066d531a498409a0d1078819b6b",
+    "commit": "082d37b081c8f007e73e351b17144e0a744825a4",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2208,
-    "analyzed": 1742,
+    "discovered": 2209,
+    "analyzed": 1743,
     "unresolved": 18,
     "unknown": 0,
     "unclaimed": 448,
@@ -53515,6 +53515,36 @@
     },
     {
       "path": "web/tests/boot-guard.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/cli-update-toggle.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

@@ -259,6 +259,14 @@ export function cliUpdateDisabledNote(entry: { reason?: string; running_sessions
   }
 }
 
+// 「更新の対象」のスイッチを出すか。スイッチで変えられない理由（未インストール・更新コマンドが
+// 無い・試験モード・あなただけが起動する AI）では出さない。あなただけが起動する AI は、Hub が
+// 更新もバージョンの確認もしないので、ON にしても何も起きない。
+const UPDATE_TOGGLE_FIXED_REASONS = new Set(['not_installed', 'update_not_configured', 'trial_scope', 'human_only']);
+export function cliUpdateToggleShown(reason: string | undefined): boolean {
+  return !UPDATE_TOGGLE_FIXED_REASONS.has(reason || '');
+}
+
 // cliUpdateRowState は行の更新ボタンの状態を決める。jobRunning は「今まさにこの
 // provider を更新中のジョブが、いま見ている一覧上で進行中」を指す（他クライアント発の
 // already_updating は eligibility 側の reason で表現される）。

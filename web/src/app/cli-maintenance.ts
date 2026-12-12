@@ -15,6 +15,7 @@ import {
   cliUpdateRowState,
   cliUpdateSummaryCounts,
   cliUpdateSummaryParts,
+  cliUpdateToggleShown,
   cliVersionCellText,
   formatCliDateTime,
   type CliInstallStatus,
@@ -283,13 +284,13 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
     return `<span class="cli-maint-note-inline" title="${escapeHtml(note)}">${escapeHtml(note)}</span>${pill}`;
   }
 
-  // 更新の対象にするかのスイッチ。更新コマンドが無い・未インストール・試験モードの AI は
-  // スイッチで変えられないので出さない。OFF かどうかは更新できない理由（update_disabled /
-  // login_may_be_required）から読む。
+  // 更新の対象にするかのスイッチ。更新コマンドが無い・未インストール・試験モード・あなただけが
+  // 起動する AI は、スイッチで変えられないので出さない（cliUpdateToggleShown）。OFF かどうかは
+  // 更新できない理由（update_disabled / login_may_be_required）から読む。
   function updateToggleHtml(status: CliInstallStatus, entry: CliUpdateEligibilityEntry | undefined): string {
     if (!entry) return '';
     const reason = entry.reason || '';
-    if (reason === 'not_installed' || reason === 'update_not_configured' || reason === 'trial_scope') return '';
+    if (!cliUpdateToggleShown(reason)) return '';
     const on = reason !== 'update_disabled' && reason !== 'login_may_be_required';
     const label = tx('cli_maintenance_update_toggle', '更新の対象');
     const pending = togglePending.has(status.id);
