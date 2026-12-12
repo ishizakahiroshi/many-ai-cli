@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "4706043180645bfaa4819b2a01761702fde0f6f6",
+    "commit": "b20644d5470b6a4773d8b2d5b3cb0d623bb1a221",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -51177,7 +51177,8 @@
         "screen_to_api": {
           "state": "value",
           "value": [
-            "/api/auth/status"
+            "/api/auth/status",
+            "/api/auth/tailscale"
           ]
         }
       },
