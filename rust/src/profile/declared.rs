@@ -1029,6 +1029,10 @@ mod tests {
             ["low", "medium", "high", "xhigh", "max"]
         );
         assert!(launch.headless.is_none() && launch.permission_args.is_empty());
+        // The person types the model name (`agy models` lists them); the
+        // sample names none, so the dashboard's field takes any name.
+        let models = def.models.as_ref().expect("models");
+        assert!(models.allow_custom && models.items.is_empty() && models.list.is_none());
         assert!(def.permissions.is_none() && def.routines.is_none());
         assert!(def.version_variants.is_empty() && def.update.is_none());
         assert_eq!(

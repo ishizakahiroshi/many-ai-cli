@@ -119,6 +119,8 @@ impl CoreEffectSink for Boundary {
 }
 struct Fixture {
     paths: RuntimePaths,
+    /// The providers the service sees (embedded plus the fixture's own).
+    registry: Registry,
     service: Arc<OrdinarySpawnService>,
     capture: Arc<Capture>,
     policy: Arc<Policy>,
@@ -265,6 +267,22 @@ impl Fixture {
                         }),
                         ..Default::default()
                     },
+                    // A person's own terminal AI added with a model and an
+                    // effort mapping, like the Antigravity sample.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "synthetic-person".into(),
+                        display_name: "Synthetic Person".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "synthetic-person-bin".into(),
+                            model_args: vec!["--model".into(), "{model}".into()],
+                            effort_args: vec!["--effort".into(), "{effort}".into()],
+                            effort_levels: vec!["low".into(), "high".into()],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
                     // Its definition passes a flag that approves every tool call.
                     crate::proto::provider::Definition {
                         schema_version: 1,
@@ -285,6 +303,7 @@ impl Fixture {
         );
         let policy = Arc::new(Policy::default());
         let hooks = Arc::new(Hooks::default());
+        let snapshot = registry.clone();
         let tasks = crate::hub::task_owner::HubTaskOwner::new(tokio::runtime::Handle::current());
         let retained = Arc::new(RetainedWorktrees::new(
             crate::files::safe_fs::Dir::open_or_create_private_components(
@@ -313,6 +332,7 @@ impl Fixture {
         Self {
             _root: root,
             paths,
+            registry: snapshot,
             service: Arc::new(service),
             capture,
             policy,
@@ -1106,4 +1126,127 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
     body.isolate_worktree = Some(false);
     f.spawn_with(body, false).await.unwrap();
     assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
+}
+
+/// A start from the dashboard for an AI the person added, followed in the order
+/// it runs: the request the new-session form sends, the Hub's start, the Hub's
+/// policy, the wrapper's command line and the command the wrapper runs.
+#[tokio::test]
+async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request_body = |model: &str, effort: &str| -> OrdinarySpawnRequest {
+        let json = serde_json::json!({
+            "provider": "synthetic-person",
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+            "model": model,
+            "effort": effort,
+        });
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    f.spawn_with(request_body("synthetic-model-name", "high"), true)
+        .await
+        .unwrap();
+    let mut request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (request.spec.model.as_str(), request.spec.effort.as_str()),
+        ("synthetic-model-name", "high")
+    );
+    // The Hub's own policy over the same providers resolves the start once.
+    let visible = |path: &Path| -> PathBuf {
+        let text = path.to_string_lossy().into_owned();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    };
+    let root = visible(f.paths.root());
+    let vendor = root.join("vendor-home");
+    std::fs::create_dir_all(&vendor).unwrap();
+    struct Unchanged;
+    impl crate::application::spawn_policy::PathEnvironment for Unchanged {
+        fn sanitize(&self, environment: &[String]) -> std::io::Result<Vec<String>> {
+            Ok(environment.to_vec())
+        }
+    }
+    let registry = f.registry.clone();
+    let policy = crate::application::spawn_policy::ConfigSpawnLaunchPolicy::new(
+        f.paths.clone(),
+        Arc::new(ConfigStore::new(f.paths.clone(), Config::defaults(&f.paths)).unwrap()),
+        crate::application::spawn_policy::SpawnPolicyDependencies {
+            registry: Arc::new(move || Ok(registry.clone())),
+            local_models: Arc::new(|| Ok(Default::default())),
+            path_environment: Arc::new(Unchanged),
+            vendor_home: vendor,
+            hub_cwd: root.clone(),
+            seeded: Arc::new(|_| {}),
+            trusted: Arc::new(|_, _| {}),
+        },
+    )
+    .unwrap();
+    request.policy = policy.resolve(&request.spec, &[]).unwrap();
+    request.spec.registration_proof = Some(SpawnRegistrationProof::issue().unwrap());
+    let options = crate::application::wrapped_spawn::WrapperSpawnOptions {
+        paths: f.paths.clone(),
+        executable: root.join("synthetic-wrapper.exe"),
+        application_home: root.clone(),
+        environment: vec![],
+        hub_port: 49181,
+        parent_shell: String::new(),
+        pending_capacity: 1,
+        reap_timeout: Duration::from_secs(1),
+    };
+    let argv = crate::application::wrapped_spawn::ordinary_start_argv(&options, &policy, &request)
+        .unwrap();
+    let wrap = argv.iter().position(|v| v == "wrap").unwrap();
+    assert_eq!(argv[wrap + 1], "synthetic-person");
+    let wrapper: Vec<String> = argv[wrap + 2..]
+        .iter()
+        .map(|v| v.to_string_lossy().into_owned())
+        .collect();
+    let parsed = crate::wrapper::launch::WrapperArgs::parse(&wrapper);
+    assert_eq!(parsed.parse_error, None);
+    assert_eq!(
+        (parsed.model.as_str(), parsed.effort.as_str()),
+        ("synthetic-model-name", "high")
+    );
+    // The wrapper spells both the way the definition says.
+    let plan = crate::wrapper::launch::prepare_launch_with_registry(
+        &Config::defaults(&f.paths),
+        "synthetic-person",
+        parsed,
+        &f.registry,
+    )
+    .unwrap();
+    assert!(
+        plan.provider_args
+            .windows(2)
+            .any(|v| v == ["--model", "synthetic-model-name"])
+    );
+    assert!(
+        plan.provider_args
+            .windows(2)
+            .any(|v| v == ["--effort", "high"])
+    );
+    // A value that would be read as a flag, or a level the definition does not
+    // list, is refused before anything runs (the checks the built-ins have).
+    for (model, effort, detail) in [
+        ("-synthetic", "", "invalid model value"),
+        ("synthetic-model-name", "-high", "invalid effort"),
+        ("synthetic-model-name", "max", "invalid effort"),
+    ] {
+        let error = f
+            .spawn_with(request_body(model, effort), true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.detail),
+            (400, detail),
+            "{model} {effort}"
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // An added AI without an effort mapping still takes no level.
+    let mut body = request_body("", "high");
+    body.provider = "fixture-person".into();
+    let error = f.spawn_with(body, true).await.unwrap_err();
+    assert_eq!((error.status, error.detail), (400, "invalid effort"));
 }

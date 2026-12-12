@@ -950,6 +950,62 @@ fn the_declarations_route_gives_the_screen_every_providers_declared_values() {
     }
 }
 
+/// An AI the person added that takes a model on its command line tells the
+/// new-session form so (the declared names, free input when allowed); the
+/// built-ins and an added AI without a model mapping do not.
+#[test]
+fn the_declarations_say_which_added_ai_takes_a_model() {
+    let (_temp, paths, store) = setup();
+    let sample: Definition = serde_json::from_str(include_str!(
+        "../../../../docs/samples/antigravity-terminal-sample.json"
+    ))
+    .unwrap();
+    let mut listed = definition("synthetic-listed");
+    listed.launch.as_mut().unwrap().model_args = vec!["--model".into(), "{model}".into()];
+    listed.models = Some(ModelsDefinition {
+        items: vec![ModelDefinition {
+            id: "synthetic-model".into(),
+            label: "Synthetic".into(),
+        }],
+        ..Default::default()
+    });
+    for added in [sample, listed, definition("synthetic-plain")] {
+        let created = response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(added).unwrap(),
+            ),
+            &store,
+            &paths,
+        );
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
+    }
+    let body = value(&response(
+        &request("GET", "/api/providers/declarations", json!(null)),
+        &store,
+        &paths,
+    ));
+    let list = body["declarations"].as_array().unwrap();
+    let choice = |id: &str| list.iter().find(|d| d["id"] == id).unwrap()["model_choice"].clone();
+    assert_eq!(
+        choice("antigravity-cli"),
+        json!({"items": [], "allow_custom": true})
+    );
+    assert_eq!(
+        choice("synthetic-listed"),
+        json!({"items": [{"id": "synthetic-model", "label": "Synthetic"}], "allow_custom": false})
+    );
+    for id in ["synthetic-plain", "claude", "codex"] {
+        assert!(choice(id).is_null(), "{id}");
+    }
+}
+
 #[test]
 fn a_token_only_caller_cannot_change_a_builtin_definition() {
     let (_temp, paths, store) = setup();

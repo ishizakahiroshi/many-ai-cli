@@ -866,3 +866,60 @@ fn relative_vendor_seed_reads_hub_cwd_and_retains_environment_text() {
             .contains("light")
     );
 }
+/// A start that carries another AI's contract is refused, never run under it:
+/// the profile a person keeps for one AI does not move another AI's folder.
+#[test]
+fn another_providers_profile_is_refused_not_applied() {
+    let mut f = fixture(
+        |cfg| {
+            cfg.subscriptions.insert(
+                "claude".into(),
+                vec![SubscriptionProfile {
+                    id: "synthetic-profile".into(),
+                    ..Default::default()
+                }],
+            );
+        },
+        LocalModelSnapshot::default(),
+    );
+    let added = Registry::build(
+        Layers {
+            embedded: Some(embedded_definitions().unwrap()),
+            user: Some(vec![crate::proto::provider::Definition {
+                schema_version: 1,
+                id: "synthetic-person".into(),
+                display_name: "Synthetic".into(),
+                launch: Some(crate::proto::provider::LaunchDefinition {
+                    executable: "synthetic-person-bin".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+        &default_adapters(),
+    );
+    f.policy.dependencies.registry = Arc::new(move || Ok(added.clone()));
+    for provider in ["synthetic-person", "codex"] {
+        let mut request = spec(f.paths.root(), provider);
+        request.subscription_profile_id = "synthetic-profile".into();
+        let error = f.policy.resolve(&request, &[]).err().unwrap();
+        let public = crate::application::ordinary_spawn::policy_error(error);
+        assert_eq!(
+            (public.status, public.code),
+            (400, "invalid_subscription"),
+            "{provider}"
+        );
+    }
+    // The profile's own AI still runs under it.
+    let mut request = spec(f.paths.root(), "claude");
+    request.subscription_profile_id = "synthetic-profile".into();
+    assert!(
+        f.policy
+            .resolve(&request, &[])
+            .unwrap()
+            .subscription_environment
+            .iter()
+            .any(|entry| entry == "MANY_AI_CLI_SUBSCRIPTION_ID=synthetic-profile")
+    );
+}

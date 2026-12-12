@@ -726,5 +726,26 @@ impl WrappedSessionSpawner for ProcessWrappedSpawner {
     }
 }
 
+/// The wrapper command line an ordinary start runs with the policy it resolved,
+/// for tests that follow a start from the dashboard's request to the wrapper's
+/// flags. `None` when the start would be refused here.
+#[cfg(test)]
+pub(crate) fn ordinary_start_argv(
+    options: &WrapperSpawnOptions,
+    policy: &dyn SpawnLaunchPolicy,
+    request: &WrappedStartRequest,
+) -> Option<Vec<std::ffi::OsString>> {
+    launch::prepare_start(
+        options,
+        policy,
+        &request.spec,
+        &request.policy,
+        request.kind,
+        &|_| {},
+    )
+    .ok()
+    .map(|prepared| prepared.process.args)
+}
+
 #[cfg(test)]
 mod tests;

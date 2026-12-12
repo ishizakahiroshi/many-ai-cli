@@ -83,6 +83,36 @@ fn human_only_start(
     }
     Ok(())
 }
+/// Whether a start may carry this thinking-effort level. A built-in checks it
+/// against its shipped levels, as before. A provider the person added maps the
+/// level through its own definition (`launch.effort_args`, limited to
+/// `launch.effort_levels` when it lists them) and keeps the built-ins' shape
+/// rule, so a value that would be read as a flag (`-…`) never reaches its
+/// command line. Without a mapping it takes no level.
+fn valid_effort(
+    provider: &str,
+    effort: &str,
+    definition: Option<&crate::proto::provider::EffectiveDefinition>,
+) -> bool {
+    if effort.is_empty() {
+        return true;
+    }
+    let registered =
+        !crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) && provider != "shell";
+    if !registered {
+        return config::validate_effort(provider, effort).is_ok();
+    }
+    let Some(definition) = definition else {
+        return false;
+    };
+    definition
+        .definition
+        .launch
+        .as_ref()
+        .is_some_and(|l| !l.effort_args.is_empty())
+        && crate::core_provider_launch::interactive::valid_effort_level_shape(effort)
+        && crate::profile::registry::effort_args(definition, effort).is_ok()
+}
 pub trait OrdinarySpawnHooks: Send + Sync {
     /// Required registration delivery owner; execute only after core accepts
     /// metadata, never against an unregistered label or an invented session ID.
@@ -285,12 +315,7 @@ impl OrdinarySpawnService {
                 offset,
                 lease.id,
                 &mut ownership,
-                definition.as_ref().is_some_and(|d| {
-                    d.definition
-                        .launch
-                        .as_ref()
-                        .is_some_and(|l| l.headless.is_some())
-                }),
+                definition.as_ref(),
             )
             .await;
         let (spec, policy, kind) = match prepared {
@@ -341,8 +366,14 @@ impl OrdinarySpawnService {
         offset: i32,
         attempt: SpawnAttemptId,
         ownership: &mut PreparationOwnership,
-        headless: bool,
+        definition: Option<&crate::proto::provider::EffectiveDefinition>,
     ) -> Result<(WrappedSpawnSpec, ResolvedSpawnPolicy, WrappedStartKind), SpawnError> {
+        let headless = definition.is_some_and(|d| {
+            d.definition
+                .launch
+                .as_ref()
+                .is_some_and(|l| l.headless.is_some())
+        });
         let cfg = self
             .config
             .snapshot()
@@ -351,8 +382,9 @@ impl OrdinarySpawnService {
         body.effort = body.effort.trim().to_owned();
         body.execution_mode = config::normalize_execution_mode(&body.execution_mode);
         body.permission_preset = config::normalize_permission_preset(&body.permission_preset);
-        config::validate_effort(&body.provider, &body.effort)
-            .map_err(|_| SpawnError::bad("invalid effort"))?;
+        if !valid_effort(&body.provider, &body.effort, definition) {
+            return Err(SpawnError::bad("invalid effort"));
+        }
         config::validate_permission_preset(&body.permission_preset)
             .map_err(|_| SpawnError::bad("invalid permission_preset"))?;
         body.execution_mode = config::resolve_execution_mode(

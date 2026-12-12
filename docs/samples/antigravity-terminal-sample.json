@@ -10,6 +10,9 @@
     "effort_args": ["--effort", "{effort}"],
     "effort_levels": ["low", "medium", "high", "xhigh", "max"]
   },
+  "models": {
+    "allow_custom": true
+  },
   "instructions": {
     "rules_file": "AGENTS.md"
   },

@@ -407,6 +407,41 @@ fn ordinary_prepared_policy_is_used_once_and_delegation_overrides_both_values() 
     assert_eq!(t.policy.resolves.load(Ordering::SeqCst), 0);
 }
 
+/// A Hub started inside another AI's profile session carries that profile's id
+/// in its environment. An AI the person added, which has no profiles, does not
+/// inherit it (its session would show the other AI's contract); a built-in
+/// keeps what it inherited, as before.
+#[test]
+fn an_added_ai_does_not_inherit_another_ais_profile_from_the_hub() {
+    let t = runtime(8, true);
+    let inherited = "synthetic-claude-profile";
+    for (provider, expected) in [
+        ("synthetic-custom", None),
+        ("claude", Some(std::ffi::OsString::from(inherited))),
+    ] {
+        let mut req = ordinary(&t, 1);
+        req.spec.provider = provider.into();
+        req.spec.risk_confirmed = true;
+        req.policy
+            .base_environment
+            .push(format!("MANY_AI_CLI_SUBSCRIPTION_ID={inherited}"));
+        let prepared = launch::prepare_start(
+            &t.options,
+            t.policy.as_ref(),
+            &req.spec,
+            &req.policy,
+            req.kind,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.process.env[std::ffi::OsStr::new("MANY_AI_CLI_SUBSCRIPTION_ID")],
+            expected,
+            "{provider}"
+        );
+    }
+}
+
 #[test]
 fn bare_keeps_only_shell_utf8_label_self_trial_proof_and_resolved_environment() {
     let t = runtime(8, true);

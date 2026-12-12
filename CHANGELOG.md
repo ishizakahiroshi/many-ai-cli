@@ -83,6 +83,21 @@ Release artifacts are published at
 
 ### Fixed
 
+- **An AI CLI you added now gets the model and effort you choose in the
+  new-session form.** When its definition passes a model (`launch.model_args`),
+  the form shows the model field with the definition's names (`models.items`),
+  and takes any name when `models.allow_custom` is set; when it lists effort
+  levels, the chosen level is sent. Before, the form hid the model field and
+  sent neither, although it showed the effort field, and the Hub refused an
+  effort for an added AI. A value that would be read as a flag (`-...`) is
+  refused as for the built-ins. The Antigravity terminal sample now takes any
+  model name (see `agy models`). Not verified against a real `agy` yet.
+- **A session of an AI CLI you added no longer shows another AI's subscription
+  profile.** The new-session form sends only a profile of the AI being started,
+  and the Hub no longer hands an AI you added the profile of the session the
+  Hub itself was started in (a Hub started inside a Claude profile session
+  labeled the new session with that profile). A start that names another AI's
+  profile is refused, as before.
 - A subscription profile added from the dashboard can now sign in even when your
   default settings define permission, sandbox or environment policy. Before,
   such a profile could not even open its login session, and the screen still

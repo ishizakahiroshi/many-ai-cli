@@ -94,12 +94,38 @@ struct DeclarationEntry {
     routines: Option<RoutinesDefinition>,
     #[serde(skip_serializing_if = "is_zero_limit")]
     context_limit: i64,
+    /// A provider the person added that takes a model on its command line
+    /// (`launch.model_args`): the new-session form offers the model field with
+    /// the declared names, and free input when `models.allow_custom`. The
+    /// built-ins keep their own model list, so they never carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_choice: Option<ModelChoice>,
     /// What it can and cannot do (`profile::capability_report`), for the
     /// registration screen.
     capability_report: Vec<crate::profile::capability_report::CapabilityLine>,
 }
 fn is_zero_limit(value: &i64) -> bool {
     *value == 0
+}
+#[derive(Serialize)]
+struct ModelChoice {
+    items: Vec<ModelDefinition>,
+    allow_custom: bool,
+}
+fn model_choice(def: &Definition) -> Option<ModelChoice> {
+    if is_builtin(&def.id)
+        || !def
+            .launch
+            .as_ref()
+            .is_some_and(|launch| !launch.model_args.is_empty())
+    {
+        return None;
+    }
+    let models = def.models.clone().unwrap_or_default();
+    Some(ModelChoice {
+        items: models.items,
+        allow_custom: models.allow_custom,
+    })
 }
 #[derive(Serialize)]
 struct DeclarationsResponse {
@@ -124,6 +150,7 @@ fn declarations(registry: &Registry) -> DeclarationsResponse {
                 },
                 enabled: def.enabled.unwrap_or(true),
                 context_limit: def.models.as_ref().map_or(0, |m| m.context_limit),
+                model_choice: model_choice(&def),
                 id: def.id,
                 display_name: def.display_name,
                 presentation: def.presentation,
