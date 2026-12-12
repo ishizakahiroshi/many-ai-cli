@@ -886,6 +886,40 @@ fn definition_file(f: &Fixture, extra: serde_json::Value) -> String {
     std::fs::write(f.cwd.join("def.json"), serde_json::to_vec(&value).unwrap()).unwrap();
     "def.json".into()
 }
+/// A definition only a person drives (`human_only`, like the Antigravity
+/// sample) has no headless mode to add and no `provider test` to run: the report
+/// points to the dashboard instead of offering either.
+#[tokio::test]
+async fn add_of_a_person_only_definition_points_to_the_dashboard() {
+    let f = fixture();
+    // An executable that exists (the add looks for it on PATH); it never runs.
+    let (command, _) = echo_tool();
+    let file = definition_file(
+        &f,
+        serde_json::json!({
+            "id": "synthetic-person",
+            "human_only": true,
+            "launch": {"executable": command},
+        }),
+    );
+    let report = online(&f)
+        .add(&AddArgs {
+            definition_file: Some(file),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        report.contains("headless: no (only a person drives it"),
+        "{report}"
+    );
+    assert!(!report.contains("--headless-arg"), "{report}");
+    assert!(!report.contains("provider test"), "{report}");
+    assert!(
+        report.contains("next: start it yourself from the dashboard"),
+        "{report}"
+    );
+}
 #[tokio::test]
 async fn add_from_a_definition_file_registers_it_and_the_flags_win() {
     let f = fixture();

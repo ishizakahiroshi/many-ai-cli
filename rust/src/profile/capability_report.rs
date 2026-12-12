@@ -84,7 +84,13 @@ pub fn report(d: &Definition) -> Vec<CapabilityLine> {
         launch.is_some_and(|l| l.headless.is_some()),
         "headless",
         "can run as a non-interactive child",
-        "no headless arguments are declared (--headless-arg / --prompt-via)",
+        // Only a person drives it: validation refuses a headless mode, so
+        // there are no flags to point to.
+        if crate::profile::declared::human_only_reason(d).is_some() {
+            "none: only a person drives it, so it never runs as a non-interactive child"
+        } else {
+            "no headless arguments are declared (--headless-arg / --prompt-via)"
+        },
     ));
     let models = d.models.as_ref();
     out.push(declared(
@@ -314,6 +320,14 @@ mod tests {
         let automation = lines.iter().find(|l| l.key == "automation").unwrap();
         assert_eq!(automation.state, UNAVAILABLE);
         assert!(automation.detail.contains("human_only") && !automation.detail.contains("ACP"));
+        // It is not pointed to the headless flags it may not declare.
+        let headless = lines.iter().find(|l| l.key == "headless").unwrap();
+        assert_eq!(headless.state, UNAVAILABLE);
+        assert!(
+            !headless.detail.contains("--headless-arg"),
+            "{}",
+            headless.detail
+        );
     }
 
     #[test]
