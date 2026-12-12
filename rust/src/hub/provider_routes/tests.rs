@@ -429,6 +429,71 @@ fn builtin_first_edit_empty_revision_disable_and_stale_conflict() {
     assert_eq!(current.enabled, Some(false));
     assert_eq!(current.display_name, "Edited Claude");
 }
+/// The terminal sample that only a person drives (`human_only`) is added the
+/// way `provider add --definition` sends it (the Hub token only), then edited
+/// and removed. Each step backs the definition up and reads the backup back:
+/// that read must accept a `human_only` definition, which may not declare a
+/// headless mode.
+#[test]
+fn a_person_only_definition_is_added_edited_and_removed_with_its_backups() {
+    let (_temp, paths, store) = setup();
+    let sample: Definition = serde_json::from_str(include_str!(
+        "../../../../docs/samples/antigravity-terminal-sample.json"
+    ))
+    .unwrap();
+    assert!(sample.human_only);
+    let id = sample.id.clone();
+    let created = token_only(
+        &request(
+            "POST",
+            "/api/providers",
+            serde_json::to_value(&sample).unwrap(),
+        ),
+        &store,
+        &paths,
+    );
+    assert_eq!(
+        created.status,
+        201,
+        "{}",
+        String::from_utf8_lossy(&created.body)
+    );
+    let registered = store.snapshot().unwrap().registry.lookup(&id).unwrap();
+    assert!(registered.definition.human_only);
+    let mut desired = sample.clone();
+    desired.display_name = "Changed".into();
+    let changed = token_only(
+        &request(
+            "PATCH",
+            &format!("/api/providers/{id}"),
+            json!({"expected_revision":store.snapshot().unwrap().registry.revision(),"definition":desired}),
+        ),
+        &store,
+        &paths,
+    );
+    assert_eq!(
+        changed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+    let mut delete = request("DELETE", &format!("/api/providers/{id}"), json!(null));
+    delete.query = format!(
+        "expected_revision={}",
+        store.snapshot().unwrap().registry.revision()
+    );
+    let deleted = token_only(&delete, &store, &paths);
+    assert_eq!(
+        deleted.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&deleted.body)
+    );
+    let backups = std::fs::read_dir(paths.resource(Resource::ProviderBackups).join(&id))
+        .unwrap()
+        .count();
+    assert_eq!(backups, 3, "create, before-edit and before-delete");
+}
 #[test]
 fn source_backup_failure_rolls_back_create_before_reload() {
     let (_temp, paths, store) = setup();

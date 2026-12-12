@@ -676,7 +676,9 @@ fn read_record(dir: &Dir, name: &str, expected_id: &str) -> Result<RevisionRecor
         display_name: expected_id.into(),
         launch: Some(LaunchDefinition {
             executable: "validation-placeholder".into(),
-            headless: Some(HeadlessDefinition {
+            // A definition that only a person drives (`human_only`) may not
+            // declare a headless mode, so the placeholder leaves it out for one.
+            headless: (!record.payload.human_only).then(|| HeadlessDefinition {
                 format: "validation-placeholder".into(),
                 ..Default::default()
             }),
