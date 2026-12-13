@@ -2791,9 +2791,15 @@ async fn a_child_outside_what_was_approved_is_refused() {
         ..Default::default()
     };
     let run = |roles: Vec<RelayRoleDisclosure>, child_cwd: &str| {
+        let approval = if roles.is_empty() {
+            RelayApproval::Person
+        } else {
+            RelayApproval::Plan(roles)
+        };
+        lock(&f.program.approvals).insert("approval-synthetic".into(), approval);
         Run::new(
             RelayFile {
-                approved_roles: roles,
+                orchestration_id: "approval-synthetic".into(),
                 child_cwd: child_cwd.into(),
                 ..Default::default()
             },

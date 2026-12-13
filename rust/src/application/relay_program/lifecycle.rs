@@ -106,6 +106,29 @@ impl RelayProgram {
         }
         let handle = self.resolve(parent, id, true)?;
         let parent = core.details(parent).ok_or_else(RelayError::parent)?;
+        // After a restart the Hub holds no approval for this relay (it is never
+        // read back from `relay.json`). A person approves it again, here in the
+        // dashboard, before it continues; the run is not locked while they decide.
+        let relay_id = {
+            let run = handle.lock().await;
+            run.file.orchestration_id.clone()
+        };
+        if lock(&self.approvals).get(&relay_id).is_none() {
+            let (mode, roles) = {
+                let run = handle.lock().await;
+                (run.file.mode.clone(), run.file.roles.clone())
+            };
+            let cfg = self.cfg()?;
+            let approval = if confirmations_apply(&roles, &cfg.orchestration) {
+                RelayApproval::Plan(
+                    self.confirm_relay(&parent, &mode, &roles, &cfg, now)
+                        .await?,
+                )
+            } else {
+                RelayApproval::Person
+            };
+            lock(&self.approvals).insert(relay_id, approval);
+        }
         let mut run = handle.lock().await;
         if run.parent_attached && run.file.parent_session_id != parent.binding.session.0 {
             return Err(RelayError::missing());

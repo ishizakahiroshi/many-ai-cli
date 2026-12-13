@@ -214,6 +214,18 @@ pub struct RelayProgram {
     started: std::sync::atomic::AtomicBool,
     /// How long a relay an AI conductor started waits for a person (ms).
     confirm_timeout_ms: std::sync::atomic::AtomicU64,
+    /// What a person approved, per relay id. Held only in memory: it is never
+    /// read back from `relay.json`, so editing that file and restarting the Hub
+    /// cannot widen or drop it.
+    approvals: Mutex<BTreeMap<String, RelayApproval>>,
+}
+/// The approval a relay runs under.
+#[derive(Clone, Debug)]
+enum RelayApproval {
+    /// A person started it from the dashboard (or turned confirmations off).
+    Person,
+    /// A person approved this plan when an AI conductor started it.
+    Plan(Vec<RelayRoleDisclosure>),
 }
 /// A relay start nobody answers in this long is refused.
 const RELAY_CONFIRM_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -372,6 +384,7 @@ impl RelayProgram {
             state: Mutex::new(State::default()),
             started: false.into(),
             confirm_timeout_ms: RELAY_CONFIRM_TIMEOUT_MS.into(),
+            approvals: Mutex::new(BTreeMap::new()),
         }))
     }
     pub fn tasks(&self) -> HubTaskHandle {
@@ -688,13 +701,16 @@ impl RelayProgram {
         // A relay an AI conductor starts is shown to a person first, once, as
         // the whole plan; the children then start without asking again, but only
         // inside what was approved.
-        let approved_roles = if start_needs_a_person(actor, &roles, &cfg.orchestration) {
-            self.confirm_relay(&parent, &request.mode, &roles, &cfg, now)
-                .await?
+        let approval = if start_needs_a_person(actor, &roles, &cfg.orchestration) {
+            RelayApproval::Plan(
+                self.confirm_relay(&parent, &request.mode, &roles, &cfg, now)
+                    .await?,
+            )
         } else {
-            Vec::new()
+            RelayApproval::Person
         };
         let id = format!("r{}-{}", parent.binding.session.0, now.unix_nanos());
+        lock(&self.approvals).insert(id.clone(), approval);
         let start_id_claim = self.claim_start_id(&id)?;
         let _start_parent_claim = self.claim_start_parent(parent.binding.session)?;
         let mut admission = self.reserve(parent.binding.session, 2)?;
@@ -761,7 +777,6 @@ impl RelayProgram {
                 roles,
                 extra: request.extra,
                 child_cwd,
-                approved_roles,
                 worktree_path: worktree.to_string_lossy().into_owned(),
                 branch,
                 base_commit: base.clone(),
@@ -1480,8 +1495,11 @@ fn start_needs_a_person(
     roles: &BTreeMap<String, Role>,
     cfg: &config::OrchestrationConfig,
 ) -> bool {
-    actor.binding.is_some()
-        && match config::effective_spawn_confirm_mode(&cfg.spawn_confirm_mode) {
+    actor.binding.is_some() && confirmations_apply(roles, cfg)
+}
+/// Whether `spawn_confirm_mode` asks for a confirmation of these roles.
+fn confirmations_apply(roles: &BTreeMap<String, Role>, cfg: &config::OrchestrationConfig) -> bool {
+    match config::effective_spawn_confirm_mode(&cfg.spawn_confirm_mode) {
             "off" => false,
             "providers" => roles.values().any(|role| {
                 cfg.spawn_confirm_providers
@@ -1611,9 +1629,19 @@ impl RelayProgram {
         role: &str,
         settings: &Role,
     ) -> Result<(), RelayError> {
-        if run.file.approved_roles.is_empty() {
-            return Ok(());
-        }
+        let approved_roles = match lock(&self.approvals).get(&run.file.orchestration_id).cloned() {
+            Some(RelayApproval::Person) => return Ok(()),
+            Some(RelayApproval::Plan(list)) => list,
+            // Nothing the Hub holds: a restart dropped it (or `relay.json` was
+            // edited). A person approves again by resuming from the dashboard.
+            None => {
+                return Err(RelayError::new(
+                    503,
+                    "relay_approval_required",
+                    "this relay has no approval held by the Hub; resume it from the dashboard to approve it again",
+                ));
+            }
+        };
         let cfg = self.cfg()?;
         let tier = crate::orchestration::child_options::resolve_permission(
             &settings.provider,
@@ -1624,7 +1652,7 @@ impl RelayProgram {
         )
         .tier;
         let cwd = Path::new(&run.file.child_cwd);
-        let allowed = run.file.approved_roles.iter().any(|approved| {
+        let allowed = approved_roles.iter().any(|approved| {
             approved.role == role
                 && approved.provider == settings.provider
                 && crate::orchestration::child_options::tier_rank(&tier)
