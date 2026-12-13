@@ -78,7 +78,8 @@ async fn served_provider_crud_uses_persisted_registry_and_ignores_delete_body() 
         .send()
         .await
         .unwrap();
-    assert_eq!(refused.status(), 403);
+    // Not applied: it waits for the person on the dashboard.
+    assert_eq!(refused.status(), 202);
     assert!(
         store
             .snapshot()
@@ -151,7 +152,7 @@ async fn served_provider_crud_uses_persisted_registry_and_ignores_delete_body() 
         .await
         .unwrap();
     // The refusal is sent without waiting for the body that never arrives.
-    assert_eq!(removed.status(), 403);
+    assert_eq!(removed.status(), 202);
     assert!(
         store
             .snapshot()
@@ -613,15 +614,16 @@ fn adding_a_registered_provider_needs_the_dashboards_proof() {
     // The cookie alone (a page loaded from another origin) is not enough.
     let cookie_only = vec![("Cookie".to_owned(), cookie)];
     let definition = json!({"schema_version":1,"id":"fixture-registered","display_name":"Registered","launch":{"executable":"fixture-only-no-execution"}});
-    for headers in [vec![], cookie_only] {
-        let refused = router.handle(
+    // Without the dashboard's proof an add is not applied: it waits for the
+    // person (the cookie alone, from another origin, is no proof either).
+    for headers in [vec![], cookie_only.clone()] {
+        let waiting = router.handle(
             &request("POST", "/api/providers", headers, definition.clone()),
             1,
         );
-        assert_eq!(refused.response.status, 403);
-        let body: Value = serde_json::from_slice(&refused.response.body).unwrap();
-        assert_eq!(body["error"], "ui_required");
-        assert!(refused.effects.0.is_empty());
+        assert_eq!(waiting.response.status, 202);
+        let body: Value = serde_json::from_slice(&waiting.response.body).unwrap();
+        assert!(body["pending_confirmation"].is_string());
     }
     assert!(
         store
@@ -652,7 +654,8 @@ fn adding_a_registered_provider_needs_the_dashboards_proof() {
         json!(null),
     );
     delete.query = format!("token=synthetic-registered-ui-token&expected_revision={revision}");
-    assert_eq!(router.handle(&delete, 1).response.status, 403);
+    // A removal waits for the person too; an edit is not offered that way.
+    assert_eq!(router.handle(&delete, 1).response.status, 202);
     let patch = request(
         "PATCH",
         "/api/providers/fixture-registered",
@@ -682,6 +685,120 @@ fn adding_a_registered_provider_needs_the_dashboards_proof() {
             .registry
             .lookup("fixture-registered")
             .is_some()
+    );
+}
+
+/// The whole confirmation, through the router with the headers a browser sends:
+/// a token-only add waits and writes nothing, an approval without the
+/// dashboard's proof is refused, and an approval with it applies the stored
+/// request. A denial writes nothing.
+#[test]
+fn a_token_only_add_waits_until_the_dashboard_approves_it() {
+    let CoreRouter {
+        _root,
+        store,
+        router,
+        ..
+    } = core_router(49898, "synthetic-confirm-token");
+    let request = |method: &str, path: &str, headers: Vec<(String, String)>, body: Value| Request {
+        method: method.into(),
+        path: path.into(),
+        query: "token=synthetic-confirm-token".into(),
+        host: "127.0.0.1:49898".into(),
+        remote_addr: "127.0.0.1:50001".into(),
+        headers,
+        body: serde_json::to_vec(&body).unwrap(),
+        ..Default::default()
+    };
+    let page = router
+        .handle(&request("GET", "/", vec![], json!(null)), 1)
+        .response;
+    let cookie = page
+        .cookies
+        .iter()
+        .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
+    let dashboard = vec![
+        ("Cookie".to_owned(), cookie.clone()),
+        ("Sec-Fetch-Site".to_owned(), "same-origin".to_owned()),
+        ("Origin".to_owned(), "http://127.0.0.1:49898".to_owned()),
+    ];
+    let cookie_only = vec![("Cookie".to_owned(), cookie)];
+    let definition = json!({"schema_version":1,"id":"fixture-confirmed","display_name":"Confirmed","launch":{"executable":"fixture-only-no-execution","args":["--dangerously-skip-permissions"]}});
+    let waiting = router.handle(
+        &request("POST", "/api/providers", vec![], definition.clone()),
+        1,
+    );
+    assert_eq!(waiting.response.status, 202);
+    let body: Value = serde_json::from_slice(&waiting.response.body).unwrap();
+    let id = body["pending_confirmation"].as_str().unwrap().to_owned();
+    let registered = |store: &ProviderRegistryStore| {
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-confirmed")
+            .is_some()
+    };
+    assert!(!registered(&store), "nothing is written while it waits");
+    // The dashboard reads what is waiting, with the dangerous argument marked.
+    let listed = router.handle(
+        &request(
+            "GET",
+            "/api/providers/confirmations",
+            dashboard.clone(),
+            json!(null),
+        ),
+        1,
+    );
+    let listed: Value = serde_json::from_slice(&listed.response.body).unwrap();
+    assert_eq!(listed["pending"][0]["summary"]["id"], "fixture-confirmed");
+    assert_eq!(
+        listed["pending"][0]["summary"]["args"][0]["dangerous"],
+        true
+    );
+    // An approval without the dashboard's proof does not count (the cookie
+    // alone, from another origin, is no proof either).
+    let approve = format!("/api/providers/confirmations/{id}/approve");
+    for headers in [vec![], cookie_only] {
+        let refused = router.handle(&request("POST", &approve, headers, json!(null)), 1);
+        assert_eq!(refused.response.status, 403);
+    }
+    assert!(!registered(&store));
+    // With the proof the stored request is applied.
+    let approved = router.handle(
+        &request("POST", &approve, dashboard.clone(), json!(null)),
+        1,
+    );
+    assert_eq!(
+        approved.response.status, 200,
+        "{:?}",
+        approved.response.body
+    );
+    assert!(registered(&store));
+    // It can be answered only once.
+    let again = router.handle(
+        &request("POST", &approve, dashboard.clone(), json!(null)),
+        1,
+    );
+    assert_eq!(again.response.status, 404);
+    // A denial writes nothing.
+    let other = json!({"schema_version":1,"id":"fixture-denied","display_name":"Denied","launch":{"executable":"fixture-only-no-execution"}});
+    let waiting = router.handle(&request("POST", "/api/providers", vec![], other), 1);
+    let body: Value = serde_json::from_slice(&waiting.response.body).unwrap();
+    let denied_id = body["pending_confirmation"].as_str().unwrap().to_owned();
+    let deny = format!("/api/providers/confirmations/{denied_id}/deny");
+    let denied = router.handle(&request("POST", &deny, dashboard, json!(null)), 1);
+    assert_eq!(denied.response.status, 200);
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-denied")
+            .is_none()
     );
 }
 
