@@ -128,5 +128,73 @@ pub fn permissions(
             }
         }
     }
+    deny_v2_bash(object, deny);
     serde_json::to_vec_pretty(&doc).map_err(io::Error::other)
+}
+
+/// OpenCode 2 reads its rules from a `permissions` list of
+/// `{action, resource, effect}` (not the `permission` map above), and the rule
+/// that comes later wins (the same order `withhold` relies on). A list the
+/// project already carries gets the denied bash patterns after its own rules,
+/// so no rule of the project can allow what the bounded tier denies. A project
+/// without that list is left without one: an older OpenCode need not accept the
+/// key. Levels of the list are not raised: that `effect` takes the value `ask`
+/// is not something this tree has verified.
+fn deny_v2_bash(object: &mut Map<String, Value>, deny: &[String]) {
+    let Some(Value::Array(rules)) = object.get_mut("permissions") else {
+        return;
+    };
+    for pattern in deny {
+        let rule = json!({"action": "bash", "resource": pattern, "effect": "deny"});
+        rules.retain(|existing| *existing != rule);
+        rules.push(rule);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_v2_permissions_list_gets_the_denied_bash_patterns_last() {
+        let original = br#"{"permissions":[{"action":"bash","resource":"*","effect":"allow"},{"action":"bash","resource":"rm*","effect":"deny"}],"permission":{"*":"ask"}}"#;
+        let deny = vec!["rm*".to_owned(), "git push*".to_owned()];
+        let written = permissions(Some(original), "allow", &deny).unwrap();
+        let doc: Value = serde_json::from_slice(&written).unwrap();
+        let rules = doc["permissions"].as_array().unwrap();
+        // The project's own rules stay in front, ours come after them.
+        assert_eq!(
+            rules[0],
+            json!({"action":"bash","resource":"*","effect":"allow"})
+        );
+        let tail: Vec<_> = rules.iter().rev().take(2).rev().cloned().collect();
+        assert_eq!(
+            tail,
+            vec![
+                json!({"action":"bash","resource":"rm*","effect":"deny"}),
+                json!({"action":"bash","resource":"git push*","effect":"deny"}),
+            ]
+        );
+        // A deny already there is not repeated.
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|r| r["resource"] == "rm*" && r["effect"] == "deny")
+                .count(),
+            1
+        );
+        // The v1 map still gets them too.
+        assert_eq!(doc["permission"]["bash"]["rm*"], "deny");
+        // No list in the project: none is added; no deny: nothing changes.
+        let plain = permissions(Some(br#"{"theme":"x"}"#), "allow", &deny).unwrap();
+        assert!(serde_json::from_slice::<Value>(&plain).unwrap()["permissions"].is_null());
+        let unchanged = permissions(Some(original), "allow", &[]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&unchanged).unwrap()["permissions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 }

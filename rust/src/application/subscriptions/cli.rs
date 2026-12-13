@@ -171,19 +171,25 @@ impl NativeSubscriptionCli {
     /// The version variant of the provider's installed CLI, read the way a
     /// launch reads it (`profile::version_variant`: cached by executable, so an
     /// unchanged CLI starts nothing extra). `None` for a provider without
-    /// variants, or a version that is unknown or matches none: the status
-    /// check then runs as before.
+    /// variants, or a version that matches none: the status check then runs as
+    /// before. A version that cannot be read is an error, not "none": the
+    /// check would run without the folders that keep the profile apart from the
+    /// person's own settings (audit C22).
     async fn variant(
         &self,
         provider: &str,
         cancel: &TaskCancellation,
-    ) -> Option<VersionVariantDefinition> {
+    ) -> io::Result<Option<VersionVariantDefinition>> {
         use crate::profile::version_variant::{self, VersionCache};
-        let declared = crate::profile::declared::builtin(provider)?;
+        let Some(declared) = crate::profile::declared::builtin(provider) else {
+            return Ok(None);
+        };
         if declared.version_variants.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let executable = self.executable(provider).ok()?;
+        let Ok(executable) = self.executable(provider) else {
+            return Ok(None);
+        };
         let stamp = version_variant::stamp(Path::new(&executable));
         let cache = VersionCache::new(&self.paths);
         let line = version_variant::detect(Some(&cache), stamp, || async {
@@ -223,7 +229,10 @@ impl NativeSubscriptionCli {
             (clean && !output.stdout_truncated).then_some(output.stdout)
         })
         .await;
-        version_variant::select(&declared.version_variants, line.as_deref()).cloned()
+        if line.is_none() {
+            return Err(io::Error::other("provider version could not be read"));
+        }
+        Ok(version_variant::select(&declared.version_variants, line.as_deref()).cloned())
     }
     /// The folders a version keeps inside the profile, prepared as a launch
     /// prepares them (with the service file when the Hub's profiles are known).
@@ -293,7 +302,7 @@ impl SubscriptionCli for NativeSubscriptionCli {
             // The installed version decides the arguments, how the output is
             // read, and which folders of the profile it needs (C2's version
             // variants; v1 or an unknown version keeps the fixed check).
-            let variant = self.variant(provider, cancel).await;
+            let variant = self.variant(provider, cancel).await?;
             let declared = variant
                 .as_ref()
                 .and_then(|v| v.status.clone())
