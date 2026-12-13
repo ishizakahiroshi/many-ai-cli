@@ -1250,3 +1250,165 @@ fn leading_dot_secret_extensions_are_denied_outside_roots_before_mentions() {
         );
     }
 }
+
+/// A directory link: a symlink on Unix, a junction on Windows (no privilege).
+fn dir_link(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "mklink /J failed");
+    }
+}
+fn create_through(s: &scope::Scope, dir: &Path, name: &str) -> Response {
+    response(mutation::handle(
+        &request("/api/files-create", json!({"dir":dir,"name":name})),
+        s,
+    ))
+}
+
+#[test]
+fn audit_c12_a_project_link_cannot_lead_a_write_into_the_programs_own_folder() {
+    let (dir, _service, s) = setup();
+    let local = s.clone().with_follow_links(true);
+    let state = s.paths.root().join("providers.d");
+    fs::create_dir_all(&state).unwrap();
+    let docs = s.cwd.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let link = docs.join("state");
+    dir_link(&link, &state);
+    let refused = create_through(&local, &link, "evil.md");
+    assert_eq!(refused.status, 403, "{refused:?}");
+    assert!(!state.join("evil.md").exists());
+    // The ordinary project link of a local caller is still followed.
+    let plain = dir.path().join("plain-target");
+    fs::create_dir_all(&plain).unwrap();
+    let ok_link = docs.join("local");
+    dir_link(&ok_link, &plain);
+    let created = create_through(&local, &ok_link, "ok.md");
+    assert_eq!(created.status, 200, "{created:?}");
+    assert!(plain.join("ok.md").exists());
+}
+
+#[test]
+fn audit_c12_a_project_link_cannot_lead_a_write_into_a_hidden_folder_of_the_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let cwd = home.join("project");
+    fs::create_dir_all(cwd.join(".git")).unwrap();
+    let paths = RuntimePaths::production(&home).unwrap();
+    fs::create_dir_all(paths.root()).unwrap();
+    let s = scope::Scope::new(cwd.clone(), paths).with_follow_links(true);
+    let hidden = home.join(".claude");
+    let visible = home.join("Documents");
+    fs::create_dir_all(&hidden).unwrap();
+    fs::create_dir_all(&visible).unwrap();
+    let docs = cwd.join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    dir_link(&docs.join("dot"), &hidden);
+    dir_link(&docs.join("visible"), &visible);
+    let refused = create_through(&s, &docs.join("dot"), "settings.json");
+    assert_eq!(refused.status, 403, "{refused:?}");
+    assert!(!hidden.join("settings.json").exists());
+    let created = create_through(&s, &docs.join("visible"), "note.md");
+    assert_eq!(created.status, 200, "{created:?}");
+    assert!(visible.join("note.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_c12_the_file_type_is_judged_on_the_resolved_name_not_the_link_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let cwd = home.join("project");
+    fs::create_dir_all(cwd.join(".git")).unwrap();
+    let paths = RuntimePaths::production(&home).unwrap();
+    fs::create_dir_all(paths.root()).unwrap();
+    let s = scope::Scope::new(cwd.clone(), paths).with_follow_links(true);
+    let outside = home.join("start-up-script");
+    fs::write(&outside, b"original").unwrap();
+    std::os::unix::fs::symlink(&outside, cwd.join("notes.md")).unwrap();
+    let save = response(mutation::handle(
+        &request(
+            "/api/files-save",
+            json!({"path":cwd.join("notes.md"),"content":"changed"}),
+        ),
+        &s,
+    ));
+    assert_eq!(save.status, 403, "{save:?}");
+    assert_eq!(fs::read(&outside).unwrap(), b"original");
+}
+
+#[test]
+fn audit_c12_sign_in_and_push_key_files_are_never_read_outside_the_project() {
+    let (dir, service, s) = setup();
+    let ws = Workspace(vec![]);
+    let root = s.paths.root().to_path_buf();
+    let sub = root.join("subscriptions").join("codex").join("p1");
+    let codex = dir.path().join(".codex");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&codex).unwrap();
+    let denied = [
+        root.join("push_store.json"),
+        sub.join("auth.json"),
+        root.join("cli-config.json"),
+        codex.join("auth.json"),
+        dir.path().join(concat!(".cla", "ude.json")),
+    ];
+    for path in &denied {
+        fs::write(path, b"synthetic secret").unwrap();
+        assert!(scope::secret_denied(path, &s.paths), "{path:?}");
+        for remote in [false, true] {
+            for route in ["/api/files-content", "/api/files-download"] {
+                let r = response(service.read_handle(
+                    &read_request(route, path),
+                    &s,
+                    None,
+                    remote,
+                    &ws,
+                ));
+                assert_eq!(r.status, 403, "{path:?} {route} remote={remote}");
+            }
+        }
+    }
+    // Names that are ordinary elsewhere stay readable.
+    let ordinary = dir.path().join("elsewhere");
+    fs::create_dir_all(&ordinary).unwrap();
+    for name in ["auth.json", "cli-config.json", "notes.md"] {
+        let path = ordinary.join(name);
+        fs::write(&path, b"synthetic").unwrap();
+        assert!(!scope::secret_denied(&path, &s.paths), "{name}");
+    }
+}
+
+#[test]
+fn audit_c13_mutation_paths_naming_another_machine_are_refused_before_the_file_system() {
+    let (_dir, _service, s) = setup();
+    for raw in [
+        r"\\attacker.invalid\share\x.md",
+        "//attacker.invalid/share/x.md",
+        r"\\?\UNC\attacker.invalid\share\x.md",
+        r"\\.\pipe\x",
+    ] {
+        for (route, body) in [
+            ("/api/files-save", json!({"path":raw,"content":"x"})),
+            ("/api/files-create", json!({"dir":raw,"name":"x.md"})),
+            ("/api/files-mkdir", json!({"dir":raw,"name":"x"})),
+            ("/api/files-rename", json!({"src":raw,"newName":"y.md"})),
+            ("/api/files-delete-dir", json!({"src":raw})),
+            (
+                "/api/files-move",
+                json!({"srcs":[s.cwd.join("a.md")],"dstDir":raw}),
+            ),
+        ] {
+            let r = response(mutation::handle(&request(route, body), &s));
+            assert_eq!(r.status, 400, "{route} {raw}: {r:?}");
+        }
+    }
+}

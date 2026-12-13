@@ -85,7 +85,19 @@ impl FilesService {
         r: &Request,
         core: &dyn SessionCore,
     ) -> Result<Response> {
-        // This GET starts ssh. A cross-site navigation carries the Lax UI
+        // This GET starts ssh on this machine and reads from another one. An
+        // asset ticket is a read-only credential that rides in URLs (history,
+        // proxy logs, Referer), so it must never reach this. The dashboard
+        // sends the Hub token in a header, and a request that presents a ticket
+        // is refused even if it also carries a token.
+        if !r.query("ticket").is_empty() {
+            return Err(err(
+                403,
+                "forbidden",
+                "an asset ticket cannot start a remote download",
+            ));
+        }
+        // A cross-site navigation carries the Lax UI
         // cookie, so refuse it the same way require_origin treats a request
         // without Origin: only an absent, "none" or "same-origin" fetch site.
         if !matches!(

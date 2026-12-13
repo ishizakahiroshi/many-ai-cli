@@ -330,7 +330,16 @@ impl ChangeWatch {
         }
         let common = std::fs::read_to_string(git_dir.join("commondir"))
             .ok()
-            .map(|text| git_dir.join(text.trim()));
+            .map(|text| text.trim().to_owned());
+        // The value is written by whoever made the repository: one that names
+        // another machine or a device is never opened or watched.
+        if common
+            .as_deref()
+            .is_some_and(|text| !super::git_lock::plain_spelling(Path::new(text)))
+        {
+            return None;
+        }
+        let common = common.map(|text| git_dir.join(text));
         match common {
             Some(common) => {
                 dirs.push(Dir {
@@ -620,6 +629,12 @@ mod platform {
 
     impl Reader {
         fn open(path: &Path, subtree: bool) -> io::Result<Self> {
+            if !super::super::git_lock::plain_spelling(path) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "network share and device paths are not watched",
+                ));
+            }
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             // SAFETY: `wide` is NUL-terminated; the directory is opened for
             // change requests only and shares everything with other users.

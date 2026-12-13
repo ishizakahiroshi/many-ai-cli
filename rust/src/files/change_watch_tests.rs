@@ -273,6 +273,35 @@ fn a_linked_worktree_watches_its_own_and_the_common_git_directory() {
     assert_eq!(ChangeWatch::dirs(&main).unwrap().len(), 1);
 }
 
+#[test]
+fn a_commondir_or_gitdir_naming_another_machine_is_not_watched() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir
+        .path()
+        .join("main")
+        .join(".git")
+        .join("worktrees")
+        .join("w");
+    fs::create_dir_all(&own).unwrap();
+    let linked = dir.path().join("linked");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    for common in [
+        r"\\attacker.example\share\common.git",
+        "//attacker.example/share/common.git",
+        r"\\?\UNC\attacker.example\share\common.git",
+    ] {
+        fs::write(own.join("commondir"), format!("{common}\n")).unwrap();
+        assert!(ChangeWatch::dirs(&linked).is_none(), "{common}");
+    }
+    fs::write(
+        linked.join(".git"),
+        "gitdir: \\\\attacker.example\\share\\x.git\n",
+    )
+    .unwrap();
+    assert!(ChangeWatch::dirs(&linked).is_none());
+}
+
 /// Watching must not stand in the way of removing a worktree (the Hub's own
 /// cleanup and `git worktree remove` delete it while sessions may still be
 /// listed) or of renaming a folder above it.
