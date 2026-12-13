@@ -61,6 +61,27 @@ impl UpdateExecutor for NativeUpdateExecutor {
         })
     }
 }
+/// Vendors whose `*_API_KEY` belongs to an AI CLI. Other `*_API_KEY` names
+/// stay: a registry setting may refer to one (`${ARTIFACTORY_API_KEY}`).
+const AI_KEY_PREFIXES: [&str; 17] = [
+    "ANTHROPIC_",
+    "OPENAI_",
+    "GEMINI_",
+    "GOOGLE_",
+    "XAI_",
+    "GROK_",
+    "GROQ_",
+    "MISTRAL_",
+    "DEEPSEEK_",
+    "OPENROUTER_",
+    "COHERE_",
+    "CURSOR_",
+    "PERPLEXITY_",
+    "TOGETHER_",
+    "FIREWORKS_",
+    "AZURE_OPENAI_",
+    "COMMAND_CODE_",
+];
 /// Variables that only an AI CLI or this Hub uses. An updater, and the
 /// package scripts it runs, have no need of them (audit C32). Proxy settings and
 /// package-manager tokens (`GH_TOKEN`, `NPM_TOKEN`, `HTTPS_PROXY`, ...) stay,
@@ -68,8 +89,9 @@ impl UpdateExecutor for NativeUpdateExecutor {
 fn hub_or_ai_secret_variable(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     key.starts_with("MANY_AI_CLI")
-        || key.ends_with("_API_KEY")
         || key.ends_with("_OAUTH_TOKEN")
+        || (key.ends_with("_API_KEY")
+            && AI_KEY_PREFIXES.iter().any(|prefix| key.starts_with(prefix)))
         || matches!(
             key.as_str(),
             "ANTHROPIC_AUTH_TOKEN" | "HF_TOKEN" | "HUGGING_FACE_HUB_TOKEN"

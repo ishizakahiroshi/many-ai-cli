@@ -58,7 +58,6 @@ use crate::{
     hub::task_owner::HubTaskHandle,
     notify::mask_outbound,
     proto::{DoneSummary, core::*},
-    storage::mask_secrets,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -674,10 +673,29 @@ fn link_allowed(url: &reqwest::Url, board_url: Option<&str>, prefixes: &[String]
     })
 }
 
+/// Whether the outbound mask leaves the URL as it is. A full commit hash in
+/// the path (40 or 64 hex digits) is a public page id, not a key, so it is
+/// set aside for the check.
+fn outbound_clean(url: &str) -> bool {
+    let probe = url
+        .split('/')
+        .map(|part| {
+            if matches!(part.len(), 40 | 64) && part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                "x"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    mask_outbound(&probe) == probe
+}
+
 /// The shape the board accepts as a link: `https://host/...`, without user
-/// info, query or fragment, and without anything `mask_secrets` would hide. The
-/// link is cut out of the summary text before that text is masked, so it has to
-/// be checked here; a URL refused here stays in the (masked) note text instead.
+/// info, query or fragment, and without anything `mask_outbound` would hide.
+/// The link is cut out of the summary text before that text is masked, so it
+/// has to be checked here; a URL refused here stays in the (masked) note text
+/// instead.
 fn https_shape(url: &str) -> Option<reqwest::Url> {
     (url.starts_with("https://")
         && url.chars().count() <= REF_MAX
@@ -686,7 +704,7 @@ fn https_shape(url: &str) -> Option<reqwest::Url> {
             // `…` is what a cut-short text ends with; a link ending in it is
             // not a page that exists.
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '…')
-        && mask_secrets(url) == url)
+        && outbound_clean(url))
         .then(|| reqwest::Url::parse(url).ok())
         .flatten()
         .filter(|u| {
@@ -775,6 +793,12 @@ fn clean_line(text: &str) -> String {
 
 /// The first sentence of a summary's first line.
 fn first_sentence(summary: &str) -> String {
+    truncate(&first_sentence_full(summary), SENTENCE_MAX)
+}
+
+/// The same sentence before it is cut short, so a secret is hidden whole
+/// before any of it is dropped.
+fn first_sentence_full(summary: &str) -> String {
     let line = summary
         .lines()
         .map(str::trim)
@@ -793,15 +817,16 @@ fn first_sentence(summary: &str) -> String {
             break;
         }
     }
-    truncate(&clean_line(&line[..end]), SENTENCE_MAX)
+    clean_line(&line[..end])
 }
 
 /// `MM-DD provider: first sentence`, or `None` when the summary says nothing.
 fn work_title(day: &str, provider: &str, summary: &str) -> Option<String> {
-    let sentence = first_sentence(summary);
+    let sentence = clean_line(&mask_outbound(&first_sentence_full(summary)));
     if sentence.is_empty() {
         return None;
     }
+    let sentence = truncate(&sentence, SENTENCE_MAX);
     let provider = if provider.is_empty() { "AI" } else { provider };
     let text = clean_line(&mask_outbound(&format!("{day} {provider}: {sentence}")));
     (!text.is_empty()).then(|| truncate(&text, TITLE_MAX))

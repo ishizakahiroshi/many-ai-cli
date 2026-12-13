@@ -740,6 +740,7 @@ fn audit_c32_update_environment_drops_hub_and_ai_keys_but_keeps_proxy_and_regist
         "MANY_AI_CLI_HUB_TOKEN=synthetic".to_owned(),
         "many_ai_cli_auto=1".to_owned(),
         "ANTHROPIC_API_KEY=synthetic".to_owned(),
+        "ARTIFACTORY_API_KEY=synthetic".to_owned(),
         "openai_api_key=synthetic".to_owned(),
         "CLAUDE_CODE_OAUTH_TOKEN=synthetic".to_owned(),
         "HF_TOKEN=synthetic".to_owned(),
@@ -748,7 +749,16 @@ fn audit_c32_update_environment_drops_hub_and_ai_keys_but_keeps_proxy_and_regist
         .keys()
         .map(|k| k.to_string_lossy().into_owned())
         .collect();
-    assert_eq!(keys, ["GH_TOKEN", "HTTPS_PROXY", "NPM_TOKEN", "PATH"]);
+    assert_eq!(
+        keys,
+        [
+            "ARTIFACTORY_API_KEY",
+            "GH_TOKEN",
+            "HTTPS_PROXY",
+            "NPM_TOKEN",
+            "PATH"
+        ]
+    );
 }
 
 #[tokio::test]

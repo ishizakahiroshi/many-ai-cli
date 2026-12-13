@@ -588,10 +588,43 @@ fn audit_c23b_outbound_mask_closes_the_five_known_gaps() {
 
 #[test]
 fn audit_c23b_mask_stays_linear_on_long_input() {
-    let started = std::time::Instant::now();
-    let long = format!("{} -p {}", "a_b-".repeat(50_000), "x ".repeat(50_000));
-    let _ = mask_outbound(&long);
-    assert!(started.elapsed() < Duration::from_secs(20));
+    // About 256 KiB of ` -p a`, on one line and then on a line after a command.
+    for input in [
+        " -p a".repeat(52_000),
+        format!("sshpass{}", " -p a".repeat(52_000)),
+        format!("x\n{}", " -p a".repeat(52_000)),
+    ] {
+        let started = std::time::Instant::now();
+        let _ = mask_outbound(&input);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}
+
+#[test]
+fn audit_c8_quoted_and_bracketed_dash_p_and_split_lines_are_hidden() {
+    let pw = "S3cr3t!xq7w9";
+    for input in [
+        format!(r#"mysql -uroot -p"{pw}" db"#),
+        format!("mysql -uroot -p'{pw}' db"),
+        format!(r#"["mysql","-p{pw}"]"#),
+        format!(r#"["-p{pw}", "x"]"#),
+        format!("api_key:\n  {pw}"),
+        format!("token:\r\n  {pw}"),
+        format!("x-api-key:\n {pw}"),
+        format!("run --token\n{pw}"),
+        format!("Authorization:\n  Bearer {pw}"),
+        format!("DB_PASS=\n\"{pw} z\""),
+    ] {
+        let masked = mask_outbound(&input);
+        assert!(!masked.contains(pw), "{input:?} -> {masked:?}");
+    }
+    for input in ["mysql -P 3306 -p'3306'", "tool -p\"8080\" x", "a\nb: c\nd"] {
+        assert_eq!(mask_outbound(input), input);
+    }
 }
 
 #[tokio::test]

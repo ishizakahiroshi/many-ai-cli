@@ -161,6 +161,7 @@ impl HubComposition {
         // port override below replaces it, so the override is never written.
         // A failed save keeps the Hub running as before (set-pin creates it).
         let config_permissions_repaired = context.config.config_permissions_repaired();
+        let config_permission_warning = context.config.config_permission_warning();
         let secret_error = context
             .config
             .ensure_auth_cookie_secret(|| {
@@ -228,6 +229,9 @@ impl HubComposition {
                 "config.yaml permissions repaired",
                 "it was readable by others and is now private",
             );
+        }
+        if let Some(warning) = config_permission_warning {
+            logger.write("WARN", warning, "");
         }
         if storage.is_none() {
             logger.write(

@@ -1215,6 +1215,18 @@ fn declared_plans_are_kept_as_the_board_keeps_a_reference() {
 }
 
 #[test]
+fn audit_c8_work_title_hides_a_secret_before_cutting_and_links_use_the_outbound_mask() {
+    let token = format!("{}{}", "npm_", "a1B2c3D4".repeat(4));
+    let summary = format!("{} {token} done.", "x".repeat(70));
+    let title = work_title("11-11", "claude", &summary).unwrap();
+    assert!(!title.contains("npm_"), "{title}");
+    assert!(title.contains("***"), "{title}");
+    // `mask_secrets` does not know this prefix, the outbound mask does.
+    let url = format!("https://github.com/example/repo/pull/{token}");
+    assert!(!https_ok(&url));
+}
+
+#[test]
 fn work_titles_are_one_clean_line_with_the_first_sentence() {
     assert_eq!(
         first_sentence("看板を直しました。変更: a.rs。"),

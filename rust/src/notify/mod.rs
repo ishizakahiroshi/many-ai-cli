@@ -29,10 +29,10 @@ static OUTBOUND_SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // `--password "foo bar"`). These run before the unquoted forms below,
         // which would stop at the first space. Group 1 ends with the opening
         // quote and group 2 is the closing quote.
-        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*")[^"\r\n]+(")"#,
-        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*')[^'\r\n]+(')"#,
-        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+")[^"\r\n]+(")"#,
-        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+')[^'\r\n]+(')"#,
+        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?")[^"\r\n]+(")"#,
+        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?')[^'\r\n]+(')"#,
+        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)(?:[\t ]+|[\t ]*\r?\n[\t ]*)")[^"\r\n]+(")"#,
+        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)(?:[\t ]+|[\t ]*\r?\n[\t ]*)')[^'\r\n]+(')"#,
         // Fixed prefixes that `mask_secrets` does not list.
         r"npm_[A-Za-z0-9]{20,}",
         r"pypi-[A-Za-z0-9_\-]{20,}",
@@ -48,22 +48,22 @@ static OUTBOUND_SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9_\-/]+",
         r"(?i)(discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_\-/]+",
         // An Authorization header, whatever its scheme (Basic, token, ...).
-        r#"(?i)((?:proxy-)?authorization["']?[\t ]*[:=][\t ]*["']?)(?:[A-Za-z][A-Za-z0-9_\-]*[\t ]+)?[^\t\n\f\r "',;]+"#,
+        r#"(?i)((?:proxy-)?authorization["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?["']?)(?:[A-Za-z][A-Za-z0-9_\-]*[\t ]+)?[^\t\n\f\r "',;]+"#,
         // URL userinfo credentials (`https://user:pass@host`, `postgres://u:p@host`).
         // Group 1 is the scheme prefix, group 2 is the `@` delimiter kept intact.
         // The userinfo may itself hold `@` (`https://user@corp:pw@host`), so it
         // runs up to the last `@` before the path.
         r#"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\t\n\f\r "'/]+(@)"#,
         // Cookie / Set-Cookie headers often hold multiple `;`-separated values.
-        r#"(?i)((?:set-)?cookie["']?[\t ]*[:=][\t ]*["']?)[^\r\n"']+"#,
+        r#"(?i)((?:set-)?cookie["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?["']?)[^\r\n"']+"#,
         // `NAME=value` / `name: value` / `"name":"value"` where the name ends
         // in a secret word (GH_TOKEN, x-api-key, client_secret, DB_PASS, DB_PWD).
         // A value starting with `:` or `=` is a path (`a::b`) or `==`.
         // The secret word may be followed by more name (`DB_PASS_PROD`, `API_KEY_ID`).
-        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*["']?)[^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*"#,
+        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)(?:[_\-][A-Za-z0-9_\-]*)?["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?["']?)[^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*"#,
         // `--token value` / `--password value`. A value that looks like a
         // path, a variable, a redirection, or the next option is kept.
-        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+["']?)[^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]*"#,
+        r#"(?i)((?:^|[\t\r\n "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)(?:[\t ]+|[\t ]*\r?\n[\t ]*)["']?)[^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]*"#,
         // `-u user:password` / `-uuser:password` / `--user=user:password` (curl and similar).
         r#"((?:^|[\t\r\n ])(?:-u[\t ]*|--user(?:[\t ]+|=))["']?[^\t\n\f\r "':]+:)[^\t\n\f\r "']+"#,
     ]
@@ -87,11 +87,16 @@ fn looks_random(run: &str) -> bool {
 /// Bare `PWD=value` (masked only when `value` is not a filesystem path) and
 /// inline `-p<password>` (masked only when not purely numeric like a port).
 static BARE_PWD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)((?:^|[\t "',;{])pwd["']?[\t ]*[:=][\t ]*["']?)([^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*)"#)
+    Regex::new(r#"(?i)((?:^|[\t "',;{])pwd["']?[\t ]*[:=][\t ]*(?:\r?\n[\t ]*)?["']?)([^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*)"#)
         .expect("fixed bare pwd regex")
 });
+/// `-p"password"` / `-p'password'` (no space before the quote).
+static INLINE_DASH_P_QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"((?:^|[\t\r\n ])-p)(?:"([^"\r\n]+)"|'([^'\r\n]+)')"#)
+        .expect("fixed quoted inline -p regex")
+});
 static INLINE_DASH_P: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"((?:^|[\t\r\n ])-p)([^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]{2,})"#)
+    Regex::new(r#"((?:^|[\t\r\n "'\[,])-p)([^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]{2,})"#)
         .expect("fixed inline -p regex")
 });
 
@@ -102,24 +107,41 @@ static SPACED_DASH_P: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"((?:^|[\t\r\n ])-p[\t ]+)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\t\n\f\r "'|;&<>\-][^\t\n\f\r "'|;&<>]*))"#)
         .expect("fixed spaced -p regex")
 });
-fn line_takes_dash_p_password(before: &str) -> bool {
-    let lower = before.to_ascii_lowercase();
+fn line_takes_dash_p_password(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
     ["sshpass", "mysql", "mariadb", "mongo", "redis-cli", "pg_"]
         .iter()
         .any(|command| lower.contains(command))
 }
-fn line_names_user(before: &str) -> bool {
-    before
-        .split([' ', '\t'])
+fn line_names_user(line: &str) -> bool {
+    line.split([' ', '\t'])
         .any(|word| matches!(word, "-u" | "--user"))
 }
+/// The line context is worked out once per line, not once per match, so a
+/// line with very many `-p` stays linear.
 fn mask_spaced_dash_p(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
+    // (start of the line, end of the line, takes a -p password, names a user)
+    let mut line: Option<(usize, usize, bool, bool)> = None;
     for captures in SPACED_DASH_P.captures_iter(text) {
         let whole = captures.get(0).expect("matched regex has capture zero");
-        let line_start = text[..whole.start()].rfind('\n').map_or(0, |at| at + 1);
-        let before = &text[line_start..whole.start()];
+        let start = whole.start();
+        let (by_command, names_user) = match line {
+            Some((from, to, by_command, names_user)) if start >= from && start <= to => {
+                (by_command, names_user)
+            }
+            _ => {
+                let from = text[..start].rfind('\n').map_or(0, |at| at + 1);
+                let to = text[start..].find('\n').map_or(text.len(), |at| start + at);
+                let flags = (
+                    line_takes_dash_p_password(&text[from..to]),
+                    line_names_user(&text[from..to]),
+                );
+                line = Some((from, to, flags.0, flags.1));
+                flags
+            }
+        };
         let quote = if captures.get(2).is_some() {
             "\""
         } else if captures.get(3).is_some() {
@@ -131,11 +153,10 @@ fn mask_spaced_dash_p(text: &str) -> String {
             .find_map(|group| captures.get(group))
             .expect("one value group matches")
             .as_str();
-        let by_command = line_takes_dash_p_password(before);
         let hide = !value.bytes().all(|b| b.is_ascii_digit())
-            && (by_command || (line_names_user(before) && !looks_like_fs_path(value)));
+            && (by_command || (names_user && !looks_like_fs_path(value)));
         if hide {
-            out.push_str(&text[last..whole.start()]);
+            out.push_str(&text[last..start]);
             out.push_str(&format!("{}{quote}***{quote}", &captures[1]));
             last = whole.end();
         }
@@ -187,6 +208,19 @@ pub fn mask_outbound(value: &str) -> String {
         })
         .into_owned();
     out = mask_spaced_dash_p(&out);
+    out = INLINE_DASH_P_QUOTED
+        .replace_all(&out, |captures: &regex::Captures<'_>| {
+            let (value, quote) = match captures.get(2) {
+                Some(value) => (value.as_str(), '"'),
+                None => (&captures[3], '\''),
+            };
+            if value.bytes().all(|b| b.is_ascii_digit()) {
+                captures[0].to_owned()
+            } else {
+                format!("{}{quote}***{quote}", &captures[1])
+            }
+        })
+        .into_owned();
     out = INLINE_DASH_P
         .replace_all(&out, |captures: &regex::Captures<'_>| {
             let val = &captures[2];
