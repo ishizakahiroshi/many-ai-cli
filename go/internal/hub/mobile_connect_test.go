@@ -257,7 +257,7 @@ func callTailscaleStatus(t *testing.T, s *Server) (*httptest.ResponseRecorder, m
 	return w, resp
 }
 
-const tsRunningStatus = `{"BackendState":"Running","Self":{"DNSName":"barikatavm1.taila5e951.ts.net.","Online":true}}`
+const tsRunningStatus = `{"BackendState":"Running","Self":{"DNSName":"devbox.example.ts.net.","Online":true}}`
 
 // A2: CLI 不在なら not_installed に degrade し 500 にしない。
 func TestMobileConnectTailscale_DegradeWhenNotInstalled(t *testing.T) {
@@ -314,7 +314,7 @@ func TestMobileConnectTailscale_ReadyURL(t *testing.T) {
 	s.tsRunner = &fakeTailscaleRunner{
 		avail:      true,
 		statusJSON: tsRunningStatus,
-		serveOut:   "https://barikatavm1.taila5e951.ts.net (tailnet only)\n|-- proxy http://127.0.0.1:47777",
+		serveOut:   "https://devbox.example.ts.net (tailnet only)\n|-- proxy http://127.0.0.1:47777",
 	}
 
 	w, resp := callTailscaleStatus(t, s)
@@ -323,7 +323,7 @@ func TestMobileConnectTailscale_ReadyURL(t *testing.T) {
 	}
 	httpsURL, _ := resp["https_url"].(string)
 	// 末尾ドットが除去されていること。
-	if !strings.HasPrefix(httpsURL, "https://barikatavm1.taila5e951.ts.net/") {
+	if !strings.HasPrefix(httpsURL, "https://devbox.example.ts.net/") {
 		t.Errorf("https_url = %q, want https://<dns>/ prefix without trailing dot", httpsURL)
 	}
 	if !strings.Contains(httpsURL, "token=tok") {
@@ -394,7 +394,7 @@ func TestMobileConnectTailscale_ServeAddsAllowedHostIdempotent(t *testing.T) {
 		t.Fatalf("second enable ok = %v, want true", resp2["ok"])
 	}
 
-	const want = "barikatavm1.taila5e951.ts.net"
+	const want = "devbox.example.ts.net"
 	count := 0
 	for _, h := range s.cfg.Hub.AllowedHosts {
 		if h == want {
