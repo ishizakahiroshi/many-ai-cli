@@ -33,9 +33,8 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    // PC の手元の画面では、前の版が預かった token もここで消す。
-    const keepToken = !keepsNoToken();
-    await Promise.all(keys.filter((key) => key !== CACHE_VERSION && !(keepToken && key === TOKEN_CACHE)).map((key) => caches.delete(key)));
+    // 監査 K06 (R1-4): Service Worker は token をキャッシュに保持しない（旧版の残りも削除）。
+    await Promise.all(keys.filter((key) => key !== CACHE_VERSION).map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
 });
@@ -43,20 +42,9 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (data.type !== 'many-ai-cli-token') return;
-  if (keepsNoToken()) {
-    event.waitUntil(caches.delete(TOKEN_CACHE));
-    return;
-  }
-  if (!data.token) return;
-  event.waitUntil((async () => {
-    const cache = await caches.open(TOKEN_CACHE);
-    // C5: token と一緒に expires (絶対時刻 ms) を保存し、readHubToken 側で TTL check する。
-    // 旧形式 `{ token }` のみでも readHubToken は expires 未設定として扱い期限切れ判定する。
-    const payload = { token: data.token, expires: Date.now() + TOKEN_CACHE_TTL_MS };
-    await cache.put(TOKEN_URL, new Response(JSON.stringify(payload), {
-      headers: { 'Content-Type': 'application/json' },
-    }));
-  })());
+  // 監査 K06 (R1-4): 未検証の相手へ通知クリックから ?token= を送らないよう、
+  // Service Worker 側では token をキャッシュに保存せず既存キャッシュを消す。
+  event.waitUntil(caches.delete(TOKEN_CACHE));
 });
 
 self.addEventListener('push', (event) => {
@@ -174,8 +162,8 @@ async function notificationURL(url, sessionId) {
     }
     return target.href;
   }
-  const token = await readHubToken();
-  if (token) target.searchParams.set('token', token);
+  // 監査 K06 (R1-4): 通知クリック時は相手が本物の Hub か未検証のため、
+  // キャッシュから ?token= を付与しない（開いたページ側の Cookie / localStorage + Hub 証明に委ねる）。
   if (notificationRoutineRun(target.href)) target.searchParams.delete('session_id');
   else if (sessionId > 0) target.searchParams.set('session_id', String(sessionId));
   return target.href;

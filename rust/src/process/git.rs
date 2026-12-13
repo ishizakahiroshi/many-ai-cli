@@ -106,13 +106,19 @@ fn force_config(env: &mut BTreeMap<OsString, Option<OsString>>) {
     append_config(env, forced_config());
 }
 
-/// Turns the repository's Git hooks off for the programs a process starts:
-/// its Git commands look for hooks in `no_hooks_path`, after the settings the
-/// process would otherwise get through `GIT_CONFIG_COUNT`. A bounded child
-/// without a sandbox gets this, so `git commit` cannot run a hook it edited
-/// (U49).
+/// Turns the repository's Git hooks and repository-controlled execution points
+/// off for the programs a bounded child starts (`core.hooksPath`,
+/// `core.fsmonitor`, `diff.submodule`), after the settings the process would
+/// otherwise get through `GIT_CONFIG_COUNT` (U49 / audit K04).
 pub fn disable_hooks(env: &mut BTreeMap<OsString, Option<OsString>>) {
-    append_config(env, [("core.hooksPath", no_hooks_path())]);
+    append_config(
+        env,
+        [
+            ("core.hooksPath", no_hooks_path()),
+            ("core.fsmonitor", OsStr::new("false")),
+            ("diff.submodule", OsStr::new("short")),
+        ],
+    );
 }
 
 fn config_count(env: &BTreeMap<OsString, Option<OsString>>) -> usize {
@@ -655,7 +661,7 @@ mod tests {
             ("GIT_CONFIG_VALUE_0".into(), Some("false".into())),
         ]);
         disable_hooks(&mut env);
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("2".into()));
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("4".into()));
         assert_eq!(
             env[OsStr::new("GIT_CONFIG_KEY_1")],
             Some("core.hooksPath".into())
@@ -664,6 +670,16 @@ mod tests {
             env[OsStr::new("GIT_CONFIG_VALUE_1")].as_deref(),
             Some(no_hooks_path())
         );
+        assert_eq!(
+            env[OsStr::new("GIT_CONFIG_KEY_2")],
+            Some("core.fsmonitor".into())
+        );
+        assert_eq!(env[OsStr::new("GIT_CONFIG_VALUE_2")], Some("false".into()));
+        assert_eq!(
+            env[OsStr::new("GIT_CONFIG_KEY_3")],
+            Some("diff.submodule".into())
+        );
+        assert_eq!(env[OsStr::new("GIT_CONFIG_VALUE_3")], Some("short".into()));
         // A count the child does not get starts the entry at 0.
         let mut env = BTreeMap::from([(OsString::from(CONFIG_COUNT), None)]);
         disable_hooks(&mut env);
@@ -671,7 +687,15 @@ mod tests {
             env[OsStr::new("GIT_CONFIG_KEY_0")],
             Some("core.hooksPath".into())
         );
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("1".into()));
+        assert_eq!(
+            env[OsStr::new("GIT_CONFIG_KEY_1")],
+            Some("core.fsmonitor".into())
+        );
+        assert_eq!(
+            env[OsStr::new("GIT_CONFIG_KEY_2")],
+            Some("diff.submodule".into())
+        );
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("3".into()));
     }
 
     #[test]

@@ -253,7 +253,7 @@ afterEach(() => { restoreGlobals(); restoreGlobals = () => {}; });
  * 画面の util.ts を新しく読み込む。`server()` はそのとき同じポートで待ち受けている相手。
  * 読み込んだ画面は、PC の手元の画面（127.0.0.1:47777）で、URL の token と、前に受け取った券を持つ。
  */
-async function boot(server: () => Handler) {
+async function boot(server: () => Handler, initialToken: string = HUB_TOKEN) {
   const g = globalThis as any;
   const names = ['location', 'navigator', 'history', 'localStorage', 'sessionStorage', 'fetch', 'setInterval', 'window'];
   const saved = names.map((name) => [name, Object.getOwnPropertyDescriptor(g, name)] as const);
@@ -267,8 +267,8 @@ async function boot(server: () => Handler) {
     Object.defineProperty(g, name, { value, configurable: true, writable: true });
   };
   const tab = new FakeStorage();
-  tab.setItem(tokenStore.ASSET_TICKET_STORAGE_KEY, '9999999999.synthetic-ticket');
-  put('location', { hostname: '127.0.0.1', host: '127.0.0.1:47777', port: '47777', protocol: 'http:', search: `?token=${HUB_TOKEN}`, pathname: '/', hash: '' });
+  if (initialToken) tab.setItem(tokenStore.ASSET_TICKET_STORAGE_KEY, '9999999999.synthetic-ticket');
+  put('location', { hostname: '127.0.0.1', host: '127.0.0.1:47777', port: '47777', protocol: 'http:', origin: 'http://127.0.0.1:47777', search: initialToken ? `?token=${initialToken}` : '', pathname: '/', hash: '' });
   put('navigator', PC);
   put('history', { state: null, replaceState: () => {} });
   put('localStorage', new FakeStorage());
@@ -489,6 +489,7 @@ async function bootRemoteAuth(util: any) {
     location: { hostname: '127.0.0.1', reload: () => reloads.push('reload') },
     t: (key: string) => key,
     apiFetch: util.apiFetch,
+    apiFetchVerified: util.apiFetchVerified,
     showToast: () => {},
     appConfirm: async () => true,
     Event, JSON, console,
@@ -536,5 +537,50 @@ describe('PIN の画面は、確かめた Hub の答えでだけ出し、PIN も
     expect(login?.body).toBe(JSON.stringify({ pin: '135790' }));
     expect(login?.authorization).toBe(`Bearer ${HUB_TOKEN}`);
     expect(auth.reloads).toEqual(['reload']);
+  });
+
+  test('K06 R1-6: token が無い（no-token）構成では相手を確かめられないため PIN を送らない', async () => {
+    const seen: Seen[] = [];
+    const util = await boot(() => hub(seen, { status: { pin_enabled: true, remote: true, authed: false } }), '');
+    const auth = await bootRemoteAuth(util);
+    await auth.typePin('135790');
+    expect(seen.some((s) => s.url === '/api/auth/login')).toBe(false);
+    expect(seen.some((s) => s.body.includes('135790'))).toBe(false);
+  });
+
+  test('K06 R1-7: apiFetch の通信失敗後は resetHubProof が走り次回に相手を確かめ直す', async () => {
+    const seen: Seen[] = [];
+    let current: Handler = hub(seen);
+    const util = await boot(() => current);
+    expect((await util.apiFetch('/api/auth/status')).ok).toBe(true);
+    const proofsBefore = proofRequests(seen).length;
+    // 通信失敗を模擬。
+    current = () => { throw new TypeError('network down'); };
+    await expect(util.apiFetch('/api/auth/status')).rejects.toThrow();
+    // 復旧後の次回通信では必ず再検証が走る。
+    current = hub(seen);
+    expect((await util.apiFetch('/api/auth/status')).ok).toBe(true);
+    expect(proofRequests(seen).length).toBeGreaterThan(proofsBefore);
+  });
+
+  test('K06 R1-5: resetHubProof で DOM 要素に残った ?ticket= URL が回収される', async () => {
+    const seen: Seen[] = [];
+    const util = await boot(() => hub(seen));
+    const attrs = new Map<string, string>([['src', '/api/avatar?ticket=9999999999.synthetic-ticket&size=32']]);
+    const hrefAttrs = new Map<string, string>([['href', '/api/files-download?path=a.txt&ticket=9999999999.synthetic-ticket']]);
+    const img = { getAttribute: (k: string) => attrs.get(k) ?? null, setAttribute: (k: string, v: string) => attrs.set(k, v) };
+    const link = { getAttribute: (k: string) => hrefAttrs.get(k) ?? null, setAttribute: (k: string, v: string) => hrefAttrs.set(k, v) };
+    const prevDoc = (globalThis as any).document;
+    (globalThis as any).document = {
+      querySelectorAll: (sel: string) => sel.includes('src') ? [img] : [link],
+    };
+    try {
+      util.resetHubProof();
+      expect(attrs.get('src')).toBe('/api/avatar?size=32');
+      expect(hrefAttrs.get('href')).toBe('/api/files-download?path=a.txt');
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = prevDoc;
+    }
   });
 });

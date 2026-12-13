@@ -409,16 +409,17 @@ describe('Service Worker が預かる token', () => {
     expect(caches.stores.has(TOKEN_CACHE)).toBe(false);
   });
 
-  test('スマホと外からの画面では今までどおり預かり、通知から開く URL に付ける', async () => {
+  test('スマホと外からの画面でも未検証の通知クリック URL へ token を付けずキャッシュを消す (K06 R1-4)', async () => {
     for (const [hostname, browser] of [['127.0.0.1', ANDROID], ['127.0.0.1', IPHONE], ['hub.example.com', PC]] as const) {
-      const caches = new FakeCaches();
+      const caches = await withOldToken();
       const sw = await loadServiceWorker(hostname, browser, caches);
       restore = sw.restore;
       await sw.fire('activate');
+      expect(caches.stores.has(TOKEN_CACHE)).toBe(false);
       await sw.fire('message', { data: { type: 'many-ai-cli-token', token: 'synthetic-token' } });
-      expect(caches.stores.has(TOKEN_CACHE)).toBe(true);
+      expect(caches.stores.has(TOKEN_CACHE)).toBe(false);
       await sw.fire('notificationclick', openClick);
-      expect(sw.opened).toEqual([`http://${hostname}:47777/?token=synthetic-token&session_id=3`]);
+      expect(sw.opened).toEqual([`http://${hostname}:47777/?session_id=3`]);
       sw.restore();
     }
   });
