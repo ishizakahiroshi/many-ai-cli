@@ -973,7 +973,9 @@ impl AuthService {
     /// that works. For the calls a dashboard makes after it loaded without the
     /// token in its address (audit C02).
     pub fn renew_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> Option<String> {
-        if !token_or_trusted(request, config) || self.valid_ui_cookie(request, config, now) {
+        if !token_or_trusted_without_ticket(request, config)
+            || self.valid_ui_cookie(request, config, now)
+        {
             return None;
         }
         self.issue_ui_cookie(request, config, now)
@@ -1051,17 +1053,7 @@ fn tailscale_with(
     // proxy: another OS user here can do that, and Tailscale names the
     // machine's owner for it. An address that is missing or unreadable cannot
     // be told apart, so it is refused as well.
-    let Some(client) = single_header(request, "X-Forwarded-For")
-        .map(str::trim)
-        .and_then(|v| v.parse::<std::net::IpAddr>().ok())
-        .map(|ip| match ip {
-            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
-            ip => ip,
-        })
-    else {
-        return refused();
-    };
-    if client.is_loopback() || client.is_unspecified() || this_machine(client) {
+    if remote_forwarded_client(request, this_machine).is_none() {
         return refused();
     }
     Response::json(200, &json!({"token": config.token})).no_store()

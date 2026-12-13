@@ -1615,6 +1615,68 @@ fn audit_u08_unidentified_remote_pin_attempts_share_a_staged_lock() {
     assert_eq!(auth.login_at(&named, &cfg, at).status, 401);
 }
 
+// A connection that went out of this machine and back through the proxy
+// carries the machine owner's login: it names nobody who connected (C06).
+#[test]
+fn audit_c06_a_login_on_a_connection_from_this_machine_names_nobody() {
+    let mut r = request();
+    r.headers.extend([
+        ("X-Forwarded-Proto".to_string(), "https".to_string()),
+        ("X-Forwarded-For".to_string(), "198.51.100.9".to_string()),
+        (TAILSCALE_PEER_MARK.to_string(), "1".to_string()),
+        (
+            "Tailscale-User-Login".to_string(),
+            "owner@example.com".to_string(),
+        ),
+    ]);
+    let own = "198.51.100.9".parse::<std::net::IpAddr>().unwrap();
+    assert_eq!(
+        verified_tailscale_login_with(&r, |_| false).as_deref(),
+        Some("owner@example.com")
+    );
+    assert_eq!(verified_tailscale_login_with(&r, |ip| ip == own), None);
+    for bad in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "not-an-ip",
+        "198.51.100.1, 198.51.100.2",
+    ] {
+        let mut b = r.clone();
+        for (k, v) in &mut b.headers {
+            if k == "X-Forwarded-For" {
+                *v = bad.into();
+            }
+        }
+        assert_eq!(verified_tailscale_login_with(&b, |_| false), None, "{bad}");
+    }
+    let mut missing = r.clone();
+    missing.headers.retain(|(k, _)| k != "X-Forwarded-For");
+    assert_eq!(verified_tailscale_login_with(&missing, |_| false), None);
+}
+
+// Audit C02: a read-only asset ticket opens asset routes only; it does not buy
+// the dashboard's signed cookie.
+#[test]
+fn audit_c02_an_asset_ticket_does_not_buy_the_ui_cookie() {
+    let auth = super::pin::AuthService::default();
+    let mut cfg = config();
+    cfg.auth_cookie_secret = "synthetic-secret".into();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = asset_ticket(&cfg.token, now);
+    let mut r = request();
+    r.method = "GET".into();
+    r.path = "/api/avatar".into();
+    r.query = format!("ticket={ticket}");
+    assert!(token_or_trusted(&r, &cfg));
+    assert!(auth.renew_ui_cookie(&r, &cfg, 1000).is_none());
+    r.query = "token=synthetic".into();
+    assert!(auth.renew_ui_cookie(&r, &cfg, 1000).is_some());
+}
+
 #[test]
 fn audit_c06_an_unverified_tailscale_login_names_nobody() {
     use std::time::Duration;

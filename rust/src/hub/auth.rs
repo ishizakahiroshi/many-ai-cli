@@ -329,6 +329,28 @@ pub const TAILSCALE_PEER_MARK: &str = "X-Many-AI-CLI-Tailscale-Peer";
 /// stands for a person in the PIN's rate limit, device binding and the
 /// security notifications (audit C06).
 pub fn verified_tailscale_login(request: &Request) -> Option<String> {
+    verified_tailscale_login_with(request, crate::process::listener::address_is_this_machine)
+}
+/// The client address `tailscale serve` put in `X-Forwarded-For`: one header,
+/// one address, which is not loopback, unspecified or this machine's own (the
+/// connection went out of this machine and back through the proxy, so the
+/// name Tailscale gave belongs to whoever owns the machine, not to the one
+/// who connected).
+pub(crate) fn remote_forwarded_client(
+    request: &Request,
+    this_machine: impl FnOnce(IpAddr) -> bool,
+) -> Option<IpAddr> {
+    let ip = single_header(request, "X-Forwarded-For")?
+        .trim()
+        .parse::<IpAddr>()
+        .ok()
+        .map(unmap)?;
+    (!ip.is_loopback() && !ip.is_unspecified() && !this_machine(ip)).then_some(ip)
+}
+pub(crate) fn verified_tailscale_login_with(
+    request: &Request,
+    this_machine: impl FnOnce(IpAddr) -> bool,
+) -> Option<String> {
     if single_header(request, TAILSCALE_PEER_MARK).map(str::trim) != Some("1")
         || !is_loopback(&request.remote_addr)
         || !uses_https(request)
@@ -339,6 +361,7 @@ pub fn verified_tailscale_login(request: &Request) -> Option<String> {
     {
         return None;
     }
+    remote_forwarded_client(request, this_machine)?;
     let login = single_header(request, "Tailscale-User-Login")?.trim();
     (!login.is_empty()).then(|| login.to_lowercase())
 }
@@ -368,11 +391,16 @@ fn trusted_remote(remote: &str, networks: &[String]) -> bool {
     })
 }
 pub fn token_or_trusted(request: &Request, config: &Config) -> bool {
+    token_or_trusted_without_ticket(request, config) || asset_ticket_ok(request, config)
+}
+/// [`token_or_trusted`] without the read-only asset ticket: the Hub token
+/// itself, or a source the config trusts. For what a ticket must never open,
+/// such as the dashboard's signed cookie (audit C02).
+pub fn token_or_trusted_without_ticket(request: &Request, config: &Config) -> bool {
     if presents_child_token(request) {
         return false;
     }
     valid_token(&request_token(request), &config.token)
-        || asset_ticket_ok(request, config)
         || (config.hub.allow_loopback_without_token
             && ((!logically_remote(request) && is_loopback(&request.remote_addr))
                 || trusted_remote(&request.remote_addr, &config.hub.trusted_networks)))

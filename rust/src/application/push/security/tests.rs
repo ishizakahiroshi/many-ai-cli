@@ -46,6 +46,9 @@ fn source_loopback_proxy_identity_and_ttl_boundary() {
     local
         .headers
         .push((auth::TAILSCALE_PEER_MARK.into(), "1".into()));
+    local
+        .headers
+        .push(("X-Forwarded-For".into(), "198.51.100.5".into()));
     let first = request_device_hash(&local);
     assert_ne!(forged, first);
     assert!(admit(&devices, &local, "page", at(0)).is_some());

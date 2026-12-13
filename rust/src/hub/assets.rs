@@ -127,7 +127,7 @@ pub fn index_with_source(
     // that already holds the token (the first load with `?token=`) or is
     // trusted without one gets it. A dashboard that reloads without the token
     // gets it from `/api/auth/status` (audit C02).
-    if token_or_trusted(request, config)
+    if token_or_trusted_without_ticket(request, config)
         && let Some(cookie) = auth.issue_ui_cookie(request, config, now)
     {
         response.cookies.push(cookie);
