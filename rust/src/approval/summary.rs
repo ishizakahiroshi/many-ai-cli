@@ -809,7 +809,7 @@ fn safe_redirect_target(after: &str) -> bool {
     if let Some(rest) = target.strip_prefix('&') {
         return rest
             .strip_prefix(['1', '2', '-'])
-            .is_some_and(|after_fd| ends(after_fd));
+            .is_some_and(&ends);
     }
     let (word, rest) = match target.chars().next().filter(|c| *c == '\'' || *c == '"') {
         Some(quote) => match target[1..].find(quote) {
