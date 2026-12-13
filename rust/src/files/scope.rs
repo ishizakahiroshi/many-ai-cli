@@ -23,11 +23,7 @@ pub struct ReadGrant {
 }
 impl Scope {
     pub fn new(cwd: PathBuf, paths: RuntimePaths) -> Self {
-        let home = if paths.is_trial() {
-            Some(paths.root())
-        } else {
-            paths.root().parent()
-        };
+        let home = home_of(&paths);
         let git_root = find_git_root_with_home(&cwd, home);
         Self {
             cwd,
@@ -98,22 +94,20 @@ impl Scope {
             name,
         ))
     }
-    /// Where a link inside the project must not lead a write: anything under
-    /// the folder this program keeps its own state in (provider definitions,
-    /// subscriptions, push keys, ...) and any hidden entry directly under the
-    /// home directory (shell start-up files, CLI settings and credentials).
+    /// Where a link inside the project must not lead a write: anywhere in the
+    /// home directory (shell and PowerShell start-up files, Startup folders,
+    /// CLI settings and credentials, this program's own folder) unless it is
+    /// inside a write root, which the caller has already ruled out. A list of
+    /// names to avoid would always miss one. A folder outside the home
+    /// directory (another drive, a shared notes folder) is what an owner links
+    /// on purpose, and stays reachable.
     fn link_target_reserved(&self, canonical: &Path) -> bool {
         if under_roots(canonical, &[self.paths.root().to_path_buf()]) {
             return true;
         }
-        let Some(home) = self.paths.root().parent().and_then(canonical_of) else {
-            return false;
-        };
-        canonical.strip_prefix(&home).is_ok_and(|rest| {
-            rest.components().next().is_some_and(|first| {
-                matches!(first, Component::Normal(name) if name.to_string_lossy().starts_with('.'))
-            })
-        })
+        home_of(&self.paths)
+            .and_then(canonical_of)
+            .is_some_and(|home| canonical.starts_with(&home))
     }
     pub fn write_entry_parent(&self, path: &Path) -> Result<(Dir, String)> {
         let name = path
@@ -280,6 +274,15 @@ pub fn clean(path: &Path) -> PathBuf {
     }
     p
 }
+/// The home directory this program's state folder lives in (a trial run keeps
+/// everything inside its own root).
+fn home_of(paths: &RuntimePaths) -> Option<&Path> {
+    if paths.is_trial() {
+        Some(paths.root())
+    } else {
+        paths.root().parent()
+    }
+}
 fn canonical_of(path: &Path) -> Option<PathBuf> {
     canonical(path).ok()
 }
@@ -368,6 +371,17 @@ fn billing_private_path(path: &Path) -> bool {
 /// The Claude CLI's account and sign-in state file (spelled in two parts only
 /// so that this source does not carry a literal home-folder name).
 const CLI_STATE_FILE: &str = concat!(".cla", "ude.json");
+/// The Claude CLI's folder in the home directory (same spelling reason).
+const CLI_DIR: &str = concat!(".cla", "ude");
+/// Whether `path`'s folder sits directly in the home directory. A project's own
+/// folder of the same name is not the user's settings and stays readable.
+fn home_dot_dir(path: &Path, paths: &RuntimePaths) -> bool {
+    let (Some(dir), Some(home)) = (path.parent().and_then(Path::parent), home_of(paths)) else {
+        return false;
+    };
+    let key = |p: &Path| clean(p).to_string_lossy().to_lowercase();
+    key(dir) == key(home)
+}
 pub fn secret_denied(path: &Path, paths: &RuntimePaths) -> bool {
     let base = path
         .file_name()
@@ -419,9 +433,16 @@ pub fn secret_denied(path: &Path, paths: &RuntimePaths) -> bool {
             (".codex", "auth.json")
                 | (".cursor", "cli-config.json")
                 | (".gemini", "oauth_creds.json")
-                | (".grok", "auth.json")
-                | (".opencode", "auth.json")
+                // OpenCode keeps its (legacy) credentials file in its data
+                // folder (`~/.local/share/opencode`); the GitHub CLI its token
+                // in `~/.config/gh/hosts.yml`; Codex may hold keys in its config.
+                | ("opencode", "auth.json")
+                | ("gh", "hosts.yml")
+                | (".codex", "config.toml")
         )
+        || (matches!(base.as_str(), "settings.json" | "settings.local.json")
+            && parent == CLI_DIR
+            && home_dot_dir(path, paths))
         || base == CLI_STATE_FILE
         || (matches!(base.as_str(), "auth.json" | "cli-config.json")
             && under_roots(path, &[paths.root().into()]))

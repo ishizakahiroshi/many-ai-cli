@@ -134,6 +134,48 @@ pub fn locate(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+/// Whether Git must not be started in `cwd`: `cwd` itself, or the `gitdir:`
+/// of the `.git` file Git would find above it, or that Git directory's
+/// `commondir`, names another machine or a device. `locate` answers `None`
+/// for those like it does for "no repository", so a caller that then runs Git
+/// anyway would let Git itself open the share. Only plainly spelled local
+/// files are read here.
+pub fn refuses_git(cwd: &Path) -> bool {
+    if !plain_spelling(cwd) {
+        return true;
+    }
+    for root in cwd.ancestors() {
+        let dot = root.join(".git");
+        let Ok(meta) = std::fs::metadata(&dot) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 4096 {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(&dot) else {
+            return false;
+        };
+        let Some(target) = text
+            .lines()
+            .find_map(|line| line.strip_prefix("gitdir:"))
+            .map(str::trim)
+        else {
+            return false;
+        };
+        if !plain_spelling(Path::new(target)) {
+            return true;
+        }
+        let dir = if Path::new(target).is_absolute() {
+            PathBuf::from(target)
+        } else {
+            root.join(target)
+        };
+        return std::fs::read_to_string(dir.join("commondir"))
+            .is_ok_and(|text| !plain_spelling(Path::new(text.trim())));
+    }
+    false
+}
+
 /// Whether `path` is spelled as a local path (see `scope::local_spelling`).
 pub(super) fn plain_spelling(path: &Path) -> bool {
     super::scope::local_spelling(super::scope::slash_disk(&path.to_string_lossy())).is_ok()
