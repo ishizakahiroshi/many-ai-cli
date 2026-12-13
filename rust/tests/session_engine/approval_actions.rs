@@ -1553,12 +1553,14 @@ async fn audit_c21_a_dropped_first_instruction_is_told_to_its_sender_once() {
         .apply(f.engine.flush(r.binding, &cancel).await)
         .await
         .unwrap();
-    assert_eq!(told.lock().unwrap().len(), 1, "{:?}", told.lock().unwrap());
+    let count = told.lock().unwrap().len();
+    assert_eq!(count, 1);
     f.sink
         .apply(f.engine.flush(r.binding, &cancel).await)
         .await
         .unwrap();
-    assert_eq!(told.lock().unwrap().len(), 1, "told at most once");
+    let count = told.lock().unwrap().len();
+    assert_eq!(count, 1, "told at most once");
 }
 
 #[tokio::test]
