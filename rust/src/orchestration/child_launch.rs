@@ -136,7 +136,28 @@ const HOME_SECRET_FOLDERS: &[&str] = &[
     ".aws",
     ".gnupg",
     ".config",
+    ".docker",
+    ".kube",
+    ".azure",
+    ".gemini",
+    ".grok",
+    ".cursor",
+    ".copilot",
+    "AppData/Roaming/GitHub CLI",
 ];
+/// `\\?\C:\x` is `C:\x`; a UNC or device spelling is left as it is.
+fn plain_disk_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest)
+            if rest.as_bytes().get(1) == Some(&b':')
+                && rest.as_bytes()[0].is_ascii_alphabetic() =>
+        {
+            PathBuf::from(rest)
+        }
+        _ => path,
+    }
+}
 pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     if cwd.as_os_str().is_empty() {
         return false;
@@ -264,7 +285,7 @@ impl ChildPreparer {
             ChildLaunchError::new(
                 400,
                 "bad_request",
-                "cwd is too broad (system root or home root)",
+                "cwd is too broad (system root or home root); start the conductor in the project folder",
             )
         };
         if cwd_too_broad(&cwd, self.home.as_deref()) {
@@ -314,20 +335,31 @@ impl ChildPreparer {
         // A parent working in a broad folder (the home directory itself) has no
         // workspace to be confined to: it may start a child only in its own folder.
         if cwd_too_broad(&real_base, self.home.as_deref()) && !requested.trim().is_empty() {
-            return Err(outside());
+            return Err(ChildLaunchError::new(
+                403,
+                "cwd_outside_workspace",
+                "the parent session runs in a folder too broad to confine a child to (a system root or the home folder); start the conductor in the project folder",
+            ));
         }
         // Credential and settings folders below the home directory are never a
         // child's folder, even when the parent works right above them.
+        // Each folder is compared by the name it has under home and by where it
+        // really is (`~/.claude` may be a link to another disk).
         if let Some(home) = self.home.as_deref().and_then(|h| fs::canonicalize(h).ok()) {
             for name in HOME_SECRET_FOLDERS {
-                let secret = home.join(name);
-                if within(&real_cwd, &secret) && !within(&real_base, &secret) {
-                    return Err(outside());
+                let named = home.join(name);
+                let forms = [fs::canonicalize(&named).ok(), Some(named)];
+                for secret in forms.into_iter().flatten() {
+                    if within(&real_cwd, &secret) && !within(&real_base, &secret) {
+                        return Err(outside());
+                    }
                 }
             }
         }
         if within(&real_cwd, &root) {
-            Ok(cwd)
+            // The folder that was checked, with links resolved: a link in the
+            // middle cannot be pointed elsewhere between the check and the launch.
+            Ok(plain_disk_path(real_cwd))
         } else {
             Err(outside())
         }

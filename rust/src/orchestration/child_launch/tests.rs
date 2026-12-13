@@ -352,7 +352,74 @@ fn the_checked_folder_is_returned_as_an_absolute_path() {
         .confine_cwd(&parent(&repo.join("app")), "inner")
         .unwrap();
     assert!(checked.is_absolute());
-    assert_eq!(checked, repo.join("app").join("inner"));
+    assert_eq!(
+        checked,
+        plain_disk_path(fs::canonicalize(repo.join("app/inner")).unwrap())
+    );
+}
+/// A directory link (a symlink; a junction on Windows, which needs no privilege).
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null",
+            ])
+            .env("LINK_PATH", link)
+            .env("LINK_TARGET", target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+#[test]
+fn a_credential_folder_that_is_a_link_is_refused_by_where_it_really_is() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    let dev = root.path().join("dev");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(dev.join(".claude")).unwrap();
+    // `~/.claude` is a link to a folder next to the project.
+    link_dir(&home.join(".claude"), &dev.join(".claude"));
+    let preparer = prep(&paths, root.path());
+    let error = preparer.confine_cwd(&parent(&dev), ".claude").unwrap_err();
+    assert_eq!(error.code, "cwd_outside_workspace");
+}
+#[test]
+fn a_link_in_the_middle_is_resolved_before_the_launch() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("real")).unwrap();
+    link_dir(&repo.join("alias"), &repo.join("real"));
+    let preparer = prep(&paths, root.path());
+    let checked = preparer.confine_cwd(&parent(&repo), "alias").unwrap();
+    assert_eq!(
+        checked,
+        plain_disk_path(fs::canonicalize(repo.join("real")).unwrap())
+    );
+}
+#[test]
+fn a_conductor_in_a_broad_folder_is_told_to_start_in_the_project_folder() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    fs::create_dir_all(home.join("project")).unwrap();
+    let preparer = prep(&paths, root.path());
+    for requested in ["project", ""] {
+        let error = preparer.confine_cwd(&parent(&home), requested).unwrap_err();
+        assert!(
+            error
+                .detail
+                .contains("start the conductor in the project folder"),
+            "{requested:?}: {}",
+            error.detail
+        );
+    }
 }
 #[cfg(unix)]
 #[test]

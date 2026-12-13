@@ -22,6 +22,7 @@ pub(super) struct CompletionState {
     pub(super) done_source: &'static str,
     /// Blocks seen only in the raw terminal of a transcript provider.
     pub(super) unverified_done: usize,
+    recent_unverified: std::collections::VecDeque<String>,
     last_notify: Option<Timestamp>,
     buffer: String,
     fallback: Option<FallbackCandidate>,
@@ -791,9 +792,10 @@ impl Session {
                 // block in the raw terminal stream may just as well be a file
                 // or a command's output that happens to contain one, so it
                 // finishes nothing here (routine, handoff board, board sync).
-                // Its source is kept for the record.
-                self.completion.unverified_done = texts.len();
-                self.completion.done_source = "terminal-unverified";
+                // It is still shown on the card (never lost to a transcript that
+                // has stopped following the conversation), and the transcript
+                // confirms it later by carrying the same block.
+                effects.0.extend(self.show_unverified_done(texts, now)?.0);
             } else {
                 effects
                     .0
@@ -868,6 +870,46 @@ impl Session {
                     .0
                     .extend(self.publish_completion(summary, true, now)?.0);
             }
+        }
+        Ok(effects)
+    }
+    /// A DONE block only the terminal showed, for a session whose transcript is
+    /// read: it appears on the card, but publishes no completion event, so no
+    /// routine, handoff note or board entry follows from it.
+    fn show_unverified_done(
+        &mut self,
+        texts: Vec<String>,
+        now: Timestamp,
+    ) -> Result<CoreEffects, SessionError> {
+        let mut effects = CoreEffects::default();
+        for text in texts {
+            let text = truncate(&mask_secrets(&text));
+            if text.is_empty() || self.completion.recent_unverified.contains(&text) {
+                continue;
+            }
+            if self.completion.recent_unverified.len() == RECENT_DONE {
+                self.completion.recent_unverified.pop_front();
+            }
+            self.completion.recent_unverified.push_back(text.clone());
+            self.completion.unverified_done += 1;
+            self.completion.done_source = "terminal-unverified";
+            let summary = proto::DoneSummary {
+                session_id: self.binding.session.0,
+                provider: self.snapshot.provider.clone(),
+                title: self.done_title(),
+                kind: classify(&text).into(),
+                text,
+                at: timestamp(now)?,
+                ..Default::default()
+            };
+            self.done = Some(summary.clone());
+            effects.0.push(CoreEffect::Broadcast(proto::Message {
+                r#type: "done_summary".into(),
+                session_id: self.binding.session.0,
+                provider: summary.provider.clone(),
+                done_summary: Some(summary),
+                ..Default::default()
+            }));
         }
         Ok(effects)
     }
