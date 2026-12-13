@@ -17,6 +17,11 @@ pub(super) struct CompletionState {
     // Terminal silence is separate from the provider's turn lifecycle.
     pub(super) codex_turn_active: bool,
     marker_seen: bool,
+    /// Where the last published DONE block was read from (	ranscript,
+    /// 	erminal), or 	erminal-unverified for a block that finished nothing.
+    pub(super) done_source: &'static str,
+    /// Blocks seen only in the raw terminal of a transcript provider.
+    pub(super) unverified_done: usize,
     last_notify: Option<Timestamp>,
     buffer: String,
     fallback: Option<FallbackCandidate>,
@@ -405,6 +410,14 @@ impl SessionEngine {
                 }
                 s.approval.transcript_user_boundary();
             } else if message.role == "assistant" {
+                if !prime && !message.text.is_empty() {
+                    let done = extract_blocks(&message.text, DONE_OPEN, DONE_CLOSE);
+                    if !done.is_empty() {
+                        effects
+                            .0
+                            .extend(s.publish_done_texts(done, "transcript", now)?.0);
+                    }
+                }
                 let latest = crate::approval::marker::extract(&message.text);
                 if s.approval.record().is_some_and(|record| {
                     let data = record.data();
@@ -772,42 +785,19 @@ impl Session {
             let texts: Vec<String> = match screen.last() {
                 Some(text) => vec![text.clone()],
                 None => extract_blocks(&buffer, DONE_OPEN, DONE_CLOSE),
-            }
-            .into_iter()
-            .filter(|text| {
-                !self
-                    .completion
-                    .recent_done
-                    .contains(&truncate(&mask_secrets(text)))
-            })
-            .collect();
-            if !texts.is_empty() && self.ai_provider() {
-                self.completion.marker_seen = true;
-                if self.completion.last_notify.is_none_or(|at| {
-                    now.duration_since(at)
-                        .is_ok_and(|elapsed| elapsed >= Duration::from_secs(60))
-                }) {
-                    self.completion.last_notify = Some(now);
-                    for text in texts {
-                        if self.completion.recent_done.len() == RECENT_DONE {
-                            self.completion.recent_done.pop_front();
-                        }
-                        self.completion
-                            .recent_done
-                            .push_back(truncate(&mask_secrets(&text)));
-                        let summary = proto::DoneSummary {
-                            session_id: self.binding.session.0,
-                            provider: self.snapshot.provider.clone(),
-                            title: self.done_title(),
-                            text,
-                            at: timestamp(now)?,
-                            ..Default::default()
-                        };
-                        effects
-                            .0
-                            .extend(self.publish_completion(summary, true, now)?.0);
-                    }
-                }
+            };
+            if self.marker_source.is_transcript(&self.snapshot.provider) {
+                // The assistant's own words are read from its transcript. A
+                // block in the raw terminal stream may just as well be a file
+                // or a command's output that happens to contain one, so it
+                // finishes nothing here (routine, handoff board, board sync).
+                // Its source is kept for the record.
+                self.completion.unverified_done = texts.len();
+                self.completion.done_source = "terminal-unverified";
+            } else {
+                effects
+                    .0
+                    .extend(self.publish_done_texts(texts, "terminal", now)?.0);
             }
         }
         if let Some(summary) = self.completion.summary.as_mut() {
@@ -827,6 +817,56 @@ impl Session {
                         text: mask_secrets(&text),
                     }));
                 }
+            }
+        }
+        Ok(effects)
+    }
+    /// Publishes DONE blocks whose source is trusted for this session: the
+    /// transcript for providers that have one, the terminal otherwise.
+    pub(super) fn publish_done_texts(
+        &mut self,
+        texts: Vec<String>,
+        source: &'static str,
+        now: Timestamp,
+    ) -> Result<CoreEffects, SessionError> {
+        let mut effects = CoreEffects::default();
+        let texts: Vec<String> = texts
+            .into_iter()
+            .filter(|text| {
+                !self
+                    .completion
+                    .recent_done
+                    .contains(&truncate(&mask_secrets(text)))
+            })
+            .collect();
+        if texts.is_empty() || !self.ai_provider() {
+            return Ok(effects);
+        }
+        self.completion.marker_seen = true;
+        if self.completion.last_notify.is_none_or(|at| {
+            now.duration_since(at)
+                .is_ok_and(|elapsed| elapsed >= Duration::from_secs(60))
+        }) {
+            self.completion.last_notify = Some(now);
+            self.completion.done_source = source;
+            for text in texts {
+                if self.completion.recent_done.len() == RECENT_DONE {
+                    self.completion.recent_done.pop_front();
+                }
+                self.completion
+                    .recent_done
+                    .push_back(truncate(&mask_secrets(&text)));
+                let summary = proto::DoneSummary {
+                    session_id: self.binding.session.0,
+                    provider: self.snapshot.provider.clone(),
+                    title: self.done_title(),
+                    text,
+                    at: timestamp(now)?,
+                    ..Default::default()
+                };
+                effects
+                    .0
+                    .extend(self.publish_completion(summary, true, now)?.0);
             }
         }
         Ok(effects)
