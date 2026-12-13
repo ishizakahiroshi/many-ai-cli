@@ -568,6 +568,13 @@ fn go_oracle_risk_summaries_and_native_detectors() {
             assert!(has_write_redirect(command));
             continue;
         }
+        // Audit C19 follow-up: the Go oracle took `format ` anywhere in the text
+        // for `format c:`. `--format x` is an ordinary option (the `format <drive>:`
+        // command is still high through its own pattern).
+        if command == "git branch --format x" {
+            assert_eq!(classify_risk(command), "low");
+            continue;
+        }
         assert_eq!(
             classify_risk(command),
             case["risk"].as_str().unwrap(),
