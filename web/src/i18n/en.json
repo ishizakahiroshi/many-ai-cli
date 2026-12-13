@@ -674,6 +674,7 @@
   "provider_confirm_human_only": "Only a person can start it (human_only)",
   "provider_confirm_danger": "DANGEROUS",
   "provider_confirm_danger_arg": "approves tool calls on its own",
+  "provider_confirm_danger_name": "Mode name that approves everything",
   "provider_confirm_not_in_choices": "not in the declared choices",
   "provider_confirm_danger_banner": "This one approves every tool call on its own, or has a permission mode that is not among its declared choices. Approve only if you meant it.",
   "provider_confirm_approve_add": "Add",

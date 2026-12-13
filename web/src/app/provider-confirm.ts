@@ -11,47 +11,53 @@ import { apiFetch, escapeHtml, showToast } from './util.js';
 import { uiButtonClass, uiModalClass } from './ui-components.js';
 import {
   decisionResultKey,
+  dueForDisplay,
   parsePending,
-  type ConfirmArg,
+  showInvisible,
+  type ConfirmField,
+  type ConfirmItem,
   type ConfirmSummary,
   type PendingConfirmation,
 } from './provider-confirm-model.js';
 
 const BASE = '/api/providers/confirmations';
 let showing = false;
+// 依頼ごとに最後に出した時刻。「あとで決める」で閉じたものを、通知の繰り返しですぐ開き直さない。
+const shownAt = new Map<string, number>();
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-function argHtml(arg: ConfirmArg): string {
-  const mark = arg.dangerous
+// 画面に出す文字は、見えない制御文字を U+XXXX の形で見せてからエスケープする。
+function shown(value: string): string {
+  return escapeHtml(showInvisible(value));
+}
+function itemHtml(item: ConfirmItem): string {
+  const mark = item.dangerous
     ? ` <span class="provider-confirm-danger" title="${escapeHtml(t('provider_confirm_danger_arg'))}">${escapeHtml(t('provider_confirm_danger'))}</span>`
     : '';
-  return `<li class="${arg.dangerous ? 'provider-confirm-arg--danger' : ''}"><code>${escapeHtml(arg.text)}</code>${mark}</li>`;
+  return `<li class="${item.dangerous ? 'provider-confirm-arg--danger' : ''}"><code>${shown(item.text)}</code>${mark}</li>`;
 }
-function argsHtml(args: ConfirmArg[]): string {
-  if (!args.length) return `<span class="provider-confirm-none">${escapeHtml(t('provider_confirm_no_args'))}</span>`;
-  return `<ul class="provider-confirm-args">${args.map(argHtml).join('')}</ul>`;
+function fieldHtml(field: ConfirmField): string {
+  const notes: string[] = [];
+  if (field.dangerous) notes.push(`<span class="provider-confirm-danger">${escapeHtml(t('provider_confirm_danger'))}</span>`);
+  if (field.nameDangerous) notes.push(`<span class="provider-confirm-note">${escapeHtml(t('provider_confirm_danger_name'))}</span>`);
+  if (field.notInChoices) notes.push(`<span class="provider-confirm-note">${escapeHtml(t('provider_confirm_not_in_choices'))}</span>`);
+  const list = field.items.length
+    ? `<ul class="provider-confirm-args">${field.items.map(itemHtml).join('')}</ul>`
+    : `<span class="provider-confirm-none">${escapeHtml(t('provider_confirm_no_args'))}</span>`;
+  return `<div class="provider-confirm-row"><div class="provider-confirm-label"><code>${shown(field.path)}</code></div><div class="provider-confirm-value">${notes.join(' ')}${list}</div></div>`;
 }
 function row(label: string, valueHtml: string): string {
   return `<div class="provider-confirm-row"><div class="provider-confirm-label">${escapeHtml(label)}</div><div class="provider-confirm-value">${valueHtml}</div></div>`;
 }
 
 export function summaryHtml(summary: ConfirmSummary): string {
-  const parts = [
-    row(t('provider_confirm_id'), `<code>${escapeHtml(summary.id)}</code>`),
-  ];
-  if (summary.displayName) parts.push(row(t('provider_confirm_name'), escapeHtml(summary.displayName)));
-  if (summary.command) parts.push(row(t('provider_confirm_command'), `<code>${escapeHtml(summary.command)}</code>`));
-  if (summary.kind === 'add') {
-    parts.push(row(t('provider_confirm_args'), argsHtml(summary.args)));
-    for (const mode of summary.modes) {
-      const notes: string[] = [];
-      if (mode.dangerous) notes.push(`<span class="provider-confirm-danger">${escapeHtml(t('provider_confirm_danger'))}</span>`);
-      if (mode.notInChoices) notes.push(`<span class="provider-confirm-note">${escapeHtml(t('provider_confirm_not_in_choices'))}</span>`);
-      parts.push(row(`${t('provider_confirm_modes')}: ${mode.name}`, `${notes.join(' ')}${argsHtml(mode.args)}`));
-    }
-    if (summary.update) {
-      parts.push(row(t('provider_confirm_update'), `<code>${escapeHtml(summary.update.command)}</code>${argsHtml(summary.update.args)}`));
-    }
+  const parts = [row(t('provider_confirm_id'), `<code>${shown(summary.id)}</code>`)];
+  if (summary.displayName) parts.push(row(t('provider_confirm_name'), shown(summary.displayName)));
+  if (summary.kind === 'remove') {
+    if (summary.command) parts.push(row(t('provider_confirm_command'), `<code>${shown(summary.command)}</code>`));
+  } else {
+    // 実行されうるものは全部出す（コマンド・実行ファイルの候補・引数・環境変数。モードごと・版ごとも）。
+    for (const field of summary.fields) parts.push(fieldHtml(field));
     if (summary.humanOnly) parts.push(row('', escapeHtml(t('provider_confirm_human_only'))));
   }
   return parts.join('');
@@ -95,10 +101,20 @@ function showDialog(pending: PendingConfirmation): Promise<void> {
     overlay.innerHTML = '';
     overlay.hidden = false;
     overlay.appendChild(dialog);
+    let closed = false;
+    // 他の確認枠（appConfirm など）が枠を使い始めたら、自分のダイアログは取り除かれる。
+    // そのときも後始末（待ちの解除・キー監視の解除）をして、次の確認が出せる状態に戻す。
+    const watcher = new MutationObserver(() => { if (!dialog.isConnected) close(); });
     const close = () => {
-      overlay.hidden = true;
-      overlay.innerHTML = '';
+      if (closed) return;
+      closed = true;
+      watcher.disconnect();
       document.removeEventListener('keydown', onKey);
+      // 枠がまだ自分のものであるときだけ片づける（他の確認が使い始めていたら触らない）。
+      if (dialog.isConnected) {
+        overlay.hidden = true;
+        overlay.innerHTML = '';
+      }
       resolve();
     };
     const answer = (action: 'approve' | 'deny') => async (event: Event) => {
@@ -112,6 +128,7 @@ function showDialog(pending: PendingConfirmation): Promise<void> {
     dialog.querySelector('#provider-confirm-deny')?.addEventListener('click', answer('deny'));
     dialog.querySelector('#provider-confirm-approve')?.addEventListener('click', answer('approve'));
     document.addEventListener('keydown', onKey);
+    watcher.observe(overlay, { childList: true });
     // 既定の操作は拒否側（危険なものを誤って承認しない）。
     (dialog.querySelector('#provider-confirm-deny') as HTMLButtonElement | null)?.focus();
   });
@@ -134,9 +151,11 @@ export async function checkProviderConfirmations(): Promise<void> {
         retryTimer = setTimeout(() => { void checkProviderConfirmations(); }, 2000);
         return;
       }
+      if (!dueForDisplay(next.id, shownAt, Date.now())) return;
+      shownAt.set(next.id, Date.now());
       await showDialog(next);
-      // 「あとで決める」で閉じたものを続けて出し直さない（次の通知か読み込みで出る）。
-      if (next.id) return;
+      // 「あとで決める」で閉じたものを続けて出し直さない（間隔が空いたあとの通知か読み込みで出る）。
+      return;
     }
   } catch (_) {
     // 読めなければ出さない。次の通知か読み込みでもう一度読む。

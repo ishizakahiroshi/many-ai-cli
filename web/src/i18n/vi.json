@@ -674,6 +674,7 @@
   "provider_confirm_human_only": "Chỉ người dùng mới khởi động được (human_only)",
   "provider_confirm_danger": "NGUY HIỂM",
   "provider_confirm_danger_arg": "tự động chấp thuận mọi lệnh gọi công cụ",
+  "provider_confirm_danger_name": "Chế độ tự cho phép mọi thứ",
   "provider_confirm_not_in_choices": "không nằm trong các lựa chọn đã khai báo",
   "provider_confirm_danger_banner": "Mục này tự động chấp thuận mọi lệnh gọi công cụ, hoặc có chế độ quyền không nằm trong các lựa chọn đã khai báo. Chỉ chấp thuận nếu bạn chủ ý.",
   "provider_confirm_approve_add": "Thêm",

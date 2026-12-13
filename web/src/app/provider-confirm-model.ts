@@ -2,28 +2,31 @@
 //
 // `many-ai-cli provider add` / `remove` を Hub のトークンだけで頼まれたとき、Hub はすぐには
 // 反映せず、確認待ちとして画面へ知らせる（rust/src/hub/provider_confirmations.rs）。ここでは
-// Hub が返す「何が起きるか」の要約を、画面で組める形に直す。危険の判定は Hub が 1 か所で
-// 行う（自動で許可する引数、宣言した選択肢に無い許可モード）。画面はその印をそのまま出す。
+// Hub が返す「何が起きるか」の要約を、画面で組める形に直す。要約は定義のコマンド・実行ファイルの
+// 候補・引数・環境変数を全部含む（どれも fields の 1 件）。危険の判定は Hub が 1 か所で行い、
+// 画面はその印をそのまま出す。
 
-export interface ConfirmArg {
+export interface ConfirmItem {
   text: string;
   dangerous: boolean;
-  from: string;
 }
-export interface ConfirmMode {
+export interface ConfirmField {
+  // 定義の中の場所（例: launch.args、version_variants[0].launch.model_args）。
+  path: string;
+  group: 'command' | 'args' | 'env';
+  items: ConfirmItem[];
+  // 許可モードの名前（permissions.modes.<名前>、launch.permission_args.<名前>）。
   name: string;
-  args: ConfirmArg[];
-  dangerous: boolean;
+  nameDangerous: boolean;
   notInChoices: boolean;
+  dangerous: boolean;
 }
 export interface ConfirmSummary {
   kind: 'add' | 'remove';
   id: string;
   displayName: string;
   command: string;
-  args: ConfirmArg[];
-  modes: ConfirmMode[];
-  update: { command: string; args: ConfirmArg[] } | null;
+  fields: ConfirmField[];
   humanOnly: boolean;
   dangerous: boolean;
 }
@@ -36,12 +39,26 @@ export interface PendingConfirmation {
 function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
-function args(value: unknown): ConfirmArg[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => {
-    const entry = (item ?? {}) as Record<string, unknown>;
-    return { text: text(entry.text), dangerous: entry.dangerous === true, from: text(entry.from) };
-  });
+function field(value: unknown): ConfirmField | null {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  const path = text(raw.path);
+  if (!path) return null;
+  const group = raw.group === 'command' || raw.group === 'env' ? raw.group : 'args';
+  const items = Array.isArray(raw.items)
+    ? raw.items.map((item) => {
+        const entry = (item ?? {}) as Record<string, unknown>;
+        return { text: text(entry.text), dangerous: entry.dangerous === true };
+      })
+    : [];
+  return {
+    path,
+    group,
+    items,
+    name: text(raw.name),
+    nameDangerous: raw.name_dangerous === true,
+    notInChoices: raw.not_in_choices === true,
+    dangerous: raw.dangerous === true,
+  };
 }
 
 export function parseSummary(value: unknown): ConfirmSummary | null {
@@ -49,28 +66,15 @@ export function parseSummary(value: unknown): ConfirmSummary | null {
   const kind = raw.kind === 'add' || raw.kind === 'remove' ? raw.kind : null;
   const id = text(raw.id);
   if (!kind || !id) return null;
-  const modes = Array.isArray(raw.permission_modes)
-    ? raw.permission_modes.map((item) => {
-        const mode = (item ?? {}) as Record<string, unknown>;
-        return {
-          name: text(mode.name),
-          args: args(mode.args),
-          dangerous: mode.dangerous === true,
-          notInChoices: mode.not_in_choices === true,
-        };
-      })
+  const fields = Array.isArray(raw.fields)
+    ? raw.fields.map(field).filter((f): f is ConfirmField => f !== null)
     : [];
-  const update = raw.update && typeof raw.update === 'object'
-    ? { command: text((raw.update as Record<string, unknown>).command), args: args((raw.update as Record<string, unknown>).args) }
-    : null;
   return {
     kind,
     id,
     displayName: text(raw.display_name),
     command: text(raw.command),
-    args: args(raw.args),
-    modes,
-    update,
+    fields,
     humanOnly: raw.human_only === true,
     dangerous: raw.dangerous === true,
   };
@@ -97,4 +101,22 @@ export function decisionResultKey(action: 'approve' | 'deny', response: { ok: bo
   if (!response.ok) return response.status === 404 ? 'provider_confirm_gone' : 'provider_confirm_failed';
   const status = applied?.status ?? 0;
   return status >= 200 && status < 300 ? 'provider_confirm_applied' : 'provider_confirm_not_applied';
+}
+
+// 文字の並びを入れ替える制御文字（bidi）と、幅のない文字。見えないまま画面に出すと、
+// コマンドや引数の見え方を本人に気づかれず入れ替えられるので、U+XXXX の形で見える文字にする。
+const INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0]/g;
+export function hasInvisible(value: string): boolean {
+  return new RegExp(INVISIBLE.source).test(value);
+}
+export function showInvisible(value: string): string {
+  return value.replace(INVISIBLE, (ch) => `⟦U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟧`);
+}
+
+// 同じ依頼のダイアログを、本人が「あとで決める」で閉じた直後に開き直さない間隔。
+export const REOPEN_INTERVAL_MS = 60_000;
+// この依頼を今出してよいか。同じ id を最後に出してから間隔が空くまでは出さない。
+export function dueForDisplay(id: string, shownAt: Map<string, number>, now: number): boolean {
+  const last = shownAt.get(id);
+  return last === undefined || now - last >= REOPEN_INTERVAL_MS;
 }
