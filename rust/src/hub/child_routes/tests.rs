@@ -893,8 +893,11 @@ async fn no_child_is_started_under_an_acp_parent() {
 }
 #[tokio::test]
 async fn an_acp_session_takes_no_inject_from_another_session() {
-    let _guard = crate::profile::declared::install_test_registry(acp_registry_build());
+    // An ACP provider can no longer register as a terminal session, so the
+    // session exists first and the registry declares it ACP afterwards (the
+    // gate under test still has to hold for such a session).
     let f = fixture_with_parent("off", 4, registered_registry(), "fixture-acp").await;
+    let _guard = crate::profile::declared::install_test_registry(acp_registry_build());
     let control = crate::hub::child_control::ChildControl::new(
         f.core.clone(),
         f.route.program.clone(),

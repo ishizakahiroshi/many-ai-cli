@@ -287,15 +287,15 @@ fn broadcasts(effects: &CoreEffects) -> Vec<crate::proto::Message> {
 }
 /// A router with a live session core (so it can issue the dashboard's proof)
 /// and the provider routes, on a synthetic trial root.
-struct CoreRouter {
-    core: Arc<crate::terminal::session::SessionEngine>,
-    sockets: Arc<crate::hub::sockets::SocketRegistry>,
-    store: Arc<ProviderRegistryStore>,
-    router: ServiceRouter,
+pub(super) struct CoreRouter {
+    pub(super) core: Arc<crate::terminal::session::SessionEngine>,
+    pub(super) sockets: Arc<crate::hub::sockets::SocketRegistry>,
+    pub(super) store: Arc<ProviderRegistryStore>,
+    pub(super) router: ServiceRouter,
     // Last: on Windows the folder cannot go while a field above holds a file.
-    _root: tempfile::TempDir,
+    pub(super) _root: tempfile::TempDir,
 }
-fn core_router(port: u16, token: &str) -> CoreRouter {
+pub(super) fn core_router(port: u16, token: &str) -> CoreRouter {
     use crate::{
         hub::sockets::{EffectDriver, SocketRegistry},
         proto::core::SessionCore,
@@ -574,12 +574,11 @@ fn a_builtin_definition_changes_only_with_the_dashboards_proof() {
     assert_eq!(current(&store).display_name, "Edited from the dashboard");
 }
 
-/// Adding or changing any AI CLI, and starting a version check or an update
-/// (each runs a provider's own command), needs the dashboard's proof, built
+/// Adding or changing any AI CLI needs the dashboard's proof, built
 /// from the headers a browser really sends (a signed cookie, same-origin Fetch
 /// Metadata and the page's Origin).
 #[test]
-fn adding_a_provider_and_running_its_commands_need_the_dashboards_proof() {
+fn adding_a_registered_provider_needs_the_dashboards_proof() {
     let CoreRouter {
         _root,
         store,
@@ -615,17 +614,14 @@ fn adding_a_provider_and_running_its_commands_need_the_dashboards_proof() {
     let cookie_only = vec![("Cookie".to_owned(), cookie)];
     let definition = json!({"schema_version":1,"id":"fixture-registered","display_name":"Registered","launch":{"executable":"fixture-only-no-execution"}});
     for headers in [vec![], cookie_only] {
-        for (method, path, body) in [
-            ("POST", "/api/providers", definition.clone()),
-            ("POST", "/api/cli-versions", json!({"providers":[]})),
-            ("POST", "/api/cli-updates", json!({"providers":[]})),
-        ] {
-            let refused = router.handle(&request(method, path, headers.clone(), body), 1);
-            assert_eq!(refused.response.status, 403, "{path}");
-            let body: Value = serde_json::from_slice(&refused.response.body).unwrap();
-            assert_eq!(body["error"], "ui_required", "{path}");
-            assert!(refused.effects.0.is_empty());
-        }
+        let refused = router.handle(
+            &request("POST", "/api/providers", headers, definition.clone()),
+            1,
+        );
+        assert_eq!(refused.response.status, 403);
+        let body: Value = serde_json::from_slice(&refused.response.body).unwrap();
+        assert_eq!(body["error"], "ui_required");
+        assert!(refused.effects.0.is_empty());
     }
     assert!(
         store
@@ -635,8 +631,7 @@ fn adding_a_provider_and_running_its_commands_need_the_dashboards_proof() {
             .lookup("fixture-registered")
             .is_none()
     );
-    // The dashboard adds it; the version check and the update then get past
-    // the proof (this router has no such service, so they answer 503).
+    // The dashboard adds it.
     let created = router.handle(
         &request(
             "POST",
@@ -647,10 +642,6 @@ fn adding_a_provider_and_running_its_commands_need_the_dashboards_proof() {
         1,
     );
     assert_eq!(created.response.status, 201, "{:?}", created.response.body);
-    for path in ["/api/cli-versions", "/api/cli-updates"] {
-        let reply = router.handle(&request("POST", path, dashboard.clone(), json!({})), 1);
-        assert_ne!(reply.response.status, 403, "{path}");
-    }
     // A token-only caller cannot change or remove the registered one, and
     // reading still needs only the token.
     let revision = store.snapshot().unwrap().registry.revision().to_owned();

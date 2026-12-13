@@ -191,9 +191,12 @@ async fn an_acp_provider_is_never_started_as_a_terminal_session() {
 
 #[tokio::test]
 async fn only_a_person_answers_the_permission_of_an_acp_session() {
-    let _guard = declared::install_test_registry(acp_registry());
+    // An ACP provider can no longer register as a terminal session, so the
+    // session exists first and the registry declares it ACP afterwards (the
+    // gate under test still has to hold for such a session).
     let (_root, core, _ui) = engine();
     let acp = register(&core, "synthetic-acp", 4103).await;
+    let _guard = declared::install_test_registry(acp_registry());
     for origin in [
         NativeActionOrigin::Batch,
         NativeActionOrigin::OneTap { nonce: "n".into() },

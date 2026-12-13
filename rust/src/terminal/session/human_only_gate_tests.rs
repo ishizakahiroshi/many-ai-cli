@@ -490,16 +490,19 @@ async fn a_human_only_terminal_session_reattaches_only_to_a_launch_the_hub_knows
             WrapperConnectionId(4303),
             now(),
         )
-        .await;
+        .await
+        // A reattachment holds the persistence order until it is dropped.
+        .map(|reattached| reattached.binding);
     assert!(back.is_ok(), "{:?}", back.err());
-    // Another provider's number does not vouch for this one.
+    // An ordinary provider is not held to this check.
     let other = core
         .reattach(
-            reattach_of("synthetic-plain", live.session.0, 4399),
+            reattach_of("synthetic-plain", 7777, 4399),
             WrapperConnectionId(4304),
             now(),
         )
-        .await;
+        .await
+        .map(|reattached| reattached.binding);
     assert!(other.is_ok(), "an ordinary provider reattaches as before");
     // After a Hub restart, a launch found in the records comes back.
     let (_root2, restarted) = engine_recording();
@@ -509,7 +512,9 @@ async fn a_human_only_terminal_session_reattaches_only_to_a_launch_the_hub_knows
             WrapperConnectionId(4305),
             now(),
         )
-        .await;
+        .await
+        // A reattachment holds the persistence order until it is dropped.
+        .map(|reattached| reattached.binding);
     assert!(back.is_ok(), "{:?}", back.err());
     assert_eq!(
         restarted.snapshot(LiveSessionId(9999)).unwrap().provider,
