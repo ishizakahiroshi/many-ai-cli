@@ -3,7 +3,8 @@
 // 守ること（plan_provider-declarative-capabilities.md C12）:
 //   - 境界の保証は Hub の受け口（C10・C11。画面の証明が無い呼び出しは 403）。この画面のボタンの有無は保証ではない
 //   - 自動で答える・自動で再試行する・自動で続ける処理を持たない。許可のボタンは Hub が返した
-//     pending_permissions からだけ作り、押した人の操作だけを送る
+//     pending_permissions からだけ作り、押した人の操作だけを送る。例外は開始時に本人が選ぶ
+//     「許可の確認をスキップ」だけで、その場合の自動応答は画面ではなく Hub が行い、記録に残す
 //   - 出来事の取得は長いポーリング（events?after=&wait_ms=）。失敗したら止まり、人が「再取得」を押す
 //   - 利用量は、人が「利用量」を押したときだけ見せる。こちらから問い合わせない・定期取得しない
 //   - 認証が要るときは案内を出すだけ。独自の認証の中継はしない
@@ -25,6 +26,7 @@ type SessionView = {
   id: number; provider: string; cwd: string; agent_session_id: string; started_at: string;
   phase: 'idle' | 'running' | 'ended'; ended_reason?: string | null; log_file?: string | null;
   can_list_agent_sessions: boolean; can_resume: boolean; can_close: boolean; accepts_images: boolean;
+  bypass_permissions?: boolean;
 };
 type SavedSession = { file: string; provider: string; cwd: string; agent_session_id: string; started_at: string };
 type AgentConversation = { agent_session_id: string; cwd?: string; title?: string; updated_at?: string };
@@ -167,11 +169,17 @@ async function showList(): Promise<void> {
   cwd.required = true;
   cwd.value = (activeSessionId === null ? undefined : sessions.get(activeSessionId)?.cwd) || '';
   cwdLabel.append(cwd);
+  const bypassLabel = node('label', '', 'agent-session-bypass');
+  const bypass = node('input');
+  bypass.type = 'checkbox';
+  bypass.name = 'bypass_permissions';
+  bypassLabel.append(bypass, document.createTextNode(tr('bypass_permissions')));
+  const bypassNote = node('p', tr('bypass_permissions_note'), 'agent-session-note');
   const start = node('button', tr('start'));
   start.type = 'submit';
   start.className = uiButtonClass('primary', 'compact');
   const none = node('p', tr('no_provider'), 'agent-session-note');
-  form.append(providerLabel, cwdLabel, start, none);
+  form.append(providerLabel, cwdLabel, bypassLabel, bypassNote, start, none);
   content.append(form);
   fillProviders();
   const unsubscribe = onProviderDeclarationsChanged(() => { if (current(epoch)) fillProviders(); else unsubscribe(); });
@@ -181,7 +189,7 @@ async function showList(): Promise<void> {
     start.disabled = true;
     feedback.textContent = tr('starting');
     try {
-      const view = await request<SessionView>('/api/acp/sessions', post({ provider: provider.value, cwd: cwd.value.trim() }));
+      const view = await request<SessionView>('/api/acp/sessions', post({ provider: provider.value, cwd: cwd.value.trim(), bypass_permissions: bypass.checked }));
       if (current(epoch)) void showSession(view);
     } catch (error) {
       if (current(epoch)) { showError(error); start.disabled = false; }
@@ -203,8 +211,9 @@ async function showList(): Promise<void> {
       row.append(
         node('span', `${providerLongLabel(view.provider)} · ${view.cwd}`, 'agent-session-row-main'),
         node('span', tr('phase_' + view.phase), 'agent-session-badge'),
-        button(tr('open'), () => void showSession(view), 'primary'),
       );
+      if (view.bypass_permissions) row.append(node('span', tr('bypass_badge'), 'agent-session-badge'));
+      row.append(button(tr('open'), () => void showSession(view), 'primary'));
       live.append(row);
     }
     if (!list.saved.length) saved.append(node('p', tr('empty_saved'), 'agent-session-note'));

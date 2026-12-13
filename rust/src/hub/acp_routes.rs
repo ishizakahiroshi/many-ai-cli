@@ -62,6 +62,11 @@ struct OpenBody {
     provider: String,
     cwd: String,
     resume_agent_session_id: Option<String>,
+    /// The person's own launch-time choice: permission requests of the
+    /// session are answered on their behalf instead of being parked. Off by
+    /// default; the dashboard asks for it explicitly and warns next to the
+    /// choice.
+    bypass_permissions: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -154,6 +159,7 @@ impl AcpHttp {
                         &open.provider,
                         &open.cwd,
                         open.resume_agent_session_id.as_deref(),
+                        open.bypass_permissions,
                     )
                     .await
                 {
