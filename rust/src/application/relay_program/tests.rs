@@ -463,6 +463,13 @@ impl ConfirmationExecutor for BoundExecutor {
     fn presentation(&self) -> Result<ConfirmationPresentation, SessionError> {
         self.0.get().unwrap().presentation()
     }
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<crate::orchestration::child_launch::ChildFolder>, SessionError> {
+        self.0.get().unwrap().child_folder(parent, requested)
+    }
     fn spawn<'a>(
         &'a self,
         r: ConfirmedChildRequest,
@@ -601,7 +608,7 @@ async fn fixture_with(
         ChildPreparer::new(
             &paths,
             runtime.clone(),
-            Some(runtime.join("home")),
+            Some(runtime.join("users").join("home")),
             git.clone(),
         )
         .unwrap()
@@ -3066,4 +3073,139 @@ async fn a_relay_without_a_hub_held_approval_is_refused_and_resume_asks_again() 
         (error.status, error.code.as_str()),
         (503, "relay_approval_required")
     );
+}
+#[tokio::test]
+async fn a_review_spawned_after_the_tier_was_raised_is_refused_through_the_real_spawn_path() {
+    let f = fixture(8).await;
+    tune(&f, |o| o.child_permission_default = "bounded".into());
+    let started = start_in_background(&f, "raised");
+    let listed = answer_relay_confirmation(&f, true, true).await;
+    assert!(listed.iter().all(|r| r.tier == "bounded"));
+    let (status, _) = started.await.unwrap().unwrap();
+    let starts_before = f.io.starts.load(Ordering::SeqCst);
+    // After the approval the default becomes full: the review would now run
+    // above what the person approved.
+    tune(&f, |o| o.child_permission_default = "full".into());
+    progress(
+        &f,
+        &status,
+        status.implementation_session_id,
+        "## DONE implementation final=true\n",
+    );
+    let outcome = f
+        .program
+        .child_progress(
+            &status.orchestration_id,
+            LiveSessionId(status.implementation_session_id),
+            "## DONE implementation final=true\n",
+            Timestamp::now(),
+            TaskCancellation::default(),
+        )
+        .await;
+    let after = self::status(&f, &status.orchestration_id);
+    // No review child was started, and the relay stopped with the spawn error.
+    assert_eq!(
+        f.io.starts.load(Ordering::SeqCst),
+        starts_before,
+        "{outcome:?}"
+    );
+    assert_eq!(after.review_session_id, 0);
+    assert_eq!(after.state, "stopped");
+    assert_eq!(after.reason, "spawn_error");
+}
+#[tokio::test]
+async fn the_confirmation_slot_is_given_back_before_the_relay_reserves_its_own() {
+    // Two children is the least a relay needs; the dialog's own slot must not
+    // count against it.
+    let f = fixture(2).await;
+    let started = start_in_background(&f, "tight");
+    answer_relay_confirmation(&f, true, true).await;
+    started.await.unwrap().unwrap();
+}
+#[tokio::test]
+async fn a_relay_in_the_home_folder_is_refused_before_anything_is_shown() {
+    let f = fixture(8).await;
+    let home = f.paths.root().join("users").join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let parent = f
+        .core
+        .register(
+            RegisterRequest {
+                message: proto::Message {
+                    provider: "codex".into(),
+                    model: "synthetic".into(),
+                    cwd: home.to_string_lossy().into_owned(),
+                    started_at: "2026-10-05T00:00:02Z".into(),
+                    pid: 9,
+                    cols: 100,
+                    rows: 30,
+                    ..Default::default()
+                },
+                spawn_proof: None,
+            },
+            WrapperConnectionId(3),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .binding;
+    let mut body = request(&f, "home", false, false);
+    let plan = home.join("plan.md");
+    std::fs::write(&plan, "# Synthetic plan\nC1\n").unwrap();
+    body.plan_path = plan.to_string_lossy().into_owned();
+    let error = f
+        .program
+        .start_relay(parent, body, Timestamp::now(), TaskCancellation::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, 400, "{error}");
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_registered_ai_cli_is_shown_as_deciding_its_own_tier_and_dangerous_when_its_arguments_bypass()
+ {
+    use crate::proto::provider::{Definition, LaunchDefinition};
+    let definition = |id: &str, args: &[&str]| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: format!("{id}-bin"),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (provider, dangerous) in [("fixture-yolo", true), ("fixture-plain", false)] {
+        let f = fixture_with(
+            8,
+            vec![
+                definition("fixture-yolo", &["--yolo"]),
+                definition("fixture-plain", &[]),
+            ],
+        )
+        .await;
+        let mut body = request(&f, provider, false, false);
+        for role in body.roles.values_mut().flatten() {
+            role.provider = provider.into();
+        }
+        let program = f.program.clone();
+        let binding = f.parent;
+        let started = tokio::spawn(async move {
+            program
+                .start_relay(binding, body, Timestamp::now(), TaskCancellation::default())
+                .await
+        });
+        let listed = answer_relay_confirmation(&f, true, true).await;
+        assert!(!listed.is_empty());
+        assert!(
+            listed
+                .iter()
+                .all(|r| r.own_args && r.dangerous == dangerous),
+            "{provider}: {listed:?}"
+        );
+        let _ = started.await;
+    }
 }

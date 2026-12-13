@@ -1252,3 +1252,36 @@ async fn confirmation_changes_record_original_resolved_provider_on_the_real_boar
     let notes = f.services.notices.lock().unwrap();
     assert!(notes[0].contains("permission_preset: requested=\"full\" decided=\"attended\""));
 }
+#[tokio::test]
+async fn no_worktree_is_made_outside_the_parent_from_a_repository_that_is_home() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    // A dotfiles repository: the home folder itself holds the `.git`.
+    fs::create_dir_all(home.join(".git")).unwrap();
+    fs::create_dir_all(home.join("work/app")).unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let preparer = prep(&paths, root.path());
+    let cancel = TaskCancellation::default();
+    let body = ChildSpawnRequest {
+        role: "review".into(),
+        cwd: home.join("work/app").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let error = preparer
+        .prepare(
+            &parent(&project),
+            &body,
+            &worktree_config(),
+            now(),
+            &cancel,
+            |_, _| std::future::ready(Ok(())),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, SessionError::ChildLaunch { status: 403, code, .. } if code == "worktree_in_broad_repository"),
+        "{error:?}"
+    );
+    assert!(!home.join(".many-ai-cli").exists());
+}

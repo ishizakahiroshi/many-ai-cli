@@ -474,6 +474,23 @@ impl ChildPreparer {
             return Err(SessionError::Cancelled);
         }
         let cwd = self.resolve_cwd(parent, &body.cwd)?;
+        // A folder outside the parent's own, approved by a person, is not turned
+        // into a worktree of whatever repository holds it when that repository
+        // is home or a drive root (a dotfiles repository): the worktree would
+        // carry the whole home folder.
+        if body.same_tree != Some(true)
+            && !(!parent.cwd.is_empty() && within(&cwd, Path::new(&parent.cwd)))
+            && let Some(repository) = cwd.ancestors().find(|a| a.join(".git").exists())
+            && cwd_too_broad(repository, self.home.as_deref())
+        {
+            return Err(ChildLaunchError::new(
+                403,
+                "worktree_in_broad_repository",
+                "the repository around that folder is the home folder or a drive root; no worktree is made of it (use same_tree, or a project folder with its own repository)",
+            )
+            .into());
+        }
+        let cwd = self.resolve_cwd(parent, &body.cwd)?;
         let orchestration = orchestration_id(parent, now);
         let board = self
             .boards
