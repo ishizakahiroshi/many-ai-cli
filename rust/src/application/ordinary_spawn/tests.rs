@@ -796,7 +796,7 @@ fn ordinary_risk_matches_pinned_provider_switch_without_preset_confirmation() {
         ("grok", false),
         ("opencode", true),
         ("command-code", true),
-        ("synthetic-custom", false),
+        ("synthetic-custom", true),
         ("shell", false),
     ] {
         let body = OrdinarySpawnRequest {
@@ -1153,6 +1153,7 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
 async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
     let request_body = |model: &str, effort: &str, permission_mode: &str| -> OrdinarySpawnRequest {
+        // The new-session form confirms a full-access choice, then sends it.
         let json = serde_json::json!({
             "provider": "synthetic-person",
             "cwd": f.repo.to_string_lossy(),
@@ -1161,6 +1162,7 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
             "model": model,
             "effort": effort,
             "permission_mode": permission_mode,
+            "risk_confirmed": permission_mode == "bypassPermissions",
         });
         crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
     };
@@ -1280,4 +1282,50 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     body.provider = "fixture-person".into();
     let error = f.spawn_with(body, true).await.unwrap_err();
     assert_eq!((error.status, error.detail), (400, "invalid effort"));
+}
+
+/// An AI the person added can declare a full-access mode. Choosing it needs the
+/// person's confirmation on the server too, and a `bounded` (or `full`) preset
+/// never turns into it: a registered AI gets no built-in permission flags from
+/// a preset.
+#[tokio::test]
+async fn a_registered_ai_needs_the_confirmation_for_full_access_and_a_preset_never_adds_it() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request = |extra: serde_json::Value| -> OrdinarySpawnRequest {
+        let mut json = serde_json::json!({
+            "provider": "synthetic-person",
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+        });
+        json.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    // The full-access mode without the confirmation is refused, before any start.
+    let error = f
+        .spawn_with(
+            request(serde_json::json!({"permission_mode": "bypassPermissions"})),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code),
+        (400, "risk_confirmation_required")
+    );
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // A preset starts it without any permission mode, whatever the preset says.
+    for preset in ["bounded", "full", "attended"] {
+        f.spawn_with(
+            request(serde_json::json!({"permission_preset": preset})),
+            true,
+        )
+        .await
+        .unwrap();
+        let started = f.capture.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(started.spec.permission_mode, "", "{preset}");
+        assert!(!started.spec.risk_confirmed, "{preset}");
+    }
 }

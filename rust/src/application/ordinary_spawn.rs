@@ -393,6 +393,10 @@ impl OrdinarySpawnService {
             false,
         )
         .map_err(|_| SpawnError::bad("unsupported execution_mode"))?;
+        // A network share or device path would make this machine contact
+        // another host just to check the folder.
+        crate::files::scope::local_spelling(&body.cwd)
+            .map_err(|_| SpawnError::bad("cwd must be a local folder"))?;
         let raw = if body.cwd.is_empty() {
             self.hub_cwd.clone()
         } else {
@@ -715,6 +719,10 @@ fn risk(spec: &WrappedSpawnSpec, policy: &ResolvedSpawnPolicy) -> bool {
                 || spec.ask_for_approval == "never"
         }
         "opencode" | "command-code" => spec.permission_mode == "bypassPermissions",
-        _ => false,
+        // The other built-ins never pass a permission mode on an ordinary
+        // start. A registered AI CLI does (its declared `bypassPermissions`
+        // arguments), so the person's confirmation is required for it too.
+        id if crate::profile::store::is_builtin(id) => false,
+        _ => spec.permission_mode == "bypassPermissions",
     }
 }
