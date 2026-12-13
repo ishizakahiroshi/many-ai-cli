@@ -245,6 +245,38 @@ impl SessionEngine {
         drop(state);
         result
     }
+    /// Leaves the way to tell the sender of the first instruction that the kept
+    /// frame was dropped on a reconnect (audit C21). Called by the delivery driver
+    /// once it has returned with the frame still queued.
+    pub fn set_initial_prompt_drop_notice(
+        &self,
+        binding: SessionBinding,
+        notice: super::super::input::InitialDropNotice,
+    ) {
+        let mut state = lock(&self.state);
+        if let Ok(s) = state.session(binding) {
+            s.input.set_initial_drop_notice(notice);
+        }
+    }
+    fn tell_initial_prompt_dropped(&self, binding: SessionBinding, guard: InputGuard) {
+        if guard != InputGuard::InitialPrompt {
+            return;
+        }
+        let notice = {
+            let mut state = lock(&self.state);
+            state
+                .sessions
+                .get_mut(&binding.session)
+                .filter(|s| s.binding.incarnation == binding.incarnation)
+                .and_then(|s| s.input.take_initial_drop_notice())
+        };
+        if let Some(notice) = notice {
+            notice(
+                "the first instruction was dropped: an approval prompt was on the screen when the wrapper reconnected"
+                    .into(),
+            );
+        }
+    }
     pub(super) async fn write_frame(
         &self,
         binding: SessionBinding,
@@ -1109,6 +1141,7 @@ impl InputQueue for SessionEngine {
                             "guarded input resend",
                             &SessionError::InvalidRequest(detail),
                         );
+                        self.tell_initial_prompt_dropped(binding, *guard);
                     }
                     Err(_) => {
                         let mut state = lock(&self.state);
@@ -1143,6 +1176,7 @@ impl InputQueue for SessionEngine {
                             "guarded input resend",
                             &SessionError::InvalidRequest(INPUT_BLOCKED_BY_APPROVAL.into()),
                         );
+                        self.tell_initial_prompt_dropped(binding, *guard);
                     }
                     let mut state = lock(&self.state);
                     if let Some(s) = state

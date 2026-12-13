@@ -280,8 +280,46 @@ impl InitialPromptDriver {
         };
         let mut errors = Vec::new();
         if let InitialPromptOutcome::Failed { detail } = &outcome {
-            self.report_failure(&request, detail, &cancel, &mut errors)
-                .await;
+            Self::report_failure(
+                self.callbacks.as_ref(),
+                request.binding,
+                &request.notice,
+                detail,
+                &cancel,
+                &mut errors,
+            )
+            .await;
+        }
+        // Audit C21 follow-up: a frame kept for the reconnect can still be dropped
+        // there (an approval prompt on the screen). The driver is gone by then, so
+        // leave the way to tell the sender with the session.
+        if matches!(
+            outcome,
+            InitialPromptOutcome::Deferred | InitialPromptOutcome::TransportUnconfirmed { .. }
+        ) {
+            let callbacks = self.callbacks.clone();
+            let (binding, notice) = (request.binding, request.notice.clone());
+            engine.set_initial_prompt_drop_notice(
+                request.binding,
+                Arc::new(move |detail: String| {
+                    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                        return;
+                    };
+                    let (callbacks, notice) = (callbacks.clone(), notice.clone());
+                    runtime.spawn(async move {
+                        let mut errors = Vec::new();
+                        Self::report_failure(
+                            callbacks.as_ref(),
+                            binding,
+                            &notice,
+                            &detail,
+                            &TaskCancellation::default(),
+                            &mut errors,
+                        )
+                        .await;
+                    });
+                }),
+            );
         }
         // Once a synchronous callback is attempted, a callback panic must not
         // trigger a second, contradictory record from Drop.
@@ -324,13 +362,13 @@ impl InitialPromptDriver {
     }
 
     async fn report_failure(
-        &self,
-        request: &InitialPromptRequest,
+        callbacks: &dyn InitialPromptCallbacks,
+        binding: SessionBinding,
+        notice: &InitialPromptNotice,
         detail: &str,
         cancel: &TaskCancellation,
         errors: &mut Vec<SessionError>,
     ) {
-        let notice = &request.notice;
         if let Some(path) = notice
             .board_path
             .as_ref()
@@ -338,30 +376,20 @@ impl InitialPromptDriver {
         {
             let text = format!(
                 "initial prompt NOT delivered: role={} session={} {detail}\n",
-                notice.role, request.binding.session.0
+                notice.role, binding.session.0
             );
-            if let Err(error) = self
-                .callbacks
-                .append_board_failure(path, text, cancel)
-                .await
-            {
-                self.callbacks
-                    .warning("initial prompt board failure notice", &error);
+            if let Err(error) = callbacks.append_board_failure(path, text, cancel).await {
+                callbacks.warning("initial prompt board failure notice", &error);
                 errors.push(error);
             }
         }
         if let Some(parent) = notice.parent.filter(|parent| parent.session.0 > 0) {
-            let text = format!(
-                "role={} id={}: {detail}",
-                notice.role, request.binding.session.0
-            );
-            if let Err(error) = self
-                .callbacks
+            let text = format!("role={} id={}: {detail}", notice.role, binding.session.0);
+            if let Err(error) = callbacks
                 .notify_parent_failure(parent, "child_input_blocked", text, cancel)
                 .await
             {
-                self.callbacks
-                    .warning("initial prompt parent failure notice", &error);
+                callbacks.warning("initial prompt parent failure notice", &error);
                 errors.push(error);
             }
         }

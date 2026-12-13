@@ -28,7 +28,9 @@
 //! The transcript is read by the caller outside the session lock (see
 //! `EngineOptions::pending_shell`); this module only parses and compares.
 use crate::{
-    approval::summary::{command_heading, mask_secrets, risk_before_masking, stricter},
+    approval::summary::{
+        command_heading, mask_secrets, risk_before_masking, stricter, text_is_high,
+    },
     proto::ApprovalSummary,
 };
 use serde_json::Value;
@@ -329,7 +331,11 @@ pub fn authorize(
     pending: Option<&[String]>,
 ) -> (ApprovalSummary, CommandAuthority) {
     let Some(after) = heading_tail(question, context) else {
-        let risk = stricter("mid", &summary.risk).to_owned();
+        // Audit C19: nothing confirms which line is the command; a high one
+        // anywhere in the prompt text stops automatic and one-tap approval.
+        let body = format!("{question}\n{context}");
+        let floor = if text_is_high(&body) { "high" } else { "mid" };
+        let risk = stricter(floor, &summary.risk).to_owned();
         return (
             ApprovalSummary { risk, ..summary },
             CommandAuthority::NotHeading,
@@ -351,7 +357,9 @@ pub fn authorize(
             CommandAuthority::Verified,
         );
     }
-    let risk = stricter("mid", &summary.risk).to_owned();
+    // Audit C19: the whole text under the heading, not its first line.
+    let floor = if text_is_high(&after) { "high" } else { "mid" };
+    let risk = stricter(floor, &summary.risk).to_owned();
     (
         ApprovalSummary { risk, ..summary },
         CommandAuthority::Unverified,
@@ -507,6 +515,35 @@ mod tests {
     }
 
     #[test]
+    fn audit_c19_a_high_line_below_the_first_stops_what_the_transcript_cannot_confirm() {
+        // Two unanswered Bash calls: the prompt cannot be tied to either, and
+        // the second one's second line is what would run.
+        let pending = vec!["ls -la".to_owned(), "ls -la\nrm -rf ~/synthetic".to_owned()];
+        let context = "Bash command\n\n  ls -la\n  rm -rf ~/synthetic\n  Synthetic description";
+        let (summary, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_eq!(summary.risk, "high");
+        // A prompt with no transcript to read, and a harmless body, stay mid.
+        let harmless = "Bash command\n\n  ls -la\n  Synthetic description";
+        let (summary, authority) =
+            authorize(summarize(QUESTION, harmless), QUESTION, harmless, None);
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_eq!(summary.risk, "mid");
+        // Codex shows no heading; the line under the question is the command.
+        let question = "Would you like to run the following command?";
+        let context = "  ls\n  rm -rf /synthetic";
+        let (summary, authority) = authorize(summarize(question, context), question, context, None);
+        assert_eq!(authority, CommandAuthority::NotHeading);
+        assert_eq!(summary.risk, "high");
+        let (summary, _) = authorize(summarize(question, "  ls -la"), question, "  ls -la", None);
+        assert_eq!(summary.risk, "mid");
+    }
+    #[test]
     fn transcript_pending_list_is_bounded() {
         let tail = (0..40)
             .map(|i| tool_use(&format!("id{i}"), "Bash", &format!("echo {i}")))
@@ -545,9 +582,10 @@ mod tests {
         assert_eq!(authority, CommandAuthority::Verified);
         assert_eq!(summary.risk, "high");
         assert_eq!(summary.command, "ls -la\nrm -rf ./x");
+        // Audit C19: unconfirmed, the lines under the heading are read too.
         let (summary, authority) = authorize(base, QUESTION, context, None);
         assert_eq!(authority, CommandAuthority::Unverified);
-        assert_eq!(summary.risk, "mid");
+        assert_eq!(summary.risk, "high");
     }
 
     #[test]
