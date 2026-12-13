@@ -173,6 +173,25 @@ async fn served_versions_keep_owned_run_after_http_waiter_disappears_and_share_c
         .unwrap();
     assert_eq!(refused.status(), 403);
     assert_eq!(executor.calls.load(Ordering::SeqCst), 0);
+    // An update runs a provider's own command with the Hub's environment: the
+    // Hub token alone is refused before the updater is consulted, and the
+    // dashboard's proof gets past (this router has no updater, so 503).
+    let updates = format!("http://127.0.0.1:{port}/api/cli-updates?token=synthetic-version-token");
+    let refused_update = client
+        .post(&updates)
+        .json(&serde_json::json!({"providers":["codex"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused_update.status(), 403);
+    assert!(refused_update.text().await.unwrap().contains("ui_required"));
+    let past_the_gate = dashboard(client.post(&updates))
+        .json(&serde_json::json!({"providers":["codex"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(past_the_gate.status(), 503);
+    assert_eq!(executor.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         dashboard(client.post(&authorized))
             .body("{bad")

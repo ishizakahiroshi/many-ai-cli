@@ -78,10 +78,18 @@ pub trait SessionRecordIndex: Send + Sync {
         provider: &str,
         cwd: &str,
     ) -> bool;
-    /// Whether a launch of `provider` was recorded as `number` on `day`
-    /// (`YYYYMMDD`), or under the bare number an earlier version used. A
-    /// wrapper that comes back after a Hub restart proves nothing else, so a
-    /// terminal AI only a person starts is re-attached only when this is true.
+    /// Records a launch of an AI only a person starts (its number, day and
+    /// provider) when the Hub registers it. Written whether or not handoff
+    /// recording is on. A wrapper that comes back after a Hub restart has
+    /// nothing else to show that the Hub started it.
+    fn save_launch(&self, _day: &str, _number: i64, _provider: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Forgets that launch once it has ended, so it cannot be re-attached.
+    fn end_launch(&self, _day: &str, _number: i64) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Whether that launch was recorded and has not ended.
     fn launch_recorded(&self, _day: &str, _number: i64, _provider: &str) -> bool {
         false
     }

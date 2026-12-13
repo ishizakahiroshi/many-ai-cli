@@ -410,41 +410,23 @@ async fn only_a_person_answers_the_permission_of_a_human_only_terminal_session()
     assert!(!matches!(result, Err(ApprovalActionError::HumanOnly)));
 }
 
-/// Records a launch of the person-only provider as number 9999 on any day (a
-/// Hub that restarted and finds the launch in its records).
-struct Recorded;
-impl SessionRecordIndex for Recorded {
-    fn highest_number_on(&self, _: &str) -> std::io::Result<i64> {
-        Ok(0)
-    }
-    fn save_number(&self, _: &str, _: i64) -> std::io::Result<()> {
-        Ok(())
-    }
-    fn continues_legacy_launch(&self, _: i64, _: &str, _: &str, _: &str) -> bool {
-        false
-    }
-    fn launch_recorded(&self, _: &str, number: i64, provider: &str) -> bool {
-        number == 9999 && provider == PERSON
-    }
-}
-
-fn engine_recording() -> (tempfile::TempDir, SessionEngine) {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = root.path().join("trial");
-    std::fs::create_dir(&runtime).unwrap();
-    let paths = RuntimePaths::trial(&runtime, 49693, &root.path().join("installed")).unwrap();
-    let core = SessionEngine::new(
+/// An engine over the real record store (`HandoffStore`) of a runtime root. A
+/// second engine over the same root is a Hub that restarted.
+fn engine_over(root: &std::path::Path, spawner: Arc<dyn WrappedSessionSpawner>) -> SessionEngine {
+    let paths = RuntimePaths::trial(&root.join("trial"), 49693, &root.join("installed")).unwrap();
+    SessionEngine::new(
         EngineOptions {
-            record_index: Some(Arc::new(Recorded)),
+            record_index: Some(Arc::new(crate::orchestration::handoff::HandoffStore::new(
+                paths.clone(),
+            ))),
             ..Default::default()
         },
         Arc::new(SessionJournal::new(paths, None, JournalOptions::default())),
         Arc::new(Io),
         Arc::new(Io),
-        Arc::new(Starts::default()),
+        spawner,
         CoreEventBus::new(64).unwrap(),
-    );
-    (root, core)
+    )
 }
 
 fn reattach_of(provider: &str, session_id: i64, pid: i64) -> ReattachRequest {
@@ -504,28 +486,57 @@ async fn a_human_only_terminal_session_reattaches_only_to_a_launch_the_hub_knows
         .await
         .map(|reattached| reattached.binding);
     assert!(other.is_ok(), "an ordinary provider reattaches as before");
-    // After a Hub restart, a launch found in the records comes back.
-    let (_root2, restarted) = engine_recording();
-    let back = restarted
-        .reattach(
-            reattach_of(PERSON, 9999, 4305),
-            WrapperConnectionId(4305),
+}
+
+/// A Hub that restarted finds the launch in its own record (written whether or
+/// not handoff recording is on: nothing here ever appends a handoff record),
+/// and a launch that ended, or a number nobody started, is refused.
+#[tokio::test]
+async fn a_restarted_hub_reattaches_a_running_human_only_launch_but_not_an_ended_or_invented_one() {
+    let _guard = declared::install_test_registry(registry());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("trial")).unwrap();
+    let starts = Arc::new(Starts::default());
+    let first = engine_over(root.path(), starts.clone());
+    let live = start_and_register(&first, &starts, 4310).await;
+    let started_at = first.snapshot(live.session).unwrap().started_at;
+    let ended = start_and_register(&first, &starts, 4311).await;
+    first
+        .observe_end(
+            ended,
+            SessionEnd {
+                declared_state: "completed".into(),
+                exit_code: 0,
+                reason: String::new(),
+            },
             now(),
         )
+        .unwrap();
+    let ended_at = first.snapshot(ended.session).unwrap().started_at;
+    // The restarted Hub: a new engine over the same runtime root.
+    let restarted = engine_over(root.path(), Arc::new(Starts::default()));
+    let back = ask_to_reattach(&restarted, live.session.0, &started_at, 4312).await;
+    assert!(back.is_ok(), "{:?}", back.err());
+    let ended_back = ask_to_reattach(&restarted, ended.session.0, &ended_at, 4313).await;
+    assert!(
+        matches!(&ended_back, Err(SessionError::InvalidRequest(m)) if m == declared::HUMAN_ONLY_DASHBOARD),
+        "an ended launch must not come back"
+    );
+    let invented = ask_to_reattach(&restarted, 9999, &started_at, 4314).await;
+    assert!(invented.is_err());
+    assert!(restarted.snapshot(LiveSessionId(9999)).is_none());
+}
+
+async fn ask_to_reattach(
+    core: &SessionEngine,
+    id: i64,
+    started_at: &str,
+    pid: i64,
+) -> Result<SessionBinding, SessionError> {
+    let mut request = reattach_of(PERSON, id, pid);
+    request.message.started_at = started_at.into();
+    core.reattach(request, WrapperConnectionId(pid as u64), now())
         .await
         // A reattachment holds the persistence order until it is dropped.
-        .map(|reattached| reattached.binding);
-    assert!(back.is_ok(), "{:?}", back.err());
-    assert_eq!(
-        restarted.snapshot(LiveSessionId(9999)).unwrap().provider,
-        PERSON
-    );
-    let unrecorded = restarted
-        .reattach(
-            reattach_of(PERSON, 9998, 4306),
-            WrapperConnectionId(4306),
-            now(),
-        )
-        .await;
-    assert!(unrecorded.is_err());
+        .map(|reattached| reattached.binding)
 }

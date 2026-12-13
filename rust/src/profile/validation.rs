@@ -640,6 +640,10 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     if def.human_only || def.connection == "acp" {
         out.extend(always_on_auto_approve_problems(def));
     }
+    // A built-in's permission flags are its own (an override cannot remap them).
+    if !crate::profile::store::is_builtin(&def.id) {
+        out.extend(auto_approve_only_under_bypass_problems(def));
+    }
     if let Some(s) = &def.slash_commands {
         if !s.source.is_empty() && !https_url(&s.source) {
             out.push(diag(
@@ -925,6 +929,31 @@ fn always_on_auto_approve_problems(def: &Definition) -> Vec<Diagnostic> {
         )
     })
     .collect()
+}
+
+/// An argument that approves every tool call on its own is declared only under
+/// the `bypassPermissions` mode, where the dashboard asks for confirmation. A
+/// mode called anything else (or the `*` entry) would give it without one.
+fn auto_approve_only_under_bypass_problems(def: &Definition) -> Vec<Diagnostic> {
+    let Some(permissions) = &def.permissions else {
+        return vec![];
+    };
+    permissions
+        .modes
+        .iter()
+        .filter(|(name, args)| {
+            name.as_str() != "bypassPermissions"
+                && crate::profile::declared::auto_approve_arg(args).is_some()
+        })
+        .map(|(name, _)| {
+            diag(
+                "invalid_declaration",
+                "error",
+                &format!("permissions.modes.{name}"),
+                "an argument that approves every tool call on its own can be declared only under the bypassPermissions mode, so the dashboard asks first",
+            )
+        })
+        .collect()
 }
 
 /// Environment names a `model_env` may not take: the Hub's own session and

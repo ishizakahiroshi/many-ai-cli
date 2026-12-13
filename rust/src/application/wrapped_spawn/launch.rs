@@ -206,7 +206,12 @@ fn risk_confirmation(
         // An ordinary start of the other built-ins never passes a permission
         // mode; a registered AI CLI does, so it needs the confirmation.
         id if ordinary && crate::profile::store::is_builtin(id) => false,
-        _ => spec.permission_mode == "bypassPermissions",
+        // Whatever the mode is called, the arguments it resolves to decide.
+        _ => {
+            spec.permission_mode == "bypassPermissions"
+                || crate::profile::declared::auto_approve_arg(&policy.ordinary_permission_args)
+                    .is_some()
+        }
     }
 }
 fn environment_key(name: &str) -> String {

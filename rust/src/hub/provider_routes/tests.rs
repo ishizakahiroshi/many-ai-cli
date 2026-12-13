@@ -1252,3 +1252,44 @@ fn a_provider_id_cannot_shadow_the_declarations_route() {
     assert!(crate::profile::store::validate_user_id("declarations").is_err());
     assert!(crate::profile::store::validate_user_id("my-agent").is_ok());
 }
+
+/// A mode of any name but `bypassPermissions` (and the `*` entry) cannot map to
+/// an argument that approves every tool call on its own: such a flag is
+/// declared only where the dashboard asks first.
+#[test]
+fn an_auto_approve_flag_is_declared_only_under_the_bypass_mode() {
+    let (_temp, paths, store) = setup();
+    for (name, accepted) in [("yolo", false), ("*", false), ("bypassPermissions", true)] {
+        let mut def = definition("modes-cli");
+        def.permissions = Some(PermissionsDefinition {
+            modes: std::collections::BTreeMap::from([(
+                name.to_owned(),
+                vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].to_owned()],
+            )]),
+            ..Default::default()
+        });
+        let reply = response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(&def).unwrap(),
+            ),
+            &store,
+            &paths,
+        );
+        assert_eq!(
+            reply.status == 201,
+            accepted,
+            "{name}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        if accepted {
+            let mut delete = request("DELETE", "/api/providers/modes-cli", json!(null));
+            delete.query = format!(
+                "expected_revision={}",
+                store.snapshot().unwrap().registry.revision()
+            );
+            assert_eq!(response(&delete, &store, &paths).status, 200);
+        }
+    }
+}
