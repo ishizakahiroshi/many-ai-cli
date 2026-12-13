@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "048e1bd9b2cc7b2ce160ea737a6b88b5561ead82",
+    "commit": "b6d5c3a636c46bd552c9c7f6b575b94c89afd9f5",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2211,
+    "discovered": 2213,
     "analyzed": 1745,
     "unresolved": 18,
     "unknown": 0,
-    "unclaimed": 448,
+    "unclaimed": 450,
     "skipped_by_config": 0
   },
   "files": [
@@ -231,6 +231,22 @@
         }
       },
       "unresolved": []
+    },
+    {
+      "path": ".github/doxguard/package-lock.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": ".github/doxguard/package.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
     },
     {
       "path": ".github/workflows/backport-to-develop.yml",

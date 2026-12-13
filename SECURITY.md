@@ -27,6 +27,20 @@ When reporting, please include:
 - The affected component (Hub HTTP/WS API, Wrapper PTY, Web UI, Provider Registry, or Files API)
 - The OS platform (Windows / macOS / Linux) and many-ai-cli version
 
+## What to expect after you report
+
+This project is maintained by one person, so the times below are targets, not guarantees.
+
+- **Acknowledgement:** within about 7 days of the report.
+- **Assessment:** within about 14 days we tell you whether we can reproduce it and how severe we consider it.
+- **Fix and disclosure:** we aim to ship a fix in the next release and publish a GitHub Security Advisory when it is released. We ask that you keep the details private until then, and we are happy to credit you if you wish. If a fix is not released within about 90 days of the report, tell us and we will agree on a disclosure date with you.
+- **Email contact:** the address above is only a fallback for when Security Advisories are unavailable. Replies and follow-up can still move to the advisory thread once it exists. Do not put exploit details or secrets in an unencrypted email; send a short note and ask for a private channel.
+
+## Verifying what you install
+
+- Release files are signed with Cosign and come with `SHA256SUMS.txt`. See [Verify Release Artifacts (Checksum + Signature)](README.md#verify-release-artifacts-checksum--signature) for the exact commands.
+- The Windows release binaries are not Authenticode-signed. The checksum and Cosign signature prove the file is the one the release workflow built; they are not Windows code signing. See [Windows Security Warnings](README.md#windows-security-warnings).
+
 ## Security model and trust boundaries
 
 - **Provider session credentials.** An updated wrapper gives the provider a credential for its own live session. The Hub accepts it locally for usage reports and the child and relay operations exposed by `orchestrate`. The wrapper keeps the administrator credential for its own connection. When upgrading from a version that passed the administrator credential to providers, update both the Hub and wrapper, restart those provider sessions, and rotate the administrator credential if it may have been disclosed. A running provider needs a fresh session after administrator credential rotation or a session ID change. File access still follows the OS user's permissions.

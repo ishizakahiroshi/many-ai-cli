@@ -1,0 +1,9 @@
+{
+  "name": "doxguard-ci",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned install of doxguard for .github/workflows/doxguard.yml (npm ci verifies the integrity hashes in package-lock.json).",
+  "dependencies": {
+    "doxguard": "0.2.0"
+  }
+}

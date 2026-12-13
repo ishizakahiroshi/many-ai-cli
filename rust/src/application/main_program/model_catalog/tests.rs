@@ -543,3 +543,25 @@ async fn the_native_catalog_never_runs_a_person_only_provider() {
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert!(runs[0].contains("synthetic-plain"), "{runs:?}");
 }
+
+#[tokio::test]
+async fn audit_c29_trial_catalog_defaults_never_reach_the_network() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let installed = temp.path().join("installed");
+    for dir in [&root, &installed] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let paths = RuntimePaths::trial(&root, 49376, &installed).unwrap();
+    let io = native::NativeCatalogIo::new(
+        paths,
+        vec![],
+        temp.path().into(),
+        Arc::new(super::super::model_cache::LocalModelCache::default()),
+    );
+    let error = io
+        .defaults("https://raw.githubusercontent.com/o/r/main/models.json")
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
