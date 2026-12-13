@@ -152,7 +152,7 @@ fn text_ok(value: &str, max: usize) -> bool {
     !value.trim().is_empty()
         && value.encode_utf16().count() <= max
         && !value.chars().any(char::is_control)
-        && mask_secrets(value) == value
+        && mask_outbound(value) == value
 }
 
 fn shareable(value: &str, max: usize) -> bool {

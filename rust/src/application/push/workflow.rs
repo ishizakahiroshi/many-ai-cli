@@ -42,7 +42,7 @@ fn payload(details: &SessionDetails, progress: &WorkflowProgress) -> ApprovalPay
         session_id: details.binding.session.0,
         provider: provider.into(),
         title,
-        body: mask_secrets(&body)
+        body: crate::notify::mask_outbound(&body)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),

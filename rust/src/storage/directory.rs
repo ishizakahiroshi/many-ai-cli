@@ -43,17 +43,19 @@ pub(super) fn secure_database_files(directory: &Dir) -> StorageResult<()> {
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        // Change only the opened inode, and release this setup handle before
-        // SQLite acquires POSIX locks on its own database descriptor.
-        let file = directory.open_file(DATABASE, true).map_err(|_| {
+        // The database must exist (SQLite creates it later otherwise only when
+        // it is new). The sidecars are checked when present: SQLite gives a
+        // new one the database's mode, but one that is already there keeps its
+        // own mode and owner, so it is held to the same rule (audit C31).
+        secure_unix_file(directory, DATABASE, true).map_err(|_| {
             error(
                 StorageErrorKind::Open,
                 "database file could not be held safely",
             )
         })?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| insecure())?;
+        for name in [WAL, SHM] {
+            secure_unix_file(directory, name, false).map_err(|_| insecure())?;
+        }
     }
     #[cfg(windows)]
     for (name, create) in [(DATABASE, false), (WAL, true), (SHM, true)] {
@@ -64,6 +66,28 @@ pub(super) fn secure_database_files(directory: &Dir) -> StorageResult<()> {
     #[cfg(not(any(unix, windows)))]
     let _ = (directory, insecure);
     Ok(())
+}
+
+/// Opens `name` beneath the held directory without following a symlink, and
+/// refuses anything but a regular file owned by this user. Then gives it 0600.
+/// The handle is released before SQLite takes its POSIX locks. A missing
+/// optional file is fine.
+#[cfg(unix)]
+fn secure_unix_file(directory: &Dir, name: &str, required: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let file = match directory.open_file(name, true) {
+        Ok(file) => file,
+        Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file belongs to another user",
+        ));
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(all(test, unix))]
@@ -112,6 +136,60 @@ mod tests {
 mod permission_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn audit_c31_existing_sidecars_are_repaired_to_private() {
+        let root = tempfile::tempdir().unwrap();
+        let held = open(root.path()).unwrap();
+        for name in [DATABASE, WAL, SHM] {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"synthetic").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        }
+        secure_database_files(&held).unwrap();
+        for name in [DATABASE, WAL, SHM] {
+            assert_eq!(mode(&root.path().join(name)), 0o600, "{name}");
+        }
+    }
+
+    #[test]
+    fn audit_c31_missing_sidecars_are_fine_but_a_missing_database_is_not() {
+        let root = tempfile::tempdir().unwrap();
+        let held = open(root.path()).unwrap();
+        std::fs::write(root.path().join(DATABASE), b"synthetic").unwrap();
+        secure_database_files(&held).unwrap();
+        std::fs::remove_file(root.path().join(DATABASE)).unwrap();
+        assert!(secure_database_files(&held).is_err());
+    }
+
+    #[test]
+    fn audit_c31_a_symlinked_sidecar_is_refused_and_its_target_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, b"synthetic").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let dir = root.path().join("db");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(DATABASE), b"synthetic").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(WAL)).unwrap();
+        let held = open(&dir).unwrap();
+        assert!(secure_database_files(&held).is_err());
+        assert_eq!(mode(&outside), 0o644);
+    }
+
+    #[test]
+    fn audit_c31_production_open_refuses_a_symlinked_database() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real.db");
+        std::fs::write(&real, b"").unwrap();
+        let link = root.path().join(DATABASE);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(schema::open_connection(&link, Duration::from_secs(1), false).is_err());
+    }
 
     #[test]
     fn database_parent_preserves_existing_working_directory_permissions() {

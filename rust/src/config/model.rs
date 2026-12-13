@@ -3883,10 +3883,54 @@ pub struct ConfigSnapshot {
     pub revision: u64,
     pub config: Config,
 }
+/// Makes an existing `config.yaml` private without following a symlink and
+/// without resolving the path again. It must belong to this user. Returns
+/// whether a loose Unix mode was changed. A missing file is left for creation.
+fn secure_existing_config_file(
+    directory: &crate::files::safe_fs::Dir,
+) -> Result<bool, ConfigError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let file = match directory.open_file("config.yaml", false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "config.yaml belongs to another user",
+            )
+            .into());
+        }
+        if metadata.mode() & 0o077 == 0 {
+            return Ok(false);
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(true)
+    }
+    #[cfg(windows)]
+    {
+        match directory.claim_private_file("config.yaml", false) {
+            Ok(()) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = directory;
+        Ok(false)
+    }
+}
 pub struct ConfigStore {
     paths: RuntimePaths,
     state: Mutex<ConfigSnapshot>,
     recovered_from_invalid_yaml: bool,
+    config_permissions_repaired: bool,
     directory: Mutex<Option<Arc<crate::files::safe_fs::Dir>>>,
 }
 impl ConfigStore {
@@ -3901,6 +3945,7 @@ impl ConfigStore {
                 config,
             }),
             recovered_from_invalid_yaml: false,
+            config_permissions_repaired: false,
             directory: Mutex::new(None),
         })
     }
@@ -4064,6 +4109,9 @@ impl ConfigStore {
         if paths.is_trial() {
             checked_trial_path(&paths, &path)?;
         }
+        // The folder alone is not enough: a config.yaml copied or restored with
+        // a loose mode or ACL keeps it, and holds the Hub token (audit C30).
+        let repaired = secure_existing_config_file(&directory)?;
         let mut recovered = false;
         let text = directory
             .read("config.yaml", 8 * 1024 * 1024 + 1)
@@ -4103,7 +4151,14 @@ impl ConfigStore {
         let mut store = Self::new(paths, config)?;
         store.directory = Mutex::new(Some(directory));
         store.recovered_from_invalid_yaml = recovered;
+        store.config_permissions_repaired = repaired;
         Ok(store)
+    }
+    /// Whether loading found `config.yaml` readable by others and made it
+    /// private (Unix only: on Windows the ACL is reset without reporting a
+    /// change). The Hub notes this in its log.
+    pub fn config_permissions_repaired(&self) -> bool {
+        self.config_permissions_repaired
     }
     pub fn recovered_from_invalid_yaml(&self) -> bool {
         self.recovered_from_invalid_yaml

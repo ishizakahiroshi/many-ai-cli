@@ -535,3 +535,103 @@ fn labels_actions_utf8_and_random_topics_follow_source_contract() {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     );
 }
+
+#[test]
+fn audit_c23b_outbound_mask_closes_the_five_known_gaps() {
+    let pw = synthetic("q7w9ze3r", 14);
+    let sentence = "my secret pass";
+    for input in [
+        // A name that goes on after the secret word.
+        format!("DB_PASS_PROD={pw} run"),
+        format!("API_KEY_ID: {pw}"),
+        // `-p <password>` with a space, in a command that takes it that way.
+        format!("sshpass -p {pw} ssh host"),
+        format!("mysql -u root -p {pw} appdb"),
+        format!("mysql -u root -p '{pw} {pw}' appdb"),
+        // A quoted value that holds spaces.
+        format!(r#"DB_PASS="{sentence} {pw}" run"#),
+        format!(r#"run --password "{sentence} {pw}""#),
+        // On a later line, where `^` does not match without multi-line mode.
+        format!("first line\n--password \"{sentence} {pw}\"\nsshpass -p {pw}"),
+        format!(r#"{{"password": "{sentence} {pw}"}}"#),
+        format!("DB_PASS='{sentence} {pw}'"),
+        // A user name that holds `@`.
+        format!("https://user@corp:{pw}@example.com/repo"),
+        // A private key without its END line.
+        format!("-----{} RSA PRIVATE KEY-----\nMIIEow{pw}\nabc{pw}", "BEGIN"),
+    ] {
+        let masked = mask_outbound(&input);
+        assert!(!masked.contains(&pw), "{masked}");
+        assert!(!masked.contains(sentence), "{masked}");
+        assert!(masked.contains("***"), "{masked}");
+        // A second pass may rewrite the marker (the shared table drops the
+        // quotes of `"name": "***"`), but never shows the value again.
+        let again = mask_outbound(&masked);
+        assert!(!again.contains(&pw) && !again.contains(sentence), "{again}");
+    }
+    assert_eq!(
+        mask_outbound(&format!("https://user@corp:{pw}@example.com/repo")),
+        "https://***@example.com/repo"
+    );
+    // Ordinary uses of `-p` and of words that merely contain a secret word stay.
+    for input in [
+        "mkdir -p dist/out && cp -p a b",
+        "mysql -h db -P 3306 -p 3306",
+        "ssh -p 2222 host",
+        "git push -u origin -p",
+        "see https://example.com/a@b and docs at https://example.com/x",
+        "monkeys: 3 tokens used; keyboard layout",
+    ] {
+        assert_eq!(mask_outbound(input), input);
+    }
+}
+
+#[test]
+fn audit_c23b_mask_stays_linear_on_long_input() {
+    let started = std::time::Instant::now();
+    let long = format!("{} -p {}", "a_b-".repeat(50_000), "x ".repeat(50_000));
+    let _ = mask_outbound(&long);
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[tokio::test]
+async fn audit_c23b_titles_are_masked_even_without_the_body() {
+    let secret = synthetic("q7w9ze3r", 32);
+    for backend in ["ntfy", "webhook"] {
+        let (manager, owner, state, cancel, server) = fixture(backend, 2, None).await;
+        manager
+            .send_approval(ApprovalPayload {
+                id: format!("c23b-approval-{backend}"),
+                session_id: 3,
+                title: format!("claude #3 [GH_TOKEN={secret}]"),
+                body: "x".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        manager
+            .send_done(DonePayload {
+                id: format!("c23b-done-{backend}"),
+                session_id: 3,
+                title: format!("label DB_PASS_PROD={secret}"),
+                summary: "ok".into(),
+                kind: "success".into(),
+            })
+            .unwrap();
+        owner.drain_effects().await;
+        {
+            let bodies = lock(&state.bodies);
+            assert_eq!(bodies.len(), 2, "{backend}");
+            for (headers, body) in bodies.iter() {
+                let text = String::from_utf8_lossy(body);
+                let title = headers
+                    .get("Title")
+                    .map(|v| v.to_str().unwrap_or_default().to_owned())
+                    .unwrap_or_default();
+                assert!(!text.contains(&secret), "{backend}: {text}");
+                assert!(!title.contains(&secret), "{backend}: {title}");
+            }
+        }
+        cancel.cancel();
+        server.await.unwrap();
+    }
+}
