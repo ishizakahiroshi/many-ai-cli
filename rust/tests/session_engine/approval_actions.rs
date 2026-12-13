@@ -1527,3 +1527,63 @@ async fn audit_c27_the_transcript_read_does_not_outlive_the_answered_prompt() {
         "a stale read must not vouch for the same screen again"
     );
 }
+
+// Audit C21 follow-up: the sender of a first instruction that was kept for the
+// reconnect and dropped there hears of it (the driver leaves a notice with the
+// session); a delivered one tells nobody.
+#[tokio::test]
+async fn audit_c21_a_dropped_first_instruction_is_told_to_its_sender_once() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = told.clone();
+    f.engine.set_initial_prompt_drop_notice(
+        session,
+        Arc::new(move |detail| sink.lock().unwrap().push(detail)),
+    );
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    submit_first_instruction(&f, session).await;
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    heading_prompt(&f, r.binding, &["git push"]).await;
+    let cancel = TaskCancellation::default();
+    f.sink
+        .apply(f.engine.flush(r.binding, &cancel).await)
+        .await
+        .unwrap();
+    assert_eq!(told.lock().unwrap().len(), 1, "{:?}", told.lock().unwrap());
+    f.sink
+        .apply(f.engine.flush(r.binding, &cancel).await)
+        .await
+        .unwrap();
+    assert_eq!(told.lock().unwrap().len(), 1, "told at most once");
+}
+
+#[tokio::test]
+async fn audit_c21_a_delivered_first_instruction_tells_nobody() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = told.clone();
+    f.engine.set_initial_prompt_drop_notice(
+        session,
+        Arc::new(move |detail| sink.lock().unwrap().push(detail)),
+    );
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    submit_first_instruction(&f, session).await;
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    f.sink
+        .apply(
+            f.engine
+                .flush(r.binding, &TaskCancellation::default())
+                .await,
+        )
+        .await
+        .unwrap();
+    assert!(told.lock().unwrap().is_empty());
+}

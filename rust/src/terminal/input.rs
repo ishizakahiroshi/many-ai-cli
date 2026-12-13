@@ -47,7 +47,11 @@ pub struct InputState {
     resend_guard: BTreeMap<InputSeq, InputGuard>,
     ack_capable: bool,
     initial_gate: Option<Timestamp>,
+    /// Told when a first instruction kept for the reconnect is dropped there.
+    initial_drop_notice: Option<InitialDropNotice>,
 }
+/// Called with why a kept first instruction was dropped (audit C21).
+pub type InitialDropNotice = std::sync::Arc<dyn Fn(String) + Send + Sync>;
 impl InputState {
     /// Cold reattach must start above the wrapper's processed/received range;
     /// warm reattach keeps any higher locally allocated sequence.
@@ -67,6 +71,13 @@ impl InputState {
         self.initial_gate.is_some_and(|at| {
             now.duration_since(at).unwrap_or_default() < INITIAL_PROMPT_GATE_TIMEOUT
         })
+    }
+    pub fn set_initial_drop_notice(&mut self, notice: InitialDropNotice) {
+        self.initial_drop_notice = Some(notice);
+    }
+    /// Takes the notice, so it is told at most once.
+    pub fn take_initial_drop_notice(&mut self) -> Option<InitialDropNotice> {
+        self.initial_drop_notice.take()
     }
     pub fn pending_len(&self) -> usize {
         self.pending.len()
@@ -309,6 +320,7 @@ impl InputState {
         self.resend.clear();
         self.resend_guard.clear();
         self.initial_gate = None;
+        self.initial_drop_notice = None;
     }
 }
 #[derive(Default)]
