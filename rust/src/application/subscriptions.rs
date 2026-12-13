@@ -172,7 +172,8 @@ impl SubscriptionService {
             .cloned()
             .collect();
         providers.extend(known);
-        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let withhold=env.is_some()&&crate::profile::declared::builtin_withholds(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}if withhold{section["withhold_supported"]=true.into();}
+        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let withhold=env.is_some()&&crate::profile::declared::builtin_withholds(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}
+   if withhold{section["withhold_supported"]=true.into();}
    // An added AI CLI: the screen says the risk of several accounts is the person's, and has no status check.
    if crate::profile::declared::registered_config_dir_env(&provider).is_some(){section["registered"]=true.into();}
    let mut seen=BTreeSet::new();let mut entries=vec![];
