@@ -126,6 +126,17 @@ fn within(path: &Path, root: &Path) -> bool {
             .strip_prefix(root)
             .is_some_and(|rest| rest.starts_with(['\\', '/']))
 }
+/// Folders below the home directory that hold credentials or the tools' own
+/// settings. An unattended child never starts in one.
+const HOME_SECRET_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".many-ai-cli",
+    ".claude",
+    ".codex",
+    ".aws",
+    ".gnupg",
+    ".config",
+];
 pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     if cwd.as_os_str().is_empty() {
         return false;
@@ -298,6 +309,21 @@ impl ChildPreparer {
                     root = ancestor.to_owned();
                 }
                 break;
+            }
+        }
+        // A parent working in a broad folder (the home directory itself) has no
+        // workspace to be confined to: it may start a child only in its own folder.
+        if cwd_too_broad(&real_base, self.home.as_deref()) && !requested.trim().is_empty() {
+            return Err(outside());
+        }
+        // Credential and settings folders below the home directory are never a
+        // child's folder, even when the parent works right above them.
+        if let Some(home) = self.home.as_deref().and_then(|h| fs::canonicalize(h).ok()) {
+            for name in HOME_SECRET_FOLDERS {
+                let secret = home.join(name);
+                if within(&real_cwd, &secret) && !within(&real_base, &secret) {
+                    return Err(outside());
+                }
             }
         }
         if within(&real_cwd, &root) {
@@ -684,9 +710,20 @@ impl ChildLaunchExecutor {
             // the parent's workspace. A conductor's request (even one a person
             // approved from the dialog, which shows the path as written) stays
             // inside it.
-            if !matches!(resolved.origin(), VerifiedSpawnOrigin::HumanUi(_)) {
-                self.preparation.confine_cwd(&parent, &body.cwd)?;
-            }
+            // The folder that was checked is the one prepared: the request is
+            // rewritten to its absolute spelling, so a relative path is not
+            // resolved a second time after the awaits in `prepare`.
+            let confined;
+            let body = if matches!(resolved.origin(), VerifiedSpawnOrigin::HumanUi(_)) {
+                body
+            } else {
+                let checked = self.preparation.confine_cwd(&parent, &body.cwd)?;
+                confined = ChildSpawnRequest {
+                    cwd: checked.to_string_lossy().into_owned(),
+                    ..body.clone()
+                };
+                &confined
+            };
             self.preparation
                 .prepare(
                     &parent,

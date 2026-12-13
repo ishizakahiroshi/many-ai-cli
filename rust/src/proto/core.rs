@@ -2484,6 +2484,7 @@ impl ChildSpawnRequest {
         if let Some(value) = decision.remember_permission {
             self.remember_permission = Some(value);
         }
+        let mut mode_picked = false;
         if let Some(value) = decision.permission_mode.as_deref().map(str::trim)
             && [
                 "plan",
@@ -2497,6 +2498,15 @@ impl ChildSpawnRequest {
             // "default" is explicit too: it launches the registered provider
             // without a permission flag, clearing a mode the AI asked for.
             self.permission_mode = value.to_owned();
+            mode_picked = true;
+        }
+        // The raw modes were written for the CLI the AI asked for. After the
+        // person switches CLI and picks no mode, they would carry over to the
+        // other one (a registered CLI's bypass mode onto a built-in CLI).
+        if self.provider != requested_provider && !mode_picked {
+            self.permission_mode.clear();
+            self.sandbox.clear();
+            self.ask_for_approval.clear();
         }
         match &decision.subscription_profile_id {
             // Present means the human decided: a value picks that profile,
@@ -3369,6 +3379,45 @@ mod internal_contract_tests {
             &proof,
         );
         assert_eq!(blank.permission_mode, "bypassPermissions");
+    }
+
+    #[test]
+    fn switching_the_cli_drops_the_modes_written_for_the_other_one() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(5));
+        let asked = ChildSpawnRequest {
+            provider: "fixture-plain".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        let mut switched = asked.clone();
+        switched.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(switched.provider, "claude");
+        assert!(switched.permission_mode.is_empty());
+        assert!(switched.sandbox.is_empty());
+        assert!(switched.ask_for_approval.is_empty());
+        // A mode the person picks in the same answer is theirs.
+        let mut picked = asked.clone();
+        picked.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(picked.permission_mode, "plan");
+        // The same CLI keeps what was asked.
+        let mut same = asked;
+        same.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(same.permission_mode, "bypassPermissions");
     }
 
     #[test]

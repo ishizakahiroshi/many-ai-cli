@@ -357,6 +357,34 @@ async fn a_session_credential_cannot_raise_its_tier_or_bring_its_own_approval_mo
     );
     assert_ne!(specs[0].permission_mode, "bypassPermissions");
 }
+#[tokio::test]
+async fn a_tier_a_person_remembered_for_the_role_is_not_lowered_by_the_ceiling() {
+    let f = fixture("off", 4).await;
+    let mut cfg = f.config.snapshot().unwrap();
+    cfg.config.orchestration.child_permission_default = "bounded".into();
+    cfg.config
+        .user_prefs
+        .spawn
+        .role_permission
+        .insert("worker".into(), "full".into());
+    f.config
+        .publish_then_persist_legacy(cfg.revision, cfg.config)
+        .unwrap();
+    f.io.release.add_permits(1);
+    let response = f
+        .route
+        .spawn_scoped(
+            &scoped_request(f.parent, serde_json::json!({})),
+            None,
+            &HttpWaitCancellation::default(),
+            Timestamp::now(),
+            Some(f.parent),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let specs = f.io.specs.lock().unwrap();
+    assert_eq!(specs[0].permission_mode, "bypassPermissions");
+}
 fn request(parent: SessionBinding, origin: &str) -> Request {
     Request {method:"POST".into(),path:format!("/api/sessions/{}/spawn-child",parent.session.0),body:serde_json::to_vec(&serde_json::json!({"role":"worker","provider":"copilot","same_tree":true,"origin":origin})).unwrap(),..Default::default()}
 }
