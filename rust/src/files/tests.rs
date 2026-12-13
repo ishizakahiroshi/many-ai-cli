@@ -1297,7 +1297,7 @@ fn audit_c12_a_project_link_cannot_lead_a_write_into_the_programs_own_folder() {
 }
 
 #[test]
-fn audit_c12_a_project_link_cannot_lead_a_write_into_a_hidden_folder_of_the_home_directory() {
+fn audit_c12_a_project_link_cannot_lead_a_write_into_the_home_directory_but_may_leave_it() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let cwd = home.join("project");
@@ -1305,20 +1305,29 @@ fn audit_c12_a_project_link_cannot_lead_a_write_into_a_hidden_folder_of_the_home
     let paths = RuntimePaths::production(&home).unwrap();
     fs::create_dir_all(paths.root()).unwrap();
     let s = scope::Scope::new(cwd.clone(), paths).with_follow_links(true);
-    let hidden = home.join(".claude");
-    let visible = home.join("Documents");
-    fs::create_dir_all(&hidden).unwrap();
-    fs::create_dir_all(&visible).unwrap();
     let docs = cwd.join("docs");
     fs::create_dir_all(&docs).unwrap();
-    dir_link(&docs.join("dot"), &hidden);
-    dir_link(&docs.join("visible"), &visible);
-    let refused = create_through(&s, &docs.join("dot"), "settings.json");
-    assert_eq!(refused.status, 403, "{refused:?}");
-    assert!(!hidden.join("settings.json").exists());
-    let created = create_through(&s, &docs.join("visible"), "note.md");
+    // Hidden folders, ordinary folders (Documents\PowerShell, Startup) and
+    // other places under the home directory are all refused.
+    for (link, target) in [
+        ("dot", ".claude"),
+        ("documents", "Documents"),
+        ("startup", "AppData-Startup"),
+    ] {
+        let target = home.join(target);
+        fs::create_dir_all(&target).unwrap();
+        dir_link(&docs.join(link), &target);
+        let refused = create_through(&s, &docs.join(link), "profile.ps1");
+        assert_eq!(refused.status, 403, "{link}: {refused:?}");
+        assert!(!target.join("profile.ps1").exists(), "{link}");
+    }
+    // A folder outside the home directory (the owner's own linked notes).
+    let outside = dir.path().join("notes-elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    dir_link(&docs.join("local"), &outside);
+    let created = create_through(&s, &docs.join("local"), "note.md");
     assert_eq!(created.status, 200, "{created:?}");
-    assert!(visible.join("note.md").exists());
+    assert!(outside.join("note.md").exists());
 }
 
 #[cfg(unix)]
@@ -1354,12 +1363,17 @@ fn audit_c12_sign_in_and_push_key_files_are_never_read_outside_the_project() {
     let codex = dir.path().join(".codex");
     fs::create_dir_all(&sub).unwrap();
     fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(dir.path().join("opencode")).unwrap();
+    fs::create_dir_all(dir.path().join("gh")).unwrap();
     let denied = [
         root.join("push_store.json"),
         sub.join("auth.json"),
         root.join("cli-config.json"),
         codex.join("auth.json"),
         dir.path().join(concat!(".cla", "ude.json")),
+        dir.path().join("opencode").join("auth.json"),
+        dir.path().join("gh").join("hosts.yml"),
+        codex.join("config.toml"),
     ];
     for path in &denied {
         fs::write(path, b"synthetic secret").unwrap();
@@ -1410,5 +1424,18 @@ fn audit_c13_mutation_paths_naming_another_machine_are_refused_before_the_file_s
             let r = response(mutation::handle(&request(route, body), &s));
             assert_eq!(r.status, 400, "{route} {raw}: {r:?}");
         }
+    }
+}
+
+#[test]
+fn audit_c12_the_home_settings_with_keys_are_denied_but_a_projects_own_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let paths = RuntimePaths::production(&home).unwrap();
+    let cli = home.join(concat!(".cla", "ude"));
+    let project = home.join("project").join(concat!(".cla", "ude"));
+    for name in ["settings.json", "settings.local.json"] {
+        assert!(scope::secret_denied(&cli.join(name), &paths), "{name}");
+        assert!(!scope::secret_denied(&project.join(name), &paths), "{name}");
     }
 }

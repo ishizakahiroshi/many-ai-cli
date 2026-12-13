@@ -40,6 +40,10 @@ pub fn validate(item: &mut Definition, home: &Path, now: Timestamp) -> Result<()
     if !cwd.is_absolute() || too_broad(cwd, home) {
         return Err("cwd must be an absolute project directory".into());
     }
+    // Before `metadata`, which would connect to a share named by a UNC spelling.
+    if crate::files::scope::local_spelling(&item.cwd).is_err() {
+        return Err("cwd must be a local directory".into());
+    }
     if !cwd.metadata().is_ok_and(|m| m.is_dir()) {
         return Err("cwd does not exist or is not a directory".into());
     }
@@ -145,5 +149,9 @@ mod acp_tests {
         // The same definition with a PTY provider passes this check.
         item.provider = "claude".into();
         assert!(validate(&mut item, &home, Timestamp::now()).is_ok());
+        // A share or device spelling is refused before `metadata` can connect.
+        item.cwd = "//attacker.example/share/project".into();
+        let error = validate(&mut item, &home, Timestamp::now()).unwrap_err();
+        assert_eq!(error, "cwd must be a local directory");
     }
 }
