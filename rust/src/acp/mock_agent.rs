@@ -6,6 +6,9 @@
 //! - `plain`: two message chunks, then `end_turn`
 //! - `permission`: a tool call, then `session/request_permission` (id 900),
 //!   and the turn continues according to the answer
+//! - `permission-always-first`: the same, but `allow_always` is offered before
+//!   `allow_once`; `permission-always-only`: only `allow_always` and a reject;
+//!   `permission-foreign`: the request names another conversation
 //! - `hang`: no answer until `session/cancel` arrives
 //! - `garbage`: one line that is not JSON, then a chunk and `end_turn`
 //! - `crash`: one update, then the stream ends abruptly
@@ -150,7 +153,10 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                 }
                                 say(ok(id, json!({"stopReason": "end_turn"}))).await;
                             }
-                            "permission" => {
+                            "permission"
+                            | "permission-always-first"
+                            | "permission-always-only"
+                            | "permission-foreign" => {
                                 say(update(
                                     &session,
                                     json!({
@@ -162,17 +168,29 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                     }),
                                 ))
                                 .await;
+                                let allow_once = json!({"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"});
+                                let allow_always = json!({"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"});
+                                let reject = json!({"optionId": "reject-once", "name": "Reject", "kind": "reject_once"});
+                                let options = match text.as_str() {
+                                    "permission-always-first" => {
+                                        vec![allow_always, allow_once, reject]
+                                    }
+                                    "permission-always-only" => vec![allow_always, reject],
+                                    _ => vec![allow_once, reject],
+                                };
+                                let asked = if text == "permission-foreign" {
+                                    "sess_other".to_owned()
+                                } else {
+                                    session.clone()
+                                };
                                 say(json!({
                                     "jsonrpc": "2.0",
                                     "id": 900,
                                     "method": "session/request_permission",
                                     "params": {
-                                        "sessionId": session,
+                                        "sessionId": asked,
                                         "toolCall": {"toolCallId": "call_001"},
-                                        "options": [
-                                            {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
-                                            {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
-                                        ],
+                                        "options": options,
                                     },
                                 }))
                                 .await;

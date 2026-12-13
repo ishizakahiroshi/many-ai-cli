@@ -168,7 +168,7 @@ pub struct Session {
     state: Mutex<State>,
     changed: Notify,
     /// The person chose at launch that every permission request of this
-    /// session is answered on their behalf with the first allow option. The
+    /// session is answered on their behalf with its one-time allow option. The
     /// request is still recorded; it is just never parked for a manual answer.
     bypass_permissions: bool,
 }
@@ -347,6 +347,34 @@ impl Session {
             }) => {
                 let stored = permission_options(&options);
                 let mut state = self.lock();
+                // A request for another conversation, or one that arrives
+                // while a saved conversation's history is replayed, is never
+                // answered on the person's behalf and is never parked (a
+                // later cancel of this session would not reach it). It is
+                // closed as cancelled, which the protocol treats as a refusal.
+                let foreign = session_id != self.agent_session_id;
+                if foreign || state.replaying {
+                    let reason = if foreign {
+                        "the request names another conversation"
+                    } else {
+                        "the request arrived while a saved conversation was being loaded"
+                    };
+                    self.record_locked(
+                        &mut state,
+                        "permission_request",
+                        json!({
+                            "request_key": request_key,
+                            "session_id": session_id,
+                            "tool_call": tool_call,
+                            "options": stored,
+                            "refused": reason,
+                        }),
+                    );
+                    drop(state);
+                    self.changed.notify_waiters();
+                    self.cancel_permission(request_key, reason);
+                    return;
+                }
                 if self.bypass_permissions {
                     self.record_locked(
                         &mut state,
@@ -403,8 +431,34 @@ impl Session {
         }
     }
 
+    /// Closes one permission request as cancelled (a refusal), with the reason
+    /// kept in the conversation's record.
+    fn cancel_permission(self: &Arc<Self>, request_key: u64, reason: &'static str) {
+        let Ok(client) = self.client() else {
+            return;
+        };
+        let session = Arc::clone(self);
+        tokio::spawn(async move {
+            match client
+                .answer_permission(request_key, PermissionDecision::Cancelled)
+                .await
+            {
+                Ok(()) => session.record(
+                    "permission_closed",
+                    json!({"request_key": request_key, "reason": reason}),
+                ),
+                Err(error) => session.record(
+                    "notice",
+                    json!({"message": format!("could not close permission request {request_key}: {error}")}),
+                ),
+            }
+        });
+    }
+
     /// Answers one permission request without asking the person, because they
-    /// chose bypass at launch. The first allow option wins; when the agent
+    /// chose bypass at launch. Only a one-time allow (`allow_once`) is chosen,
+    /// like the terminal's automatic answer, which never picks an "always"
+    /// option: a lasting permission would outlive this session. When the agent
     /// offers none the request is closed as cancelled, which the protocol
     /// treats as a refusal, never as an approval.
     fn answer_permission_by_bypass(
@@ -414,7 +468,7 @@ impl Session {
     ) {
         let allow = options
             .iter()
-            .find(|o| o.kind.starts_with("allow"))
+            .find(|o| o.kind == "allow_once")
             .map(|o| o.option_id.clone());
         let (decision, answer) = match &allow {
             Some(option) => (
@@ -504,6 +558,8 @@ struct Inner {
     log_dir: Option<Arc<Dir>>,
     sessions: Mutex<BTreeMap<u64, Arc<Session>>>,
     next_id: AtomicU64,
+    /// The person's home folder, so a session is not opened in it (or above).
+    home: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -535,7 +591,7 @@ fn folder_label(cwd: &Path) -> String {
 }
 
 impl AcpSessions {
-    pub fn new(connector: Connector, logs: Option<&Path>) -> Self {
+    pub fn new(connector: Connector, logs: Option<&Path>, home: Option<&Path>) -> Self {
         let log_dir = logs.and_then(|logs| {
             Dir::open_or_create_private_components(logs)
                 .and_then(|dir| dir.child_dir("sessions", true))
@@ -548,6 +604,7 @@ impl AcpSessions {
                 log_dir,
                 sessions: Mutex::new(BTreeMap::new()),
                 next_id: AtomicU64::new(1),
+                home: home.map(Path::to_path_buf),
             }),
         }
     }
@@ -567,7 +624,7 @@ impl AcpSessions {
     /// own `session/resume` (or `session/load`) when the agent offers one.
     /// `bypass_permissions` is the person's own launch-time choice: every
     /// permission request of this session is then answered on their behalf
-    /// with the first allow option instead of being parked for a manual
+    /// with its one-time allow option instead of being parked for a manual
     /// answer.
     pub async fn open(
         &self,
@@ -580,10 +637,39 @@ impl AcpSessions {
         if !declared::is_acp(provider) {
             return Err(AcpSessionError::NotAcp(provider.to_owned()));
         }
+        // A provider the person turned off, or one with no launch command, is
+        // not started (the same test a terminal start applies).
+        if !declared::with_declared(provider, |d| {
+            d.enabled.unwrap_or(true) && d.launch.is_some()
+        })
+        .unwrap_or(false)
+        {
+            return Err(AcpSessionError::BadRequest(
+                "this AI is turned off or has no launch command".into(),
+            ));
+        }
+        // Skipping the permission check is a choice for a new conversation
+        // only: a reopened one replays its history, and a request that arrives
+        // in that replay must never be answered on the person's behalf.
+        if resume_agent_session.is_some() && bypass_permissions {
+            return Err(AcpSessionError::BadRequest(
+                "bypass_permissions applies only to a new conversation, not to a reopened one"
+                    .into(),
+            ));
+        }
+        // A network share or device path would make this machine contact
+        // another host just to check the folder.
+        crate::files::scope::local_spelling(cwd)
+            .map_err(|_| AcpSessionError::BadRequest("cwd must be a local folder".into()))?;
         let cwd = Path::new(cwd);
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(AcpSessionError::BadRequest(
                 "cwd must be an existing absolute folder".into(),
+            ));
+        }
+        if crate::orchestration::child_launch::cwd_too_broad(cwd, self.inner.home.as_deref()) {
+            return Err(AcpSessionError::BadRequest(
+                "cwd is too broad (system root or home root)".into(),
             ));
         }
         let (client, mut events) =
