@@ -37,7 +37,17 @@ fn source_loopback_proxy_identity_and_ttl_boundary() {
     local
         .headers
         .push(("Tailscale-User-Login".into(), " Alice@Example.Com ".into()));
+    // A name `tailscaled` did not set (the transport found no root client end)
+    // is nobody's: this is a local program's own header (audit C06).
+    local
+        .headers
+        .push(("X-Forwarded-Proto".into(), "https".into()));
+    let forged = request_device_hash(&local);
+    local
+        .headers
+        .push((auth::TAILSCALE_PEER_MARK.into(), "1".into()));
     let first = request_device_hash(&local);
+    assert_ne!(forged, first);
     assert!(admit(&devices, &local, "page", at(0)).is_some());
     local.headers[1].1 = "alice@example.com".into();
     assert_eq!(first, request_device_hash(&local));
@@ -45,6 +55,10 @@ fn source_loopback_proxy_identity_and_ttl_boundary() {
     assert!(admit(&devices, &local, "ws", at(172801)).is_some());
     local.headers[1].1 = "bob@example.com".into();
     assert_ne!(first, request_device_hash(&local));
+    // The sign-in by Tailscale reports the device by the same admission.
+    let devices = Mutex::default();
+    let (_, body) = admit(&devices, &local, "tailscale", at(0)).unwrap();
+    assert!(body.ends_with("via tailscale"));
 }
 #[test]
 fn source_bounded_oldest_device_and_utf8_byte_slice() {

@@ -82,8 +82,9 @@ fn user_agent_bucket(ua: &str) -> String {
     format!("{brand}/{os}")
 }
 pub fn device_hash(request: &Request) -> String {
-    let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-    let identity = if is_loopback(&request.remote_addr) && !login.is_empty() {
+    // Only a login `tailscale serve` set counts; the header alone is what any
+    // local program can send (audit C06).
+    let identity = if let Some(login) = verified_tailscale_login(request) {
         format!("tailscale:{login}")
     } else {
         remote_ip(&request.remote_addr)
@@ -101,13 +102,14 @@ pub fn device_hash(request: &Request) -> String {
 }
 fn rate_key(request: &Request) -> String {
     if is_loopback(&request.remote_addr) && logically_remote(request) {
-        let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-        if login.is_empty() {
-            // Behind a proxy that names no Tailscale user, every remote client
-            // arrives from the same loopback address. They share one staged
-            // lock (60, 300, 1800 s) instead of only the global one (U08).
+        let Some(login) = verified_tailscale_login(request) else {
+            // Behind a proxy that names no verified Tailscale user, every
+            // remote client arrives from the same loopback address. They share
+            // one staged lock (60, 300, 1800 s) instead of only the global one
+            // (U08). A `Tailscale-User-Login` that `tailscaled` did not set is
+            // no name: a client could change it on every attempt (audit C06).
             return "remote:anon".into();
-        }
+        };
         return format!(
             "ts:{}",
             &hex(Sha256::digest(format!("tailscale:{login}").as_bytes()))[..16]
@@ -263,10 +265,9 @@ pub struct LockoutAlert {
 }
 fn lockout_source(request: &Request) -> String {
     if is_loopback(&request.remote_addr) && logically_remote(request) {
-        let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-        if login.is_empty() {
+        let Some(login) = verified_tailscale_login(request) else {
             return "a client through the local proxy".into();
-        }
+        };
         let login: String = login.chars().filter(|c| !c.is_control()).take(64).collect();
         return format!("Tailscale user {login}");
     }
@@ -760,27 +761,45 @@ impl AuthService {
     /// only when all of these hold:
     /// - the connection is loopback and its client end belongs to root, which
     ///   is `tailscaled` (another local user cannot pose as the proxy);
-    /// - it arrived over HTTPS and not through Funnel (Funnel requests carry
-    ///   `Tailscale-Funnel-Request` and no identity);
+    /// - it arrived over HTTPS (one `X-Forwarded-Proto`) and not through Funnel
+    ///   (Funnel requests carry `Tailscale-Funnel-Request` and no identity);
+    /// - it is the dashboard's own same-origin fetch (Fetch Metadata and an
+    ///   allowed Origin), and the client address in `X-Forwarded-For` is
+    ///   another device's, not this machine's own;
     /// - `Tailscale-User-Login`, which `tailscale serve` sets after removing any
     ///   the client sent, names a listed login. Tagged devices, this machine
     ///   itself when tagged, and shared-in users without a listed login get none.
     ///
     /// A PIN, when set, is still asked for afterwards like for any remote browser.
     pub fn tailscale(&self, request: &Request, config: &Config, port: u16) -> Response {
-        tailscale_with(request, config, |peer| {
-            crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
-        })
+        tailscale_with(
+            request,
+            config,
+            port,
+            |peer| {
+                crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
+            },
+            crate::process::listener::address_is_this_machine,
+        )
     }
-    /// `tailscale` with the OS's answer about the connection given.
+    /// `tailscale` with the OS's answers about the connection and this
+    /// machine's addresses given.
     #[cfg(test)]
     pub fn tailscale_for_test(
         &self,
         request: &Request,
         config: &Config,
+        port: u16,
         root_peer: bool,
+        this_machine: &[std::net::IpAddr],
     ) -> Response {
-        tailscale_with(request, config, |_| root_peer)
+        tailscale_with(
+            request,
+            config,
+            port,
+            |_| root_peer,
+            |ip| this_machine.contains(&ip),
+        )
     }
     /// PIN locks started since the last call, for the security notification.
     pub fn take_lockout_alerts(&self) -> Vec<LockoutAlert> {
@@ -897,7 +916,6 @@ impl AuthService {
         &self,
         request: &Request,
         store: &ConfigStore,
-        port: i64,
         now: i64,
     ) -> Result<Response, Response> {
         let mut snap = store
@@ -922,11 +940,13 @@ impl AuthService {
             s.local_marks.clear();
             s.ui_secret.clear();
         }
-        Ok(Response::json(
-            200,
-            &json!({"token":token,"hub_url":format!("http://127.0.0.1:{port}/?token={token}")}),
-        )
-        .no_store())
+        // The new token is returned in the body only. A fixed
+        // `http://127.0.0.1:<port>/?token=...` address was wrong wherever the
+        // browser is not on the Hub's machine at that port (it would send the
+        // new token to whatever listens there, or leave it in the history); the
+        // dashboard keeps the token in its own origin's storage instead
+        // (audit C03).
+        Ok(Response::json(200, &json!({"token":token})).no_store())
     }
     fn ui_secret(&self, config: &Config) -> Option<String> {
         if !config.auth_cookie_secret.is_empty() {
@@ -949,6 +969,15 @@ impl AuthService {
             request,
         ))
     }
+    /// The signed UI cookie for a request that is authenticated and has none
+    /// that works. For the calls a dashboard makes after it loaded without the
+    /// token in its address (audit C02).
+    pub fn renew_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> Option<String> {
+        if !token_or_trusted(request, config) || self.valid_ui_cookie(request, config, now) {
+            return None;
+        }
+        self.issue_ui_cookie(request, config, now)
+    }
     pub fn valid_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> bool {
         let Some(secret) = self.ui_secret(config) else {
             return false;
@@ -968,7 +997,9 @@ pub const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
 fn tailscale_with(
     request: &Request,
     config: &Config,
+    port: u16,
     root_peer: impl FnOnce(u16) -> bool,
+    this_machine: impl FnOnce(std::net::IpAddr) -> bool,
 ) -> Response {
     let refused =
         || Response::error(401, "tailscale_refused", "tailscale sign-in refused").no_store();
@@ -982,6 +1013,12 @@ fn tailscale_with(
             .iter()
             .any(|(k, _)| k.trim().eq_ignore_ascii_case(TAILSCALE_FUNNEL_HEADER))
     {
+        return refused();
+    }
+    // Only the dashboard's own fetch asks: same-origin Fetch Metadata and an
+    // allowed Origin, which a browser sets and a page on another origin cannot.
+    // A program that merely forwards the headers has to forge both.
+    if !dashboard_fetch(request, i64::from(port), &config.hub.allowed_hosts) {
         return refused();
     }
     let logins: Vec<&str> = request
@@ -1006,6 +1043,25 @@ fn tailscale_with(
         return refused();
     };
     if !root_peer(peer.port()) {
+        return refused();
+    }
+    // The browser must be on another device. `tailscale serve` puts the
+    // client's tailnet address in `X-Forwarded-For`. This machine's own
+    // address there means the connection went out and came back through the
+    // proxy: another OS user here can do that, and Tailscale names the
+    // machine's owner for it. An address that is missing or unreadable cannot
+    // be told apart, so it is refused as well.
+    let Some(client) = single_header(request, "X-Forwarded-For")
+        .map(str::trim)
+        .and_then(|v| v.parse::<std::net::IpAddr>().ok())
+        .map(|ip| match ip {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+            ip => ip,
+        })
+    else {
+        return refused();
+    };
+    if client.is_loopback() || client.is_unspecified() || this_machine(client) {
         return refused();
     }
     Response::json(200, &json!({"token": config.token})).no_store()

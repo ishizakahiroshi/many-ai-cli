@@ -1598,7 +1598,15 @@ impl ServiceRouter {
                 .and_then(|_| auth::require_host(request, config, port))
                 .and_then(|_| auth::require_origin(request, config, port));
             match guard {
-                Ok(()) => self.auth.tailscale(request, config, self.bound_port),
+                Ok(()) => {
+                    let response = self.auth.tailscale(request, config, self.bound_port);
+                    // A device that signed in by Tailscale is a new remote
+                    // device like any other: the owner is told once.
+                    if response.status == 200 {
+                        self.note_authenticated_remote(request, "tailscale", at);
+                    }
+                    response
+                }
                 Err(error) => error,
             }
         } else if request.path == "/api/auth/launch" {
@@ -1777,7 +1785,19 @@ impl ServiceRouter {
                         ),
                     }
                 }
-                "/api/auth/status" => self.auth.status_at(request, config, at),
+                "/api/auth/status" => {
+                    let mut response = self.auth.status_at(request, config, at);
+                    // The dashboard calls this on every start, with the token it
+                    // keeps. That is where a page that loaded without the token
+                    // in its address gets the cookie its UI-only calls need
+                    // (audit C02).
+                    if response.status == 200
+                        && let Some(cookie) = self.auth.renew_ui_cookie(request, config, now)
+                    {
+                        response.cookies.push(cookie);
+                    }
+                    response
+                }
                 "/api/auth/login" => {
                     let response = self.auth.login_at(request, config, at);
                     if response.status == 200 {
@@ -1815,7 +1835,7 @@ impl ServiceRouter {
                             "session core not initialized",
                         ));
                     };
-                    match self.auth.rotate(request, &self.config, port, now) {
+                    match self.auth.rotate(request, &self.config, now) {
                         Ok(response) => {
                             return Dispatch {
                                 response,

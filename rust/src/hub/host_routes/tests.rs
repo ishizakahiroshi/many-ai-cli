@@ -495,6 +495,13 @@ async fn logical_remote_pin_scope_and_physical_open_guards_stay_distinct() {
     assert_eq!(owned_response(&router, &forwarded).await.status, 200);
     assert!(hints.snapshot().ssh);
     forwarded.host = "synthetic.test:49297".into();
+    // The page is served from the name it addressed: an http origin of another
+    // authority is another program's page (audit C04).
+    for (name, value) in &mut forwarded.headers {
+        if name == "Origin" {
+            *value = "http://synthetic.test:49297".into();
+        }
+    }
     forwarded.body = br#"{"ssh":false}"#.to_vec();
     assert!(crate::hub::auth::logically_remote(&forwarded));
     assert_eq!(owned_response(&router, &forwarded).await.status, 403);
