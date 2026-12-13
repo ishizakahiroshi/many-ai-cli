@@ -910,6 +910,14 @@ async fn a_session_is_not_opened_in_a_root_the_home_or_a_network_share() {
             matches!(error, AcpSessionError::BadRequest(_)),
             "{cwd}: {error}"
         );
+        // A share is refused by its spelling, before any file system call
+        // (which would reach out to the other host); the root, by its size.
+        let expected = if cwd == root.to_string_lossy() {
+            "too broad"
+        } else {
+            "cwd must be a local folder"
+        };
+        assert!(error.to_string().contains(expected), "{cwd}: {error}");
     }
     // The person's home folder (the one given at wiring) is refused too, while
     // a project folder inside it is not.
@@ -935,4 +943,31 @@ async fn a_session_is_not_opened_in_a_root_the_home_or_a_network_share() {
         .unwrap_err();
     assert!(matches!(error, AcpSessionError::Launch(_)), "{error}");
     assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// An update that names another conversation is not recorded into this one.
+#[tokio::test]
+async fn an_update_for_another_conversation_is_not_recorded() {
+    let f = fixture(MockConfig::default());
+    let session = f.open().await;
+    let live = f.sessions.get(session.id).unwrap();
+    live.handle_event(AcpEvent::Update {
+        session_id: "sess_other".into(),
+        update: json!({"sessionUpdate": "agent_message_chunk"}),
+    });
+    live.handle_event(AcpEvent::Update {
+        session_id: live.agent_session_id.clone(),
+        update: json!({"sessionUpdate": "agent_message_chunk"}),
+    });
+    let view = f
+        .sessions
+        .events(&human(), session.id, 0, Duration::from_millis(50))
+        .await
+        .unwrap();
+    let updates: Vec<_> = view.events.iter().filter(|e| e.kind == "update").collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates[0].data["session_id"],
+        live.agent_session_id.as_str()
+    );
 }

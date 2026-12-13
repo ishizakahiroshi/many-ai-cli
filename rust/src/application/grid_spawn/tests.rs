@@ -628,3 +628,44 @@ async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
     };
     assert!(service.spawn(shells, &token_only).await.is_ok());
 }
+
+/// A network share or device path as the grid's folder is refused by its
+/// spelling, before any file system call reaches the other host.
+#[test]
+fn a_grid_folder_that_is_a_network_share_or_device_path_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("project");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    for bad in [r"\\h\s\p", "//h/s/p", r"\\?\UNC\h\s", r"\\.\pipe\x"] {
+        let body = GridRequest {
+            preset: "shell".into(),
+            count: 1,
+            cwd: bad.into(),
+            ..Default::default()
+        };
+        let error = body.plan(&cwd, &home, |_| Ok(true)).err().unwrap();
+        assert_eq!(
+            (error.status, error.detail),
+            (400, "cwd must be a local folder"),
+            "{bad}"
+        );
+    }
+    if cfg!(windows) {
+        let verbatim = GridRequest {
+            preset: "shell".into(),
+            count: 1,
+            cwd: format!(r"\\?\{}", cwd.display()),
+            ..Default::default()
+        };
+        let planned = verbatim.plan(&cwd, &home, |_| Ok(true));
+        assert!(
+            planned
+                .as_ref()
+                .err()
+                .is_none_or(|e| e.detail != "cwd must be a local folder"),
+            "the verbatim spelling of a local disk path is a local folder"
+        );
+    }
+}

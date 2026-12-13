@@ -146,6 +146,20 @@ impl SessionEngine {
             (next_id, next_incarnation)
         };
         self.save_number(&day, next_id)?;
+        // A terminal AI only a person starts: keep the launch where a wrapper
+        // that comes back after a Hub restart can be matched to it (whether or
+        // not handoff recording is on).
+        if request.spawn_proof.is_some()
+            && crate::profile::declared::is_human_only_terminal(&m.provider)
+            && let Some(index) = &self.options.record_index
+        {
+            index.save_launch(&day, next_id, &m.provider).map_err(|_| {
+                SessionError::Storage(StorageError {
+                    kind: StorageErrorKind::Write,
+                    detail: "could not record the launch".into(),
+                })
+            })?;
+        }
         let (binding, size, lease, metadata) = {
             let mut state = lock(&self.state);
             let pending = if let Some(hash) = proof_hash {
@@ -871,7 +885,16 @@ impl SessionEngine {
         effects
             .0
             .push(CoreEffect::Notify(CoreEvent::Ended { binding, end }));
-        Ok(state.route(effects))
+        let launch = crate::profile::declared::is_human_only_terminal(&s.snapshot.provider)
+            .then(|| crate::orchestration::handoff::RecordKey::parse(&s.snapshot.record_key))
+            .flatten();
+        let routed = state.route(effects);
+        drop(state);
+        // The launch has ended: it can no longer be re-attached.
+        if let (Some(key), Some(index)) = (launch, &self.options.record_index) {
+            let _ = index.end_launch(key.day().unwrap_or_default(), key.number());
+        }
+        Ok(routed)
     }
     pub fn disconnected(
         &self,

@@ -291,6 +291,21 @@ impl OrdinarySpawnService {
         if let Some(declared) = declared.as_ref().filter(|d| d.human_only) {
             human_only_start(&body, from_ui, declared)?;
         }
+        // A registered AI takes only a permission mode it declares: its
+        // `*` entry would otherwise turn any name (such as `yolo`) into flags.
+        if body.provider != "shell"
+            && !crate::profile::store::is_builtin(&body.provider)
+            && !matches!(body.permission_mode.as_str(), "" | "default")
+            && let Some(declared) = declared.as_ref()
+        {
+            let known = declared.permissions.as_ref().is_some_and(|p| {
+                p.choices.contains(&body.permission_mode)
+                    || (body.permission_mode != "*" && p.modes.contains_key(&body.permission_mode))
+            });
+            if !known {
+                return Err(SpawnError::bad("unknown permission_mode for this provider"));
+            }
+        }
         let lease = self
             .core
             .begin_provider_spawn(&body.provider)
@@ -727,6 +742,11 @@ fn risk(spec: &WrappedSpawnSpec, policy: &ResolvedSpawnPolicy) -> bool {
         // start. A registered AI CLI does (its declared `bypassPermissions`
         // arguments), so the person's confirmation is required for it too.
         id if crate::profile::store::is_builtin(id) => false,
-        _ => spec.permission_mode == "bypassPermissions",
+        // Whatever the mode is called, the arguments it resolves to decide.
+        _ => {
+            spec.permission_mode == "bypassPermissions"
+                || crate::profile::declared::auto_approve_arg(&policy.ordinary_permission_args)
+                    .is_some()
+        }
     }
 }

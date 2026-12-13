@@ -335,6 +335,9 @@ impl Session {
 
     fn handle_event(self: &Arc<Self>, event: AcpEvent) {
         match event {
+            // An update that names another conversation is not part of this
+            // one, so it is not recorded into it.
+            AcpEvent::Update { session_id, .. } if session_id != self.agent_session_id => {}
             AcpEvent::Update { session_id, update } => self.record(
                 "update",
                 json!({"session_id": session_id, "update": update}),

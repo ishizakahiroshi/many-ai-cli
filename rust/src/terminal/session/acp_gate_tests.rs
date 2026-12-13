@@ -147,6 +147,34 @@ async fn an_acp_provider_cannot_register_or_reattach_as_a_terminal_session() {
     ));
 }
 
+/// The session exists first (an ACP provider can no longer register as a
+/// terminal one) and the registry declares it ACP afterwards; the input gate
+/// still has to hold for such a session.
+#[tokio::test]
+async fn only_the_dashboard_may_type_into_an_acp_session() {
+    let (_root, core, ui) = engine();
+    let acp = register(&core, "synthetic-acp", 4104).await;
+    let _guard = declared::install_test_registry(acp_registry());
+    for authority in [
+        InputAuthority::Internal,
+        InputAuthority::GuardedInternal,
+        InputAuthority::InitialPrompt,
+    ] {
+        assert!(
+            matches!(
+                send(&core, acp, authority).await,
+                InputDisposition::Failed { .. }
+            ),
+            "an automated input must be refused"
+        );
+    }
+    let d = send(&core, acp, InputAuthority::Ui(ui)).await;
+    assert!(
+        !matches!(d, InputDisposition::Failed { .. }),
+        "the dashboard's own typing is delivered"
+    );
+}
+
 #[tokio::test]
 async fn an_acp_provider_is_never_started_as_a_terminal_session() {
     let _guard = declared::install_test_registry(acp_registry());
