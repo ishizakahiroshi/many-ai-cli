@@ -239,6 +239,9 @@ fn fixture_with_branch_lookup(
         },
         warning,
         branch_lookup,
+        // These contracts read the screen on every chunk; the settle window
+        // has its own tests in the library.
+        native_settle: Duration::ZERO,
         pending_shell: Some(Arc::new({
             let transcript = transcript.clone();
             move |_| {

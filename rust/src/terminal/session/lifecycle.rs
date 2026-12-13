@@ -448,7 +448,7 @@ impl SessionEngine {
             output_generation: 0,
             usage_probe: m.usage_probe,
             subscription_login: m.subscription_login,
-            native_tail: String::new(),
+            native_scan_pending: false,
             native_prompt_visible: false,
             pending_shell: None,
             usage: None,

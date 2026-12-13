@@ -97,6 +97,11 @@ pub struct EngineOptions {
     pub branch_lookup: BranchLookup,
     pub submit_timing: SubmitTiming,
     pub idle_after: Duration,
+    /// How long the screen must stay quiet before it is read for a native
+    /// approval prompt (see `NATIVE_SETTLE` in observations.rs). Zero reads it
+    /// on every output chunk, the way the engine did before; only the unit
+    /// tests' default does that, so their fixtures need no clock.
+    pub native_settle: Duration,
     pub approval_phrases: BTreeMap<String, Vec<String>>,
     /// Live policy lookup; absence means automatic approvals are disabled.
     pub approval_policy: Option<LiveApprovalPolicy>,
@@ -136,6 +141,11 @@ impl Default for EngineOptions {
             }),
             submit_timing: SubmitTiming::default(),
             idle_after: Duration::from_secs(3),
+            native_settle: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                observations::NATIVE_SETTLE
+            },
             approval_phrases: BTreeMap::new(),
             approval_policy: None,
             approve_all: None,
@@ -240,8 +250,10 @@ struct Session {
     output_generation: u64,
     usage_probe: bool,
     subscription_login: bool,
-    native_tail: String,
-    /// Whether the last look at `native_tail` found a native approval prompt.
+    /// Output arrived since the screen was last read for a native prompt. The
+    /// read waits for the screen to settle (`NATIVE_SETTLE`, see observations.rs).
+    native_scan_pending: bool,
+    /// Whether the last settled look at the screen found a native approval prompt.
     native_prompt_visible: bool,
     /// Last transcript read of unanswered shell calls (`None`: not read or
     /// unreadable). Filled outside the lock by `refresh_pending_shell`.

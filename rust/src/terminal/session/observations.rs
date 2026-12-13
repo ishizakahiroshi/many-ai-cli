@@ -102,61 +102,16 @@ impl SessionEngine {
             data: chunk.bytes,
             ..Default::default()
         }));
-        if eligible {
-            let lines = s.vt.tail_lines(90);
-            let tail = lines.join("\n");
-            if s.native_tail != tail {
-                s.native_tail = tail;
+        // The screen is not read here. A CLI that redraws its history (after a
+        // resize, a card switch or its own refresh) passes old prompts through
+        // the visible screen while it streams; `evaluate_idle` reads the screen
+        // once it has been quiet for `NATIVE_SETTLE`.
+        if !s.usage_probe && s.snapshot.provider != "shell" {
+            s.native_scan_pending = true;
+            if self.options.native_settle.is_zero() && eligible {
+                s.native_scan_pending = false;
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
-                let native = detect::detect_native(&s.snapshot.provider, &lines, &phrases);
-                // Kept apart from the record: `observe` below opens none for a
-                // prompt it takes for the one just answered (audit N03).
-                s.native_prompt_visible = native.is_some();
-                if let Some(native) = native {
-                    // The record shows the whole command when the transcript
-                    // confirms it, and never a low risk for an unconfirmed one.
-                    let (native, _) = s.authorize_native(native);
-                    let candidate = identity::candidate(
-                        &s.snapshot.provider,
-                        &native.kind,
-                        &native.question,
-                        &native.context,
-                        &native.options,
-                        s.approval.epoch(),
-                    );
-                    effects.0.extend(
-                        s.approval
-                            .observe(
-                                ApprovalRecordData {
-                                    candidate,
-                                    sig: native.sig,
-                                    origin: "native".into(),
-                                    source: "go_vt".into(),
-                                    kind: native.kind,
-                                    block: String::new(),
-                                    question: native.question,
-                                    context: native.context,
-                                    options: native.options,
-                                    summary: native.summary,
-                                    detected_at: now,
-                                },
-                                None,
-                                now,
-                            )
-                            .0,
-                    );
-                } else if s
-                    .approval
-                    .record()
-                    .is_some_and(|r| r.data().origin == "native")
-                {
-                    s.approval.note_native_seen(false);
-                    if s.approval.native_clear_misses() >= 3 {
-                        effects
-                            .0
-                            .extend(s.approval.close(ApprovalCloseReason::Vanished, "", now).0);
-                    }
-                }
+                effects.0.extend(s.scan_native_prompt(&phrases, now).0);
             }
         }
         if !terminal(&s.snapshot.state) {
@@ -464,7 +419,7 @@ impl SessionEngine {
             s.vt.reset();
             s.snapshot.first_message.clear();
             s.snapshot.last_message.clear();
-            s.native_tail.clear();
+            s.native_scan_pending = false;
             s.native_prompt_visible = false;
             s.approval_reservation = None;
             s.marker_suppression.reset_history();
@@ -594,6 +549,16 @@ impl SessionEngine {
             }
             let before = s.snapshot.activity.clone();
             let old = s.snapshot.state.clone();
+            if s.native_scan_pending
+                && s.last_output.is_none_or(|at| {
+                    now.duration_since(at).unwrap_or_default() >= self.options.native_settle
+                })
+                && s.native_detection_eligible(now)
+            {
+                s.native_scan_pending = false;
+                let phrases = self.approval_phrases_for(&s.snapshot.provider);
+                effects.0.extend(s.scan_native_prompt(&phrases, now).0);
+            }
             s.snapshot.activity.output_idle = s.last_output.is_none_or(|at| {
                 now.duration_since(at).unwrap_or_default() >= self.options.idle_after
             });
@@ -694,7 +659,75 @@ impl State {
 /// the parent transcript while one runs. A new turn restarts the clock; a
 /// reattach keeps it (lifecycle.rs).
 const GROW_PUSH_INTERVAL: Duration = Duration::from_secs(10);
+/// How long the screen must stay quiet before it is read for a native prompt.
+/// The Hub's session ticker calls `evaluate_idle` every 200 ms
+/// (`session_workers.rs`), so a prompt opens 300-500 ms after its last byte:
+/// short enough that claude / codex still feel immediate, longer than the gap
+/// between the chunks of one redraw. It also covers the 200 ms the resize
+/// debounce used to hold the screen back, but that debounce stays (completion
+/// and the claude workflow scan read it too).
+pub(super) const NATIVE_SETTLE: Duration = Duration::from_millis(300);
+/// Settled screens without the prompt that close an open native record.
+const NATIVE_VANISH_MISSES: usize = 2;
 impl Session {
+    /// Reads the settled screen: opens or replaces the native record for the
+    /// prompt waiting at its bottom, or counts a settled screen without it.
+    fn scan_native_prompt(&mut self, phrases: &[String], now: Timestamp) -> CoreEffects {
+        let mut effects = CoreEffects::default();
+        let lines = self.vt.tail_lines(90);
+        let native = detect::detect_native(&self.snapshot.provider, &lines, phrases);
+        // Kept apart from the record: `observe` below opens none for a
+        // prompt it takes for the one just answered (audit N03).
+        self.native_prompt_visible = native.is_some();
+        if let Some(native) = native {
+            // The record shows the whole command when the transcript
+            // confirms it, and never a low risk for an unconfirmed one.
+            let (native, _) = self.authorize_native(native);
+            let candidate = identity::candidate(
+                &self.snapshot.provider,
+                &native.kind,
+                &native.question,
+                &native.context,
+                &native.options,
+                self.approval.epoch(),
+            );
+            effects.0.extend(
+                self.approval
+                    .observe(
+                        ApprovalRecordData {
+                            candidate,
+                            sig: native.sig,
+                            origin: "native".into(),
+                            source: "go_vt".into(),
+                            kind: native.kind,
+                            block: String::new(),
+                            question: native.question,
+                            context: native.context,
+                            options: native.options,
+                            summary: native.summary,
+                            detected_at: now,
+                        },
+                        None,
+                        now,
+                    )
+                    .0,
+            );
+        } else if self
+            .approval
+            .record()
+            .is_some_and(|r| r.data().origin == "native")
+        {
+            self.approval.note_native_seen(false);
+            if self.approval.native_clear_misses() >= NATIVE_VANISH_MISSES {
+                effects.0.extend(
+                    self.approval
+                        .close(ApprovalCloseReason::Vanished, "", now)
+                        .0,
+                );
+            }
+        }
+        effects
+    }
     /// Whether the screen is read for approvals (markers and native prompts).
     pub(super) fn native_detection_eligible(&self, now: Timestamp) -> bool {
         !self.usage_probe
@@ -706,8 +739,8 @@ impl Session {
     /// the replay) for a native prompt, so a prompt that appeared while the
     /// wrapper was away holds guarded input from the first resend on (audit
     /// N03). The reconnect output never passes `observe_output`, and the record
-    /// was closed on the disconnect. Opens no record and leaves `native_tail`
-    /// empty, so the next output still reads the screen and opens one.
+    /// was closed on the disconnect. Opens no record; the next output still
+    /// marks the screen for a settled read, which opens one.
     pub(super) fn rescan_native_prompt(&mut self, phrases: &[String], now: Timestamp) {
         self.native_prompt_visible = self.native_detection_eligible(now)
             && detect::detect_native(&self.snapshot.provider, &self.vt.tail_lines(90), phrases)
