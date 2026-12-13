@@ -1009,6 +1009,38 @@ async fn add_from_a_definition_file_refuses_bad_input_without_writing() {
     assert_eq!(user_files(&f), 0);
 }
 #[tokio::test]
+async fn a_conversation_folder_without_find_steps_is_added_only_with_dir_fallback() {
+    let f = fixture();
+    // A root alone says nothing about how to find a file or what to show.
+    let bare = definition_file(
+        &f,
+        serde_json::json!({"transcript": {"root": "{home}/.synthetic-cli/brain"}}),
+    );
+    let error = offline(&f)
+        .add(&AddArgs {
+            definition_file: Some(bare),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("dir_fallback"), "{error}");
+    assert_eq!(user_files(&f), 0);
+    // Asking for the folder itself is a complete declaration.
+    let folder = definition_file(
+        &f,
+        serde_json::json!({"transcript": {"root": "{home}/.synthetic-cli/brain", "dir_fallback": true}}),
+    );
+    offline(&f)
+        .add(&AddArgs {
+            definition_file: Some(folder),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(user_files(&f), 1);
+}
+#[tokio::test]
 async fn test_prints_the_capability_list_and_checks_a_declared_conversation_folder() {
     let mut f = fixture();
     let sessions = f.cwd.join("sessions");

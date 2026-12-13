@@ -1415,13 +1415,17 @@ fn dotted_key(value: &str) -> bool {
 fn transcript_problems(t: &TranscriptDefinition) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     let mut bad = |field: &str, message: &str| out.push((field.to_owned(), message.to_owned()));
-    let shape_ok = (!t.root.is_empty() && t.file.is_empty() && !t.find.is_empty())
-        || (t.root.is_empty() && !t.file.is_empty());
+    // A root without find steps can only point at the folder itself, so it
+    // must ask for that with `dir_fallback` (a CLI whose conversations cannot
+    // be tied to one session still gets a raw-log folder to open).
+    let shape_ok =
+        (!t.root.is_empty() && t.file.is_empty() && (!t.find.is_empty() || t.dir_fallback))
+            || (t.root.is_empty() && !t.file.is_empty());
     if !shape_ok {
-        // Either a root with find steps, or a single shared file.
+        // Either a root with find steps (or dir_fallback), or a single shared file.
         bad(
             "transcript",
-            "transcript needs a root with find steps, or a file",
+            "transcript needs a root with find steps or dir_fallback, or a file",
         );
     }
     if !t.file_fallback.is_empty() && t.file.is_empty() {

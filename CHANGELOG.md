@@ -104,6 +104,10 @@ Release artifacts are published at
   screen (for example after switching session cards): the screen is read once
   it has been quiet for a moment, and only the prompt waiting at the bottom
   counts.
+- The **Raw log** button works for the Antigravity terminal sample: it opens the
+  folder where `agy` keeps its conversations. A definition's `transcript` may now
+  name a `root` with `dir_fallback` alone, for a CLI whose conversations cannot
+  be tied to one session.
 - **An AI CLI you added now gets the model and effort you choose in the
   new-session form.** When its definition passes a model (`launch.model_args`),
   the form shows the model field with the definition's names (`models.items`),

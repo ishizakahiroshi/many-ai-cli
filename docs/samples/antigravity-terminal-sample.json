@@ -25,6 +25,11 @@
   "instructions": {
     "rules_file": "AGENTS.md"
   },
+  "transcript": {
+    "root": "{home}/.gemini/antigravity-cli/brain",
+    "dir_fallback": true,
+    "dir_label": "Antigravity conversations (one folder per conversation; the log is .system_generated/logs/transcript.jsonl)"
+  },
   "presentation": {
     "letter": "G"
   }

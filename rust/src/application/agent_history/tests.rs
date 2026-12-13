@@ -1241,6 +1241,36 @@ async fn a_subscription_session_reads_the_store_in_its_profile_folder() {
     assert!(identity.profile_env.is_empty() && identity.profile_dir.is_empty());
 }
 
+#[test]
+fn a_root_with_only_dir_fallback_points_at_the_conversation_folder() {
+    // The shape of the Antigravity terminal sample: conversations live in one
+    // folder each and cannot be tied to a session, so the raw-log button opens
+    // the folder that holds them.
+    let f = fixture();
+    let t: crate::proto::provider::TranscriptDefinition = serde_json::from_str(
+        r#"{"root":"{home}/.synthetic-cli/brain","dir_fallback":true,
+        "dir_label":"Synthetic conversations"}"#,
+    )
+    .unwrap();
+    let home = f.paths.root().join("actor");
+    let identity = TranscriptSessionIdentity {
+        provider: "synthetic-folder-cli".into(),
+        cwd: "synthetic/workspace".into(),
+        home_dir: home.to_string_lossy().into_owned(),
+        started_at: "2026-12-13T00:00:00Z".into(),
+        ..Default::default()
+    };
+    let no_env = |_: &str| None;
+    // Before the CLI has written anything, nothing is offered.
+    assert!(!declared::location_with(&f.paths, &identity, &t, &no_env).available);
+    let brain = home.join(".synthetic-cli/brain");
+    std::fs::create_dir_all(brain.join("conversation-a/.system_generated/logs")).unwrap();
+    let found = declared::location_with(&f.paths, &identity, &t, &no_env);
+    assert!(found.available, "{}", found.reason);
+    assert_eq!(PathBuf::from(&found.path), brain);
+    assert_eq!(found.label, "Synthetic conversations");
+}
+
 fn tool_like() -> crate::proto::provider::TranscriptDefinition {
     serde_json::from_str(
         r#"{"root":"{env:SYNTH_APPDATA}/tool/cli/transcripts","extension":"json","find":["index"],
