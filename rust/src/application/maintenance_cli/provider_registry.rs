@@ -266,6 +266,10 @@ impl<H: HubApi> Registry<'_, H> {
                 "{reason}\n  hint: this command wrote the phrase file under {}, which the running Hub does not read. The CLI and the Hub use different data folders (HOME / USERPROFILE of this shell differs from the Hub's). Run it with the Hub's HOME, or register without --approval-option",
                 self.paths.root().display()
             )
+        } else if reason.contains("only from the dashboard") {
+            format!(
+                "{reason}\n  hint: a running Hub takes an added or changed AI CLI only from the dashboard (Settings -> AI CLI integrations). To use this command, stop the Hub first and run it again, or do it in the dashboard"
+            )
         } else {
             reason
         }
@@ -644,10 +648,10 @@ impl<H: HubApi> Registry<'_, H> {
                 )
                 .await?;
             if reply.status != 200 {
-                return Err(error(format!(
+                return Err(error(self.explain_source_refusal(format!(
                     "the Hub did not remove it: {}",
                     reply.reason()
-                )));
+                ))));
             }
         } else {
             let _guard = self

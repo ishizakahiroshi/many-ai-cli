@@ -637,6 +637,9 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     if def.human_only {
         out.extend(human_only_problems(def));
     }
+    if def.human_only || def.connection == "acp" {
+        out.extend(always_on_auto_approve_problems(def));
+    }
     if let Some(s) = &def.slash_commands {
         if !s.source.is_empty() && !https_url(&s.source) {
             out.push(diag(
@@ -895,6 +898,33 @@ fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
         refuse("routines", "routines");
     }
     out
+}
+
+/// A provider only a person drives (`human_only`, or reached over ACP) never
+/// carries an argument that approves every tool call on its own in the
+/// arguments every launch passes (`launch.args`, `model_args`, `effort_args`):
+/// those would skip the confirmation. A person picks the CLI's own permission
+/// mode through `permissions.modes`, where the dashboard asks first.
+fn always_on_auto_approve_problems(def: &Definition) -> Vec<Diagnostic> {
+    let Some(launch) = &def.launch else {
+        return vec![];
+    };
+    [
+        ("launch.args", &launch.args),
+        ("launch.model_args", &launch.model_args),
+        ("launch.effort_args", &launch.effort_args),
+    ]
+    .into_iter()
+    .filter(|(_, args)| crate::profile::declared::auto_approve_arg(args).is_some())
+    .map(|(field, _)| {
+        diag(
+            "invalid_declaration",
+            "error",
+            field,
+            "an argument that approves every tool call on its own cannot be fixed here for a provider only a person drives; declare it as a permission mode (permissions.modes) so the dashboard asks first",
+        )
+    })
+    .collect()
 }
 
 /// Environment names a `model_env` may not take: the Hub's own session and

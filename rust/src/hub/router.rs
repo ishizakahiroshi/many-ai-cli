@@ -1037,6 +1037,15 @@ impl ServiceRouter {
             });
         }
         if request.path == super::cli_version::PATH {
+            // A version check runs each provider's own command. Only the
+            // dashboard (not a caller with just the Hub token) may start one.
+            if request.method == "POST" && self.ui_proof(request, now, epoch).is_none() {
+                return Dispatch::response(Response::error(
+                    403,
+                    "ui_required",
+                    "a CLI version check is started only from the dashboard while the Hub is running",
+                ));
+            }
             let Some(versions) = &self.cli_versions else {
                 return Dispatch::response(Response::error(
                     503,
@@ -1071,6 +1080,15 @@ impl ServiceRouter {
             });
         }
         if super::update_routes::methods(&request.path).is_some() {
+            // An update runs a provider's own update command with the Hub's
+            // environment. Starting one needs the dashboard's proof.
+            if request.method == "POST" && self.ui_proof(request, now, epoch).is_none() {
+                return Dispatch::response(Response::error(
+                    403,
+                    "ui_required",
+                    "a CLI update is started only from the dashboard while the Hub is running",
+                ));
+            }
             return Dispatch::response(match &self.updates {
                 Some(owner) => owner
                     .handle_authenticated(request, at)
