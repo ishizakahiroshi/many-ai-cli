@@ -56,6 +56,7 @@
 use crate::{
     files::branch::GitBranchSource,
     hub::task_owner::HubTaskHandle,
+    notify::mask_outbound,
     proto::{DoneSummary, core::*},
     storage::mask_secrets,
 };
@@ -544,7 +545,7 @@ fn title(details: &SessionDetails) -> String {
     } else {
         format!("{provider}: {name}")
     };
-    truncate(&mask_secrets(&text), TITLE_MAX)
+    truncate(&mask_outbound(&text), TITLE_MAX)
 }
 
 fn kind_label(kind: &str) -> &'static str {
@@ -772,7 +773,7 @@ fn work_title(day: &str, provider: &str, summary: &str) -> Option<String> {
         return None;
     }
     let provider = if provider.is_empty() { "AI" } else { provider };
-    let text = clean_line(&mask_secrets(&format!("{day} {provider}: {sentence}")));
+    let text = clean_line(&mask_outbound(&format!("{day} {provider}: {sentence}")));
     (!text.is_empty()).then(|| truncate(&text, TITLE_MAX))
 }
 
@@ -830,7 +831,7 @@ fn plan_title(root: &Path, plan: &str) -> Option<String> {
                 _ => line,
             },
         )
-        .map(|line| clean_line(&mask_secrets(line)))
+        .map(|line| clean_line(&mask_outbound(line)))
         .filter(|line| !line.is_empty());
     let name = heading.or_else(|| {
         named
@@ -1538,7 +1539,10 @@ impl BoardSync {
             Some(outcome) => Some(outcome),
             None => self.commit_link(&tails.rest, &seat.root).await,
         };
-        let text = truncate(&mask_secrets(&format!("[{kind}] {}", tails.rest)), TEXT_MAX);
+        let text = truncate(
+            &mask_outbound(&format!("[{kind}] {}", tails.rest)),
+            TEXT_MAX,
+        );
         self.event(target, &piece.item_id, "note", text, link).await;
         lock(&self.pieces).insert(session, piece);
     }
