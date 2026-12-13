@@ -949,6 +949,8 @@ async fn start_failure_persists_stopped_run_and_releases_two_slot_reservation() 
 #[tokio::test]
 async fn explicit_stop_keeps_children_alive_and_cannot_resume_user_stop() {
     let f = fixture(4).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "stop", false, false).await;
     let stopped = f
         .program
@@ -1418,6 +1420,8 @@ async fn restored_children_do_not_adopt_recycled_parent_ids_and_preack_preserves
 #[tokio::test]
 async fn restored_unattached_timeout_remains_invisible_and_explicit_resume_adopts_it() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let file = persisted(
         &f,
         "r1-timeout",
@@ -1817,6 +1821,8 @@ async fn ordinary_error_notifier_cannot_inject_into_relay_conductor() {
 #[tokio::test]
 async fn cleanup_claim_blocks_resume_and_duplicate_cleanup_and_releases_on_abort() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "cleanup-race", false, false).await;
     f.program
         .stop_relay(
@@ -1976,6 +1982,8 @@ async fn cleanup_claim_blocks_resume_and_duplicate_cleanup_and_releases_on_abort
 #[tokio::test]
 async fn interrupted_resume_persists_recoverable_state_before_child_launch() {
     let f = fixture(4).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let mut file = persisted(&f, "resume-interrupted", "2026-10-05T00:00:00Z", 0, "");
     file.state = "stopped".into();
     file.reason = "timeout".into();
@@ -2039,6 +2047,8 @@ async fn interrupted_resume_persists_recoverable_state_before_child_launch() {
 #[tokio::test]
 async fn resume_cannot_forget_prior_children_or_spawn_a_second_worktree_user() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "retained-child", false, false).await;
     f.program
         .stop_relay(
@@ -2081,6 +2091,8 @@ async fn resume_cannot_forget_prior_children_or_spawn_a_second_worktree_user() {
 #[tokio::test]
 async fn restored_numeric_child_ids_never_authorize_unrelated_dismissal_or_block_resume() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let mut file = persisted(
         &f,
         "recycled-cleanup",
@@ -2149,6 +2161,8 @@ async fn restored_numeric_child_ids_never_authorize_unrelated_dismissal_or_block
 #[tokio::test]
 async fn resume_rejects_old_launch_identity_even_without_restored_relay_metadata() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "metadata-free-old-child", false, false).await;
     let label = lock(&f.io.specs)[0].label.clone();
     f.program
@@ -2225,6 +2239,7 @@ async fn relay_finish_persists_before_completion_callbacks_even_when_launch_retu
     // outbound notification manager are verified separately, not by this sink.
     for action in ["stop", "failed-start", "failed-resume"] {
         let f = fixture(6).await;
+        tune(&f, |o| o.spawn_confirm_mode = "off".into());
         let ui = UiBinding {
             connection: UiConnectionId(1),
             auth_epoch: f.core.auth_epoch(),
