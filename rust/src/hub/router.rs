@@ -71,6 +71,9 @@ pub type ProviderWarning =
     dyn Fn(&'static str, &str, &crate::profile::store::StoreError) + Send + Sync;
 /// Called after a registry mutation succeeded and the registry was reloaded
 /// (the same moment `providers_updated` is broadcast).
+/// What the provider routes did beyond answering: a change applied after the person
+/// approved it, and/or the id of a change that just started waiting for them.
+type ProviderFollowup = (Option<(Request, Response)>, Option<String>);
 pub type ProviderChanged = dyn Fn(&super::provider_routes::ProviderChange) + Send + Sync;
 struct ProviderRoutes {
     confirmations: Arc<super::provider_confirmations::ProviderConfirmations>,
@@ -1599,7 +1602,7 @@ impl ServiceRouter {
         }
         // What the provider routes did beyond answering: a change applied after
         // the person approved it, or a change that just started waiting.
-        let mut provider_followup: Option<(Option<(Request, Response)>, Option<String>)> = None;
+        let mut provider_followup: Option<ProviderFollowup> = None;
         let response = if request.path == "/"
             || (!request.path.starts_with("/api/")
                 && request.path != "/ws"
