@@ -17,8 +17,8 @@ pub(super) struct CompletionState {
     // Terminal silence is separate from the provider's turn lifecycle.
     pub(super) codex_turn_active: bool,
     marker_seen: bool,
-    /// Where the last published DONE block was read from (	ranscript,
-    /// 	erminal), or 	erminal-unverified for a block that finished nothing.
+    /// Where the last published DONE block was read from ("transcript" or
+    /// "terminal"); "terminal-unverified" marks a block that finished nothing.
     pub(super) done_source: &'static str,
     /// Blocks seen only in the raw terminal of a transcript provider.
     pub(super) unverified_done: usize,
