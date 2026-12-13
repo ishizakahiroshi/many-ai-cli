@@ -209,7 +209,7 @@ async fn external(
                 .url
                 .join(location)
                 .map_err(|_| io::Error::other("invalid catalog redirect"))?;
-            if !network::resource_redirect_allowed(&next) {
+            if !network::redirect_allowed(source, &next) {
                 return Err(io::Error::other("catalog redirect blocked"));
             }
             raw = next.into();
