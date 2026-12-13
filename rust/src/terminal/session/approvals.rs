@@ -302,6 +302,9 @@ impl ApprovalActions for SessionEngine {
             .approval
             .consume(&action.binding, &action.selected_text, now)?;
         s.approval_reservation = None;
+        // Audit C27: the transcript read belonged to the prompt just answered.
+        // Kept, it would vouch for the next prompt with this command's `Verified`.
+        s.pending_shell = None;
         s.refresh_awaiting();
         if !terminal(&s.snapshot.state) {
             let previous = s.snapshot.state.clone();

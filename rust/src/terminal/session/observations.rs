@@ -682,7 +682,12 @@ impl Session {
         if let Some(native) = native {
             // The record shows the whole command when the transcript
             // confirms it, and never a low risk for an unconfirmed one.
-            let (native, _) = self.authorize_native(native);
+            let (native, authority) = self.authorize_native(native);
+            // Audit C27: a prompt that is not a shell command's takes no part in
+            // the transcript read kept from an earlier one.
+            if authority == crate::approval::shell_authority::CommandAuthority::NotHeading {
+                self.pending_shell = None;
+            }
             let candidate = identity::candidate(
                 &self.snapshot.provider,
                 &native.kind,

@@ -562,6 +562,12 @@ fn go_oracle_risk_summaries_and_native_detectors() {
     .unwrap();
     for case in corpus["risks"].as_array().unwrap() {
         let command = case["command"].as_str().unwrap();
+        // Audit C18b: a deliberate divergence from the Go oracle. `$null` is a
+        // variable in sh, so output to it is a write redirect here.
+        if command == "cat a >\"$null\"" {
+            assert!(has_write_redirect(command));
+            continue;
+        }
         assert_eq!(
             classify_risk(command),
             case["risk"].as_str().unwrap(),

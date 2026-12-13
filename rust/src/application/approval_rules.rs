@@ -383,19 +383,26 @@ async fn authorized_summary(
     question: &str,
     context: &str,
 ) -> (proto::ApprovalSummary, CommandAuthority) {
-    let mut result = core.authorize_approval(session, question, context);
     if provider != "claude" {
-        return result;
+        return core.authorize_approval(session, question, context);
     }
+    // Audit C27: never decide on the transcript read kept from an earlier
+    // prompt. A call already answered, or a read from before this prompt's own
+    // tool call was written, would let a prompt of another kind borrow its
+    // `Verified`. Read the transcript again for every decision.
+    let mut result = (
+        proto::ApprovalSummary::default(),
+        CommandAuthority::Unverified,
+    );
     for attempt in 0..3 {
-        if result.1 != CommandAuthority::Unverified {
-            break;
-        }
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         core.refresh_pending_shell(session).await;
         result = core.authorize_approval(session, question, context);
+        if result.1 != CommandAuthority::Unverified {
+            break;
+        }
     }
     result
 }
