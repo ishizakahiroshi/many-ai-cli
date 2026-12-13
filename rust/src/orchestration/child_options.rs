@@ -32,6 +32,9 @@ pub struct RegisteredProviders {
     /// path gives: never a child, a relay role, a routine or the parent of
     /// either.
     human_only: BTreeMap<String, &'static str>,
+    /// Whether the definition's own launch arguments contain a bypass flag (it then
+    /// runs unattended whatever tier the Hub shows).
+    launch_bypass: BTreeMap<String, bool>,
 }
 
 impl RegisteredProviders {
@@ -40,6 +43,7 @@ impl RegisteredProviders {
         let mut takes_model = BTreeMap::new();
         let mut takes_effort = BTreeMap::new();
         let mut human_only = BTreeMap::new();
+        let mut launch_bypass = BTreeMap::new();
         for summary in registry.list() {
             // A provider that only a person drives (this is checked for the
             // built-in ids too, whatever a layer wrote).
@@ -64,6 +68,17 @@ impl RegisteredProviders {
             };
             takes_model.insert(summary.id.clone(), !launch.model_args.is_empty());
             takes_effort.insert(summary.id.clone(), !launch.effort_args.is_empty());
+            let own: Vec<String> = launch
+                .args
+                .iter()
+                .chain(launch.model_args.iter())
+                .chain(launch.effort_args.iter())
+                .cloned()
+                .collect();
+            launch_bypass.insert(
+                summary.id.clone(),
+                crate::hub::provider_confirmations::args_bypass(&own),
+            );
             headless.insert(summary.id, launch.headless.is_some());
         }
         Self {
@@ -71,7 +86,12 @@ impl RegisteredProviders {
             takes_model,
             takes_effort,
             human_only,
+            launch_bypass,
         }
+    }
+    /// Whether a registered provider's own launch arguments bypass approvals.
+    pub fn launch_bypass(&self, provider: &str) -> bool {
+        self.launch_bypass.get(provider).copied().unwrap_or(false)
     }
     /// Whether only a person drives `provider` (reached over ACP, or a terminal
     /// provider declared `human_only`); no automation may use it.
@@ -222,7 +242,7 @@ const FALLBACK: Row = Row {
 };
 
 /// Neither a built-in child provider nor the shell: a registered AI CLI.
-fn is_registered_child_provider(provider: &str) -> bool {
+pub(crate) fn is_registered_child_provider(provider: &str) -> bool {
     let provider = provider.trim();
     !provider.is_empty() && provider != "shell" && !ORCHESTRATION_PROVIDERS.contains(&provider)
 }

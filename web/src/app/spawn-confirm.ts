@@ -56,6 +56,7 @@ import {
   registeredChildProviderChoices,
   type RegisteredChildProviderChoice,
   type ChildApproval,
+  relayConfirmationUnreadable,
   type SpawnConfirmationRecord,
 } from './spawn-confirm-store.js';
 
@@ -273,6 +274,8 @@ function outcomeMessage(reason: string, m: any): string {
       return t('spawn_confirm_result_superseded');
     case 'parent_gone':
       return t('spawn_confirm_result_parent_gone');
+    case 'timed_out':
+      return t('spawn_confirm_result_timed_out');
     case 'spawn_failed':
       return t('spawn_confirm_result_spawn_failed', { detail: String(m?.text || '') });
     default:
@@ -320,6 +323,9 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
   const parentTitle = String(parent?.label || parent?.display_name || '').trim();
 
   const relayRoles = record.relayRoles ?? [];
+  const isRelay = record.role === 'relay';
+  // 役の一覧か指紋を読めないリレーの確認は、通常の確認として描かず、拒否だけを許す。
+  const relayBroken = relayConfirmationUnreadable(record);
   // リレーの確認は役の一覧だけを見せる。子 1 つ分の欄（CLI・権限・指示文）は出さない。
   const relayRolesHtml = (): string => `<div class="spawn-confirm-relay">
       <p class="spawn-confirm-relay-intro">${escapeHtml(t('spawn_confirm_relay_intro'))}</p>
@@ -332,13 +338,13 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
         <td>${escapeHtml(spawnConfirmRoleLabel(r.role))}</td>
         <td>${escapeHtml(r.provider)}</td>
         <td>${escapeHtml(r.tier)}${r.dangerous ? ` <strong>${escapeHtml(t('spawn_confirm_relay_danger'))}</strong>` : ''}</td>
-        <td class="spawn-confirm-path">${escapeHtml(r.folder)}</td>
+        <td class="spawn-confirm-path">${escapeHtml(r.folder)}${r.runsIn ? `<div class="spawn-confirm-relay-runs-in">${escapeHtml(r.runsIn)}</div>` : ''}${r.ownArgs ? `<div class="spawn-confirm-relay-own-args">${escapeHtml(t('spawn_confirm_relay_own_args'))}</div>` : ''}</td>
       </tr>`).join('')}</tbody></table>
     </div>`;
 
   dialog.innerHTML = `<form class="spawn-confirm-form">
   <div class="ui-modal__header spawn-confirm-header">
-    <h2 class="ui-modal__title spawn-confirm-title">${escapeHtml(t(relayRoles.length ? 'spawn_confirm_relay_title' : 'spawn_confirm_title'))}</h2>
+    <h2 class="ui-modal__title spawn-confirm-title">${escapeHtml(t(isRelay ? 'spawn_confirm_relay_title' : 'spawn_confirm_title'))}</h2>
     ${record.parentId ? `<span class="spawn-confirm-parent">${escapeHtml(t('spawn_confirm_parent', { id: record.parentId }))}${parentTitle ? ' · ' + escapeHtml(parentTitle) : ''}</span>` : ''}
   </div>
   <div class="ui-modal__body spawn-confirm-body">
@@ -356,8 +362,8 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
       <dd data-spawn-confirm-elapsed>${escapeHtml(formatElapsed(record.requestedAtMs))}</dd>
     </dl>
     ${parentGone ? `<p class="spawn-confirm-parent-gone">${escapeHtml(t('spawn_confirm_parent_gone'))}</p>` : ''}
-    ${relayRoles.length ? relayRolesHtml() : ''}
-    <div class="spawn-confirm-fields"${relayRoles.length ? ' hidden' : ''}>
+    ${relayBroken ? `<p class="spawn-confirm-status is-error">${escapeHtml(t('spawn_confirm_relay_unreadable'))}</p>` : (relayRoles.length ? relayRolesHtml() : '')}
+    <div class="spawn-confirm-fields"${isRelay ? ' hidden' : ''}>
       <label class="spawn-confirm-field">
         <span class="spawn-confirm-field-label">${escapeHtml(t('spawn_role_table_cli'))}</span>
         <span class="spawn-confirm-provider-row">
@@ -416,7 +422,7 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
         <span class="spawn-confirm-trust-text" data-spawn-confirm-trust-text>${folderTrustTextHtml(provider)}</span>
       </label>
     </div>
-    <div class="spawn-confirm-prompt-block"${relayRoles.length ? ' hidden' : ''}>
+    <div class="spawn-confirm-prompt-block"${isRelay ? ' hidden' : ''}>
       <div class="spawn-confirm-prompt-head">
         <span>${escapeHtml(t('spawn_confirm_prompt'))}</span>
         ${truncated ? `<span class="spawn-confirm-prompt-note">${escapeHtml(t('spawn_confirm_prompt_truncated', { shown: shownPrompt.length, total: prompt.length }))}</span>` : ''}
@@ -427,7 +433,7 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
   <p class="spawn-confirm-status" data-spawn-confirm-status hidden></p>
   <div class="ui-modal__actions spawn-confirm-actions" data-spawn-confirm-actions>
     <button type="button" class="ui-button ui-button--secondary ui-button--regular spawn-confirm-btn" data-action="refuse">${escapeHtml(confirmationLabels('launch').decline)}</button>
-    <button type="button" class="ui-button ui-button--primary ui-button--regular spawn-confirm-btn is-primary" data-action="approve"${parentGone ? ' disabled' : ''}>${escapeHtml(confirmationLabels('launch').accept)}</button>
+    <button type="button" class="ui-button ui-button--primary ui-button--regular spawn-confirm-btn is-primary" data-action="approve"${parentGone || relayBroken ? ' disabled' : ''}>${escapeHtml(confirmationLabels('launch').accept)}</button>
   </div>
 </form>`;
 
@@ -773,6 +779,7 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
       // 値」として要求のモードを上書きし、default は権限フラグ無しで起こす。
       if (modeEl && modeField && !modeField.hidden) payload.permission_mode = modeEl.value || 'default';
     }
+    if (approved && isRelay) payload.relay_plan_ack = record.relayPlanAck || '';
     if (approved && !registered) payload.remember_permission = !!rememberInput?.checked;
     // 契約は欄を出しているときは見えている値を必ず送る。「既定」は空文字で、Hub は
     // 既定のログインを選んだ決定として AI の要求を取り消す（見えない要求が残らない）。

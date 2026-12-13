@@ -279,6 +279,15 @@ impl SpawnConfirmations for SessionEngine {
         // Snapshot/validation can call application code. Revalidate the exact
         // entry after returning so replacement or auth rotation cannot be lost.
         let presentation = executor.presentation()?;
+        // A relay approval counts only for the plan the dashboard displayed.
+        if response.approved && !pending.body.request().relay_gate.is_empty() {
+            let shown = crate::proto::core::relay_plan_ack(&pending.body.request().relay_gate);
+            if response.relay_plan_ack.as_deref() != Some(shown.as_str()) {
+                return Err(SessionError::InvalidRequest(
+                    "relay_plan_mismatch: the approval does not carry the plan it displayed".into(),
+                ));
+            }
+        }
         let body = if response.approved {
             let mut body = pending.body.clone().approve(&response, proof.clone())?;
             validate_launch_options(&mut body)?;
@@ -371,6 +380,32 @@ impl SpawnConfirmations for SessionEngine {
 }
 
 impl SessionEngine {
+    /// The asker gave up waiting (a timeout or a cancel): the confirmation
+    /// leaves the dashboard, its slot is released, and a late answer finds nothing
+    /// pending. A confirmation already being decided is left to finish.
+    pub fn withdraw_confirmation(&self, id: &SpawnConfirmationId) -> CoreEffects {
+        let mut state = lock(&self.state);
+        if state
+            .confirmations
+            .get(id)
+            .is_none_or(|entry| entry.decision.is_some())
+        {
+            return CoreEffects::default();
+        }
+        let entry = state.confirmations.remove(id).expect("checked entry");
+        state.admission.release_children(&entry.pending.admission);
+        entry.completion.finish(ConfirmationWaitOutcome::Decided(
+            ConfirmationOutcome::TimedOut,
+        ));
+        let mut effects = CoreEffects::default();
+        effects.0.push(CoreEffect::Broadcast(closed_message(
+            &entry.pending,
+            &ConfirmationOutcome::TimedOut,
+        )));
+        state.route(effects)
+    }
+}
+impl SessionEngine {
     /// The Hub first stops accepting operations, then calls this hook and
     /// cancels/drains committed tasks through its separate task owner. Pending
     /// waiters stop and reservations release without a fabricated wire reason.
@@ -382,7 +417,9 @@ impl SessionEngine {
             entry.completion.finish(ConfirmationWaitOutcome::HubStopped);
         }
     }
-    fn confirmation_executor(&self) -> Result<Arc<dyn ConfirmationExecutor>, SessionError> {
+    pub(crate) fn confirmation_executor(
+        &self,
+    ) -> Result<Arc<dyn ConfirmationExecutor>, SessionError> {
         self.options
             .confirmation_executor
             .clone()
@@ -506,6 +543,8 @@ fn billing_disclosure_data(
     // the tier it will really run at and its folder.
     if !body.relay_gate.is_empty() {
         data["relay_roles"] = serde_json::json!(body.relay_gate);
+        data["relay_plan_ack"] =
+            serde_json::json!(crate::proto::core::relay_plan_ack(&body.relay_gate));
     }
     serde_json::to_vec(&data).unwrap_or_default()
 }
@@ -544,6 +583,7 @@ fn closed_message(
         ConfirmationOutcome::Refused => ("refused", 0, String::new()),
         ConfirmationOutcome::Superseded => ("superseded", 0, String::new()),
         ConfirmationOutcome::ParentEnded => ("parent_gone", 0, String::new()),
+        ConfirmationOutcome::TimedOut => ("timed_out", 0, String::new()),
         ConfirmationOutcome::SpawnFailed(error) => (
             "spawn_failed",
             0,
@@ -712,6 +752,13 @@ impl CommittedDecision {
             }
             ConfirmationOutcome::Refused
         };
+        // A relay approval holds one slot only while it is decided; give it back
+        // before the relay (which reserves its own) is told it was approved.
+        if !self.pending.body.request().relay_gate.is_empty() {
+            lock(&self.engine.state)
+                .admission
+                .release_children(&self.pending.admission);
+        }
         self.completion
             .finish(ConfirmationWaitOutcome::Decided(outcome.clone()));
         let effects = self

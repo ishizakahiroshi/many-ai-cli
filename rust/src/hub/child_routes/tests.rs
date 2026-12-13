@@ -531,9 +531,16 @@ async fn a_refused_or_token_only_approval_never_starts_a_child_outside() {
         let started = spawn_in_background(&f, f.parent, &other);
         let pending = pending_confirmation(&f).await;
         decide(&f, pending, approved, dashboard).await;
+        let response = bounded(started).await.unwrap();
+        assert_eq!(response.status, 403, "{approved} {dashboard}");
+        let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(
-            bounded(started).await.unwrap().status,
-            403,
+            json["error"],
+            if approved {
+                "cwd_outside_workspace"
+            } else {
+                "spawn_refused"
+            },
             "{approved} {dashboard}"
         );
     }
@@ -1692,4 +1699,31 @@ async fn a_plan_login_confirmation_cannot_be_raised_to_api_key_billing_with_the_
         ConfirmationOutcome::Approved(_)
     ));
     assert_eq!(bounded(http).await.unwrap().status, 200);
+}
+#[tokio::test]
+async fn a_folder_reached_through_a_link_inside_a_credential_folder_is_refused() {
+    let f = fixture("on", 4).await;
+    let home = f.paths.root().join("home");
+    let keys = f.paths.root().join("elsewhere").join("keys");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(&keys).unwrap();
+    // `~/.claude/.ssh` is a junction to a key folder somewhere else.
+    link_dir(&home.join(".claude").join("linked-keys"), &keys);
+    let response = spawn_in_background(&f, f.parent, &keys).await.unwrap();
+    assert_eq!(response.status, 403);
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_folder_that_contains_a_credential_folder_is_refused() {
+    let f = fixture("on", 4).await;
+    let home = f.paths.root().join("home");
+    let roaming = home.join("AppData").join("Roaming");
+    std::fs::create_dir_all(roaming.join("GitHub CLI")).unwrap();
+    for target in [roaming.clone(), roaming.join("GitHub CLI")] {
+        let response = spawn_in_background(&f, f.parent, &target).await.unwrap();
+        assert_eq!(response.status, 403, "{}", target.display());
+    }
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
 }

@@ -424,11 +424,16 @@ impl OrchestrateCli {
         }
         let timeout = if body.is_none() || status_kind == "close" {
             Duration::from_secs(30)
+        } else if status_kind == "relay-start" {
+            // A relay start waits for a person in the dashboard (the Hub gives up
+            // on its own after this long), so wait a little longer than the Hub.
+            Duration::from_millis(crate::application::relay_program::RELAY_CONFIRM_TIMEOUT_MS)
+                + Duration::from_secs(60)
         } else {
             timeout_value(environment(&self.environment, "MANY_AI_CLI_SPAWN_TIMEOUT"))
         };
         let post = body.is_some();
-        let reply=self.io.exchange(HttpRequest{port,path:format!("/api/sessions/{session}/{suffix}"),token,body,timeout},cancel).await.map_err(|error|match error{RequestError::Timeout if status_kind == "close"=>io::Error::new(io::ErrorKind::TimedOut,"orchestrate close timed out; the child may already be closed; check its state before retrying"),RequestError::Timeout if !post=>io::Error::new(io::ErrorKind::TimedOut,"orchestration HTTP get timed out"),RequestError::Timeout=>io::Error::new(io::ErrorKind::TimedOut,"spawn confirmation pending in Hub: user has not yet decided in browser. DO NOT retry spawn (duplicate request will be rejected). The child will start once approved, and its session ID will be delivered via orchestration notification. Once running, instruct it via `orchestrate send`"),RequestError::Cancelled=>io::Error::new(io::ErrorKind::Interrupted,"orchestration request cancelled"),RequestError::Transport=>io::Error::other("orchestration HTTP request failed")})?;
+        let reply=self.io.exchange(HttpRequest{port,path:format!("/api/sessions/{session}/{suffix}"),token,body,timeout},cancel).await.map_err(|error|match error{RequestError::Timeout if status_kind == "close"=>io::Error::new(io::ErrorKind::TimedOut,"orchestrate close timed out; the child may already be closed; check its state before retrying"),RequestError::Timeout if !post=>io::Error::new(io::ErrorKind::TimedOut,"orchestration HTTP get timed out"),RequestError::Timeout if status_kind == "relay-start"=>io::Error::new(io::ErrorKind::TimedOut,"relay start: the confirmation in the dashboard did not finish in time and the relay was NOT started. Ask the person to be at the dashboard, then start the relay again"),RequestError::Timeout=>io::Error::new(io::ErrorKind::TimedOut,"spawn confirmation pending in Hub: user has not yet decided in browser. DO NOT retry spawn (duplicate request will be rejected). The child will start once approved, and its session ID will be delivered via orchestration notification. Once running, instruct it via `orchestrate send`"),RequestError::Cancelled=>io::Error::new(io::ErrorKind::Interrupted,"orchestration request cancelled"),RequestError::Transport=>io::Error::other("orchestration HTTP request failed")})?;
         let result = crate::proto::decode_wire::<ChildReply>(&reply.body)
             .map_err(|_| error(format!("parse response (status {})", reply.status)))?;
         if reply.status != 200 || !result.ok {

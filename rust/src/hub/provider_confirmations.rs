@@ -581,6 +581,11 @@ fn mark_args(values: &[String]) -> Vec<bool> {
     }
     marks
 }
+/// Whether any argument of a launch definition approves everything on its own.
+/// The one function the relay dialog and the provider dialog share.
+pub fn args_bypass(values: &[String]) -> bool {
+    mark_args(values).iter().any(|marked| *marked)
+}
 /// A mode or permission-argument key whose name itself means bypass.
 fn name_means_bypass(name: &str) -> bool {
     let name = name.to_ascii_lowercase();

@@ -144,7 +144,41 @@ const HOME_SECRET_FOLDERS: &[&str] = &[
     ".cursor",
     ".copilot",
     "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/gcloud",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Microsoft/Edge",
+    "AppData/Roaming/Mozilla",
+    ".mozilla",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Firefox",
+    ".config/gcloud",
 ];
+/// Every spelling of the credential folders below `home` that exist: the name
+/// they have, where they really are, and where one level of links inside them
+/// lead (a junction in `~/.claude` that points at a key folder elsewhere).
+fn secret_folder_forms(home: &Path) -> Vec<PathBuf> {
+    let mut forms = Vec::new();
+    for name in HOME_SECRET_FOLDERS {
+        let named = home.join(name);
+        let real = fs::canonicalize(&named).ok();
+        if let Some(real) = real.as_ref()
+            && let Ok(entries) = fs::read_dir(real)
+        {
+            for entry in entries.flatten().take(256) {
+                let path = entry.path();
+                if let Ok(target) = fs::canonicalize(&path)
+                    && !same_folder(&target, &path)
+                    && target.is_dir()
+                {
+                    forms.push(target);
+                }
+            }
+        }
+        forms.extend(real);
+        forms.push(named);
+    }
+    forms
+}
 /// `\\?\C:\x` is `C:\x`; a UNC or device spelling is left as it is.
 fn plain_disk_path(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy().into_owned();
@@ -352,18 +386,18 @@ impl ChildPreparer {
         let parent_broad = cwd_too_broad(&real_base, self.home.as_deref());
         let inside = !parent_broad && within(&real_cwd, &root);
         if let Some(home) = self.home.as_deref().and_then(|h| fs::canonicalize(h).ok()) {
-            for name in HOME_SECRET_FOLDERS {
-                let named = home.join(name);
-                let forms = [fs::canonicalize(&named).ok(), Some(named)];
-                for secret in forms.into_iter().flatten() {
-                    // Both spellings of the requested folder: the one written
-                    // (with its links) and the one it really is.
-                    let hit = within(&real_cwd, &secret) || within(&cwd, &secret);
-                    if hit && (!inside || !within(&real_base, &secret)) {
-                        return Err(refused(
-                            "a credential or settings folder below the home folder is never a child's folder",
-                        ));
-                    }
+            for secret in secret_folder_forms(&home) {
+                // Both spellings of the requested folder: the one written
+                // (with its links) and the one it really is.
+                let hit = within(&real_cwd, &secret) || within(&cwd, &secret);
+                // A folder that contains a credential folder (the roaming
+                // settings folder) reaches it just the same.
+                let contains =
+                    secret.exists() && (within(&secret, &real_cwd) || within(&secret, &cwd));
+                if (hit && (!inside || !within(&real_base, &secret))) || contains {
+                    return Err(refused(
+                        "a credential or settings folder below the home folder is never a child's folder",
+                    ));
                 }
             }
         }
@@ -1125,9 +1159,12 @@ fn relay_approval(request: &ConfirmedChildRequest) -> Result<ChildSpawnResult, S
         VerifiedSpawnOrigin::HumanConfirmation { request, .. } if request.from_ui()
     );
     if !from_dashboard {
-        return Err(SessionError::InvalidRequest(
-            "a relay is approved only from the dashboard".into(),
-        ));
+        return Err(ChildLaunchError::new(
+            403,
+            "relay_needs_dashboard",
+            "a relay is approved only from the dashboard",
+        )
+        .into());
     }
     Ok(ChildSpawnResult {
         id: LiveSessionId(0),

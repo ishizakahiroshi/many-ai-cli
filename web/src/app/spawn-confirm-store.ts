@@ -73,6 +73,8 @@ export interface SpawnConfirmationRecord {
   // AI の指揮役が始めたリレーの確認（子 1 つの起動ではない）。リレーの全ての役を
   // provider・実際に走る権限の段・フォルダと一緒に 1 回で見せる。無ければ通常の確認。
   relayRoles?: RelayRoleView[];
+  // Hub が役の一覧から出した指紋。承認はこれを返したときだけ通る。
+  relayPlanAck?: string;
 }
 
 // リレーの確認に載る 1 つの役。dangerous は権限の段が full の役（見た目で目立たせる）。
@@ -82,6 +84,8 @@ export interface RelayRoleView {
   tier: string;
   folder: string;
   dangerous: boolean;
+  runsIn: string;
+  ownArgs: boolean;
 }
 
 // Hub が確認の `data`（base64 の JSON）の relay_roles に載せるリレーの全ての役。
@@ -104,6 +108,8 @@ export function relayRolesFromMessageData(data: unknown): RelayRoleView[] {
     tier: text(r?.tier, 20),
     folder: text(r?.folder, 1024),
     dangerous: r?.dangerous === true,
+    runsIn: text(r?.runs_in, 1200),
+    ownArgs: r?.own_args === true,
   })).filter((r: RelayRoleView) => r.role);
 }
 
@@ -463,7 +469,26 @@ export function recordFromMessage(m: any): SpawnConfirmationRecord {
     approval: approvalsFromMessage(m?.spawn_child_approval),
     billing: billingFromMessageData(m?.data),
     relayRoles: relayRolesFromMessageData(m?.data),
+    relayPlanAck: relayPlanAckFromMessageData(m?.data),
   };
+}
+
+// リレーの確認の `data` にある指紋。無い・壊れていれば空。
+export function relayPlanAckFromMessageData(data: unknown): string {
+  if (typeof data !== 'string' || !data || data.length > 65536) return '';
+  try {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const ack = JSON.parse(new TextDecoder().decode(bytes))?.relay_plan_ack;
+    return typeof ack === 'string' && /^[0-9a-f]{64}$/.test(ack) ? ack : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+// リレーの確認なのに役の一覧か指紋を読めない。通常の確認として描いてはいけない
+//（承認すると別の確認として通るため）。拒否だけを許す。
+export function relayConfirmationUnreadable(record: { role: string; relayRoles?: RelayRoleView[]; relayPlanAck?: string }): boolean {
+  return record.role === 'relay' && (!(record.relayRoles?.length) || !record.relayPlanAck);
 }
 
 // Hub が払い方を理由に承認を断った応答か。払い方の固定文（Hub の BillingError と

@@ -10,6 +10,8 @@ import {
   selectOldestPendingConfirmationFor,
   approvalForSelection,
   relayRolesFromMessageData,
+  relayPlanAckFromMessageData,
+  relayConfirmationUnreadable,
   childPermissionPreviewFor,
   recordFromMessage,
   setLaunchOptionChoices,
@@ -585,5 +587,26 @@ describe('relay confirmation roles', () => {
     expect(relayRolesFromMessageData(encode({ version: 1 }))).toEqual([]);
     expect(relayRolesFromMessageData('not base64!')).toEqual([]);
     expect(relayRolesFromMessageData(undefined)).toEqual([]);
+  });
+});
+
+describe('a relay confirmation is never shown as an ordinary one', () => {
+  const encode = (value: unknown): string => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
+  const ack = 'a'.repeat(64);
+  const roles = [{ role: 'implementation', provider: 'codex', tier: 'bounded', folder: '/work/repo', dangerous: false }];
+  test('the plan fingerprint is read, and only a well formed one', () => {
+    expect(relayPlanAckFromMessageData(encode({ relay_roles: roles, relay_plan_ack: ack }))).toBe(ack);
+    expect(relayPlanAckFromMessageData(encode({ relay_roles: roles, relay_plan_ack: 'short' }))).toBe('');
+    expect(relayPlanAckFromMessageData('not base64!')).toBe('');
+  });
+  test('a relay whose roles or fingerprint cannot be read is unreadable (deny only)', () => {
+    const view = relayRolesFromMessageData(encode({ relay_roles: roles }));
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: view, relayPlanAck: ack })).toBe(false);
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: [], relayPlanAck: ack })).toBe(true);
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: view, relayPlanAck: '' })).toBe(true);
+    // The oversized data path: nothing is read, and it is still a relay.
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: relayRolesFromMessageData('A'.repeat(70000)), relayPlanAck: '' })).toBe(true);
+    // An ordinary spawn confirmation is not affected.
+    expect(relayConfirmationUnreadable({ role: 'review', relayRoles: [], relayPlanAck: '' })).toBe(false);
   });
 });

@@ -228,7 +228,7 @@ enum RelayApproval {
     Plan(Vec<RelayRoleDisclosure>),
 }
 /// A relay start nobody answers in this long is refused.
-const RELAY_CONFIRM_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+pub(crate) const RELAY_CONFIRM_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 pub struct RelayGuard {
     cancel: TaskCancellation,
     join: Option<tokio::task::JoinHandle<()>>,
@@ -697,6 +697,18 @@ impl RelayProgram {
                     cfg.orchestration.max_depth
                 ),
             ));
+        }
+        // The folders a relay runs in meet the same refusals as a spawn-child.
+        self.refuse_relay_folder(&core, &parent.snapshot, Path::new(&parent.snapshot.cwd))?;
+        if request.mode == "worktree" {
+            if let Some(repository) = repository_around(Path::new(&parent.snapshot.cwd)) {
+                self.refuse_relay_folder(&core, &parent.snapshot, &repository)?;
+            }
+            self.refuse_relay_folder(
+                &core,
+                &parent.snapshot,
+                &RelayGit::root(Path::new(&parent.snapshot.cwd), &cfg.orchestration),
+            )?;
         }
         // A relay an AI conductor starts is shown to a person first, once, as
         // the whole plan; the children then start without asking again, but only
@@ -1256,6 +1268,7 @@ impl RelayProgram {
             .ok_or_else(RelayError::parent)?;
         let role_settings = run.file.roles.get(role).cloned().unwrap_or_default();
         self.check_approved_child(run, role, &role_settings)?;
+        self.refuse_relay_folder(&core, &parent.snapshot, Path::new(&run.file.child_cwd))?;
         let extra_admission = if replace.is_none()
             && (role == STRONG
                 || !core.admission_matches(&run.admission, parent.binding.session, 1))
@@ -1500,14 +1513,14 @@ fn start_needs_a_person(
 /// Whether `spawn_confirm_mode` asks for a confirmation of these roles.
 fn confirmations_apply(roles: &BTreeMap<String, Role>, cfg: &config::OrchestrationConfig) -> bool {
     match config::effective_spawn_confirm_mode(&cfg.spawn_confirm_mode) {
-            "off" => false,
-            "providers" => roles.values().any(|role| {
-                cfg.spawn_confirm_providers
-                    .iter()
-                    .any(|name| name.trim().eq_ignore_ascii_case(role.provider.trim()))
-            }),
-            _ => true,
-        }
+        "off" => false,
+        "providers" => roles.values().any(|role| {
+            cfg.spawn_confirm_providers
+                .iter()
+                .any(|name| name.trim().eq_ignore_ascii_case(role.provider.trim()))
+        }),
+        _ => true,
+    }
 }
 impl RelayProgram {
     /// Puts the plan up on the dashboard (through the same confirmation the
@@ -1530,6 +1543,19 @@ impl RelayProgram {
         } else {
             parent_cwd.clone()
         };
+        let repository = repository_around(Path::new(&parent_cwd));
+        let runs_in = if mode == "worktree" {
+            format!(
+                "a new worktree of the repository at {}, made under {folder}",
+                repository
+                    .as_deref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| parent_cwd.clone())
+            )
+        } else {
+            format!("{parent_cwd} itself (no worktree)")
+        };
+        let providers = self.deps.orchestration.child_providers();
         let mut listed = Vec::new();
         for role in [IMPLEMENTATION, REVIEW, STRONG] {
             let Some(settings) = roles.get(role) else {
@@ -1546,7 +1572,12 @@ impl RelayProgram {
             listed.push(RelayRoleDisclosure {
                 role: role.into(),
                 provider: settings.provider.clone(),
-                dangerous: tier == config::PERMISSION_PRESET_FULL,
+                dangerous: tier == config::PERMISSION_PRESET_FULL
+                    || providers.launch_bypass(&settings.provider),
+                own_args: crate::orchestration::child_options::is_registered_child_provider(
+                    &settings.provider,
+                ),
+                runs_in: runs_in.clone(),
                 tier,
                 folder: folder.clone(),
             });
@@ -1582,6 +1613,13 @@ impl RelayProgram {
             RelayError::from(crate::orchestration::child_launch::admission_error(error))
         })?;
         self.effects(registration.effects).await?;
+        // However this wait ends (a timeout, a cancel, or the caller going away),
+        // the confirmation must not stay on the dashboard holding a slot.
+        let mut withdraw = WithdrawOnDrop {
+            core: core.clone(),
+            sink: self.deps.effects.clone(),
+            id: Some(registration.pending.id.clone()),
+        };
         let timeout = Duration::from_millis(
             self.confirm_timeout_ms
                 .load(std::sync::atomic::Ordering::Relaxed),
@@ -1591,6 +1629,9 @@ impl RelayProgram {
             registration.waiter.wait(HttpWaitCancellation::default()),
         )
         .await;
+        if matches!(waited, Ok(ConfirmationWaitOutcome::Decided(_))) {
+            withdraw.id = None;
+        }
         match waited {
             Err(_) => Err(RelayError::new(
                 408,
@@ -1629,7 +1670,10 @@ impl RelayProgram {
         role: &str,
         settings: &Role,
     ) -> Result<(), RelayError> {
-        let approved_roles = match lock(&self.approvals).get(&run.file.orchestration_id).cloned() {
+        let approved_roles = match lock(&self.approvals)
+            .get(&run.file.orchestration_id)
+            .cloned()
+        {
             Some(RelayApproval::Person) => return Ok(()),
             Some(RelayApproval::Plan(list)) => list,
             // Nothing the Hub holds: a restart dropped it (or `relay.json` was
@@ -1740,4 +1784,54 @@ fn validate_roles(
         })?;
     }
     Ok(roles)
+}
+/// Withdraws a relay confirmation that is still pending when the wait ends
+/// without an answer (timeout, cancel, dropped request).
+struct WithdrawOnDrop {
+    core: Arc<SessionEngine>,
+    sink: Weak<dyn CoreEffectSink>,
+    id: Option<SpawnConfirmationId>,
+}
+impl Drop for WithdrawOnDrop {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        let effects = self.core.withdraw_confirmation(&id);
+        if let Some(sink) = self.sink.upgrade()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = sink.apply(effects).await;
+            });
+        }
+    }
+}
+/// The nearest folder at or above `path` that holds a `.git` entry.
+fn repository_around(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+impl RelayProgram {
+    /// The folder refusals a spawn-child applies (home or a drive root, a
+    /// credential folder, a share or device path), applied to a relay folder.
+    /// A folder that does not exist yet is judged by its nearest existing
+    /// ancestor, and a worktree is never made in a repository that is itself
+    /// home or a drive root.
+    fn refuse_relay_folder(
+        &self,
+        core: &SessionEngine,
+        snapshot: &SessionSnapshot,
+        folder: &Path,
+    ) -> Result<(), RelayError> {
+        let Some(existing) = folder.ancestors().find(|ancestor| ancestor.exists()) else {
+            return Ok(());
+        };
+        let executor = core.confirmation_executor()?;
+        executor
+            .child_folder(snapshot, &existing.to_string_lossy())
+            .map(|_| ())
+            .map_err(RelayError::from)
+    }
 }

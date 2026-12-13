@@ -2671,6 +2671,20 @@ async fn answer_relay_confirmation(
     approved: bool,
     dashboard: bool,
 ) -> Vec<RelayRoleDisclosure> {
+    answer_with_ack(f, approved, dashboard, |listed| {
+        Some(proto::core::relay_plan_ack(listed))
+    })
+    .await
+    .unwrap()
+}
+/// Answers the pending relay confirmation, echoing whatever fingerprint `ack`
+/// makes of the plan shown; the Hub may refuse the answer itself.
+async fn answer_with_ack(
+    f: &Fixture,
+    approved: bool,
+    dashboard: bool,
+    ack: impl FnOnce(&[RelayRoleDisclosure]) -> Option<String>,
+) -> Result<Vec<RelayRoleDisclosure>, SessionError> {
     let pending = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(p) = f.core.pending().into_iter().next() {
@@ -2688,22 +2702,19 @@ async fn answer_relay_confirmation(
             f.core.auth_epoch(),
         )));
     }
-    let decision = f
-        .core
-        .clone()
-        .accept_decision(
-            SpawnConfirmationResponse {
-                confirmation_id: pending.id,
-                approved,
-                ..Default::default()
-            },
-            proof,
-            Timestamp::now(),
-        )
-        .unwrap();
+    let decision = f.core.clone().accept_decision(
+        SpawnConfirmationResponse {
+            confirmation_id: pending.id,
+            approved,
+            relay_plan_ack: ack(&listed),
+            ..Default::default()
+        },
+        proof,
+        Timestamp::now(),
+    )?;
     let future = decision.run(TaskCancellation::default()).unwrap();
     tokio::spawn(future).await.unwrap();
-    listed
+    Ok(listed)
 }
 fn start_in_background(
     f: &Fixture,
@@ -2765,6 +2776,12 @@ async fn a_relay_nobody_answers_does_not_start() {
         (408, "relay_confirmation_timeout")
     );
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+    // The card leaves the dashboard and gives its slot back.
+    assert!(f.core.pending().is_empty());
+    assert!(
+        f.program.reserve(f.parent.session, 8).is_ok(),
+        "the confirmation slot was not released"
+    );
     assert!(f.program.list(f.parent.session).unwrap().is_empty());
 }
 #[tokio::test]
@@ -2772,7 +2789,11 @@ async fn an_approval_without_the_dashboards_proof_does_not_start_a_relay() {
     let f = fixture(8).await;
     let started = start_in_background(&f, "token-only");
     answer_relay_confirmation(&f, true, false).await;
-    assert!(started.await.unwrap().is_err());
+    let error = started.await.unwrap().err().unwrap();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "relay_needs_dashboard")
+    );
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
@@ -2799,6 +2820,7 @@ async fn a_child_outside_what_was_approved_is_refused() {
         tier: tier.into(),
         folder: folder.into(),
         dangerous: tier == "full",
+        ..Default::default()
     };
     let settings = |provider: &str, preset: &str| Role {
         provider: provider.into(),
@@ -3002,4 +3024,46 @@ fn relay_refuses_an_acp_provider_as_a_role() {
         );
         assert_eq!(error.detail, reason, "{id}");
     }
+}
+#[tokio::test]
+async fn an_approval_that_does_not_carry_the_displayed_plan_is_refused() {
+    for ack in [None, Some("0".repeat(64))] {
+        let f = fixture(8).await;
+        let started = start_in_background(&f, "no-ack");
+        let answered = answer_with_ack(&f, true, true, |_| ack).await;
+        assert!(
+            matches!(&answered, Err(SessionError::InvalidRequest(d)) if d.starts_with("relay_plan_mismatch")),
+            "{answered:?}"
+        );
+        // Still pending: the right answer then starts it.
+        answer_relay_confirmation(&f, true, true).await;
+        started.await.unwrap().unwrap();
+    }
+}
+#[tokio::test]
+async fn a_relay_without_a_hub_held_approval_is_refused_and_resume_asks_again() {
+    let f = fixture(8).await;
+    let cwd = f.paths.root().to_string_lossy().into_owned();
+    let run = Run::new(
+        RelayFile {
+            orchestration_id: "after-restart".into(),
+            child_cwd: cwd,
+            ..Default::default()
+        },
+        Timestamp::now(),
+    );
+    let settings = Role {
+        provider: "codex".into(),
+        permission_preset: "bounded".into(),
+        ..Default::default()
+    };
+    // Nothing is held for it (a restart, or an edited relay.json): not "no limit".
+    let error = f
+        .program
+        .check_approved_child(&run, "implementation", &settings)
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (503, "relay_approval_required")
+    );
 }
