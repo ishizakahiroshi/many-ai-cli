@@ -2164,8 +2164,9 @@ fn tailscale_config() -> Config {
     cfg
 }
 /// This machine's own tailnet address, for the "came back from here" case.
-const THIS_MACHINE: [std::net::IpAddr; 1] =
-    [std::net::IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 9))];
+const THIS_MACHINE: [std::net::IpAddr; 1] = [std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+    198, 51, 100, 9,
+))];
 
 #[test]
 fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https() {
