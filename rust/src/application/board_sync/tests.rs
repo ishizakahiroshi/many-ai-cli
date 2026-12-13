@@ -1227,6 +1227,28 @@ fn audit_c8_work_title_hides_a_secret_before_cutting_and_links_use_the_outbound_
 }
 
 #[test]
+fn audit_c7_review_long_hex_passes_the_mask_only_as_a_commit_page_id() {
+    let hex64 = "0a1b2c3d4e5f6071".repeat(4);
+    let hex40 = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+    for word in ["commit", "commits", "tree", "blob"] {
+        let url = format!("https://github.com/example/repo/{word}/{hex64}");
+        assert!(https_ok(&url), "{url}");
+    }
+    assert!(https_ok(&format!(
+        "https://github.com/example/repo/commit/{hex40}"
+    )));
+    // The same digits in any other place may be a key, and the outbound mask
+    // still decides.
+    for url in [
+        format!("https://github.com/example/repo/pull/{hex64}"),
+        format!("https://github.com/example/{hex64}/commit/abc1234"),
+        format!("https://github.com/example/repo/{hex64}"),
+    ] {
+        assert!(!https_ok(&url), "{url}");
+    }
+}
+
+#[test]
 fn work_titles_are_one_clean_line_with_the_first_sentence() {
     assert_eq!(
         first_sentence("看板を直しました。変更: a.rs。"),

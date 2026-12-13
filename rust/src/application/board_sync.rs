@@ -674,13 +674,24 @@ fn link_allowed(url: &reqwest::Url, board_url: Option<&str>, prefixes: &[String]
 }
 
 /// Whether the outbound mask leaves the URL as it is. A full commit hash in
-/// the path (40 or 64 hex digits) is a public page id, not a key, so it is
-/// set aside for the check.
+/// the path (40 or 64 hex digits) right after `commit`, `commits`, `tree` or
+/// `blob` is a public page id, not a key, so it is set aside for the check.
+/// The same digits anywhere else are still checked as a possible key.
 fn outbound_clean(url: &str) -> bool {
-    let probe = url
-        .split('/')
-        .map(|part| {
-            if matches!(part.len(), 40 | 64) && part.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let parts: Vec<&str> = url.split('/').collect();
+    let probe = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let after_commit_word = i > 0
+                && matches!(
+                    parts[i - 1].to_ascii_lowercase().as_str(),
+                    "commit" | "commits" | "tree" | "blob"
+                );
+            if after_commit_word
+                && matches!(part.len(), 40 | 64)
+                && part.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 "x"
             } else {
                 part
