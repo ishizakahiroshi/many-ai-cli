@@ -298,6 +298,26 @@ impl Fixture {
                         }),
                         ..Default::default()
                     },
+                    // A registered AI anyone with the Hub token may start (not
+                    // person-only) that declares a full-access mode.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "synthetic-open".into(),
+                        display_name: "Synthetic Open".into(),
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "synthetic-open-bin".into(),
+                            ..Default::default()
+                        }),
+                        permissions: Some(crate::proto::provider::PermissionsDefinition {
+                            modes: std::collections::BTreeMap::from([(
+                                "bypassPermissions".into(),
+                                vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                            )]),
+                            choices: vec!["default".into(), "bypassPermissions".into()],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
                     // Its definition passes a flag that approves every tool call.
                     crate::proto::provider::Definition {
                         schema_version: 1,
@@ -1443,4 +1463,44 @@ async fn a_registered_ai_cannot_reach_an_auto_approve_flag_through_another_mode_
     assert_eq!(error.status, 400);
     assert_eq!(error.code, "bad_request");
     assert!(f.capture.requests.lock().unwrap().is_empty());
+}
+
+/// The body's own `risk_confirmed` is not a confirmation: only a start that
+/// carries the signed-in dashboard's proof (whose screen asked the person)
+/// counts. A caller holding just the Hub token cannot declare it away.
+#[tokio::test]
+async fn a_token_only_start_cannot_declare_its_own_risk_confirmation() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request = |provider: &str, mode: &str| -> OrdinarySpawnRequest {
+        let json = serde_json::json!({
+            "provider": provider,
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+            "permission_mode": mode,
+            "risk_confirmed": true,
+        });
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    // A registered AI's full-access mode, and a built-in's.
+    for (provider, mode) in [
+        ("synthetic-open", "bypassPermissions"),
+        ("claude", "bypassPermissions"),
+    ] {
+        let error = f
+            .spawn_with(request(provider, mode), false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.code),
+            (400, "risk_confirmation_required"),
+            "{provider}"
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // The dashboard's proof carries the person's confirmation through.
+    f.spawn_with(request("synthetic-open", "bypassPermissions"), true)
+        .await
+        .unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
 }

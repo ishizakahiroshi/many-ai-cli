@@ -261,6 +261,12 @@ impl OrdinarySpawnService {
         now: Timestamp,
         offset: i32,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
+        // Only the signed-in dashboard confirms a risk, by asking the person
+        // first. A caller holding just the Hub token (a session's AI has one)
+        // cannot declare its own confirmation in the body.
+        if !from_ui {
+            body.risk_confirmed = false;
+        }
         if body.orchestration && self.orchestration.is_none() {
             return Err(unavailable("conductor launch composition is unavailable"));
         }
@@ -461,6 +467,11 @@ impl OrdinarySpawnService {
             }
             if bounded || body.ask_for_approval.is_empty() {
                 body.ask_for_approval = preset.ask_for_approval;
+            }
+            // The bounded tier is itself the limit the person accepted; a
+            // request cannot declare any other confirmation on its own.
+            if bounded {
+                body.risk_confirmed = true;
             }
             grants = InternalSpawnGrants::from_config(preset.allowed_tools);
         }

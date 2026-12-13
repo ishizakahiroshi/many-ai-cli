@@ -540,3 +540,74 @@ async fn ask_to_reattach(
         // A reattachment holds the persistence order until it is dropped.
         .map(|reattached| reattached.binding)
 }
+
+/// A connected session is not "live" for a second wrapper that claims its
+/// number: that would either pass the gate and be renumbered into a duplicate
+/// (a person-only session minted without the dashboard's start) or be refused.
+/// The same process coming back is still accepted.
+#[tokio::test]
+async fn a_second_wrapper_cannot_claim_a_connected_human_only_session_number() {
+    let _guard = declared::install_test_registry(registry());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("trial")).unwrap();
+    let starts = Arc::new(Starts::default());
+    let core = engine_over(root.path(), starts.clone());
+    let live = start_and_register(&core, &starts, 4320).await;
+    let started_at = core.snapshot(live.session).unwrap().started_at;
+    let before = core.snapshots().len();
+    let stranger = ask_to_reattach(&core, live.session.0, &started_at, 4321).await;
+    assert!(
+        matches!(&stranger, Err(SessionError::InvalidRequest(m)) if m == declared::HUMAN_ONLY_DASHBOARD),
+        "another process must not take (or be renumbered from) a connected session"
+    );
+    assert_eq!(core.snapshots().len(), before, "no duplicate session");
+    let same = ask_to_reattach(&core, live.session.0, &started_at, 4320).await;
+    assert!(same.is_ok(), "{:?}", same.err());
+}
+
+/// Dismissing a connected person-only session ends its recorded launch and
+/// marks it dismissed, so the number cannot be re-attached afterwards (with no
+/// Hub restart in between either).
+#[tokio::test]
+async fn a_dismissed_human_only_session_cannot_be_reattached() {
+    let _guard = declared::install_test_registry(registry());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("trial")).unwrap();
+    let starts = Arc::new(Starts::default());
+    let core = engine_over(root.path(), starts.clone());
+    let live = start_and_register(&core, &starts, 4330).await;
+    let started_at = core.snapshot(live.session).unwrap().started_at;
+    core.dismiss(live.session, now()).unwrap();
+    let again = ask_to_reattach(&core, live.session.0, &started_at, 4330).await;
+    assert!(again.is_err(), "a dismissed session must not come back");
+    assert!(core.snapshot(live.session).is_none());
+    // Nor after a restart: the recorded launch went with the dismissal.
+    let restarted = engine_over(root.path(), Arc::new(Starts::default()));
+    let after = ask_to_reattach(&restarted, live.session.0, &started_at, 4331).await;
+    assert!(after.is_err());
+}
+
+/// A launch row written for a registration that then fails is taken back.
+#[test]
+fn a_recorded_launch_is_taken_back_unless_the_registration_goes_through() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("trial")).unwrap();
+    let paths = RuntimePaths::trial(
+        &root.path().join("trial"),
+        49694,
+        &root.path().join("installed"),
+    )
+    .unwrap();
+    let index: Arc<dyn SessionRecordIndex> =
+        Arc::new(crate::orchestration::handoff::HandoffStore::new(paths));
+    for (kept, number) in [(false, 11), (true, 12)] {
+        index.save_launch("20261214", number, PERSON).unwrap();
+        drop(crate::terminal::session::lifecycle::LaunchRow {
+            index: index.clone(),
+            day: "20261214".into(),
+            number,
+            kept,
+        });
+        assert_eq!(index.launch_recorded("20261214", number, PERSON), kept);
+    }
+}
