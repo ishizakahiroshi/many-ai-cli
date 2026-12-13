@@ -119,6 +119,16 @@ pub struct RelayFile {
     )]
     pub held_input: BTreeMap<String, String>,
     pub child_cwd: String,
+    /// What a person approved in the dashboard when an AI conductor started
+    /// this relay: every role with its provider, the tier it may run at and its
+    /// folder. A child outside this list is refused. Empty for a relay a person
+    /// started from the dashboard (the relay dialog was the approval).
+    #[serde(
+        default,
+        deserialize_with = "wire::null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub approved_roles: Vec<crate::proto::core::RelayRoleDisclosure>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub implementation_label: String,
     pub implementation_session_id: i64,

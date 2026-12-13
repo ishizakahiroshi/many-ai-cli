@@ -117,7 +117,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     compare_form(a) == compare_form(b)
 }
 /// Whether `path` is `root` or lies below it, compared by whole components.
-fn within(path: &Path, root: &Path) -> bool {
+pub(crate) fn within(path: &Path, root: &Path) -> bool {
     let path = compare_form(path);
     let root = compare_form(root);
     let root = root.trim_end_matches(['\\', '/']);
@@ -196,6 +196,15 @@ pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     .any(|path| text.eq_ignore_ascii_case(path))
 }
 
+/// Where a requested child folder lies, resolved (see ChildPreparer::plan_cwd).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildFolder {
+    Inside(PathBuf),
+    Outside {
+        canonical: PathBuf,
+        parent_broad: bool,
+    },
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildPreparation {
     pub orchestration: OrchestrationId,
@@ -297,32 +306,40 @@ impl ChildPreparer {
         }
         Ok(cwd)
     }
-    /// The folder a child that no person placed may start in: the parent
-    /// session's own folder or the Git repository around it, never a sibling
-    /// project or a credential folder next to it (C26). Links are resolved on
-    /// both sides, so a link inside the workspace cannot lead out of it. The
-    /// workspace root is the Git root only when that root is itself not a
-    /// broad folder (a home directory that happens to be a repository).
-    pub fn confine_cwd(
+    /// Where a requested child folder lies: inside the parent's workspace
+    /// (the folder, or the Git repository around it), or outside it. Links are
+    /// resolved on both sides, so a link inside the workspace cannot lead out
+    /// of it. The workspace root is the Git root only when that root is not a
+    /// broad folder (a home directory that happens to be a repository), and a
+    /// parent running in a broad folder has no workspace at all.
+    ///
+    /// Refused whatever approval follows: a network share or device path, home
+    /// or a system root as the folder itself, and a credential folder below
+    /// home or anything in one, compared by the name it has and by where it
+    /// really is. (A parent already working inside such a folder may use it.)
+    pub fn plan_cwd(
         &self,
         parent: &SessionSnapshot,
         requested: &str,
-    ) -> Result<PathBuf, ChildLaunchError> {
+    ) -> Result<ChildFolder, ChildLaunchError> {
         let cwd = self.resolve_cwd(parent, requested)?;
         let base = if parent.cwd.is_empty() {
             self.hub_cwd.clone()
         } else {
             PathBuf::from(&parent.cwd)
         };
-        let outside = || {
-            ChildLaunchError::new(
-                403,
-                "cwd_outside_workspace",
-                "cwd must be inside the parent session's folder or its Git repository",
-            )
-        };
-        let real_cwd = fs::canonicalize(&cwd).map_err(|_| outside())?;
-        let real_base = fs::canonicalize(&base).map_err(|_| outside())?;
+        let refused = |detail: &str| ChildLaunchError::new(403, "cwd_outside_workspace", detail);
+        let unreadable = || refused("the folder could not be resolved");
+        let real_cwd = fs::canonicalize(&cwd).map_err(|_| unreadable())?;
+        let real_base = fs::canonicalize(&base).map_err(|_| unreadable())?;
+        let canonical = plain_disk_path(real_cwd.clone());
+        // A link can lead to a share or a device: judge where the folder is.
+        if crate::files::scope::local_spelling(&canonical.to_string_lossy()).is_err() {
+            return Err(refused("network share and device paths are not opened"));
+        }
+        if cwd_too_broad(&canonical, self.home.as_deref()) {
+            return Err(refused("cwd is too broad (system root or home root)"));
+        }
         let mut root = real_base.clone();
         for ancestor in real_base.ancestors() {
             if ancestor.join(".git").exists() {
@@ -332,36 +349,76 @@ impl ChildPreparer {
                 break;
             }
         }
-        // A parent working in a broad folder (the home directory itself) has no
-        // workspace to be confined to: it may start a child only in its own folder.
-        if cwd_too_broad(&real_base, self.home.as_deref()) && !requested.trim().is_empty() {
-            return Err(ChildLaunchError::new(
-                403,
-                "cwd_outside_workspace",
-                "the parent session runs in a folder too broad to confine a child to (a system root or the home folder); start the conductor in the project folder",
-            ));
-        }
-        // Credential and settings folders below the home directory are never a
-        // child's folder, even when the parent works right above them.
-        // Each folder is compared by the name it has under home and by where it
-        // really is (`~/.claude` may be a link to another disk).
+        let parent_broad = cwd_too_broad(&real_base, self.home.as_deref());
+        let inside = !parent_broad && within(&real_cwd, &root);
         if let Some(home) = self.home.as_deref().and_then(|h| fs::canonicalize(h).ok()) {
             for name in HOME_SECRET_FOLDERS {
                 let named = home.join(name);
                 let forms = [fs::canonicalize(&named).ok(), Some(named)];
                 for secret in forms.into_iter().flatten() {
-                    if within(&real_cwd, &secret) && !within(&real_base, &secret) {
-                        return Err(outside());
+                    // Both spellings of the requested folder: the one written
+                    // (with its links) and the one it really is.
+                    let hit = within(&real_cwd, &secret) || within(&cwd, &secret);
+                    if hit && (!inside || !within(&real_base, &secret)) {
+                        return Err(refused(
+                            "a credential or settings folder below the home folder is never a child's folder",
+                        ));
                     }
                 }
             }
         }
-        if within(&real_cwd, &root) {
-            // The folder that was checked, with links resolved: a link in the
-            // middle cannot be pointed elsewhere between the check and the launch.
-            Ok(plain_disk_path(real_cwd))
+        if inside {
+            Ok(ChildFolder::Inside(canonical))
         } else {
-            Err(outside())
+            Ok(ChildFolder::Outside {
+                canonical,
+                parent_broad,
+            })
+        }
+    }
+    /// The folder a child that no person confirmed may start in: inside the
+    /// parent's workspace (C26), as a resolved path (a link in the middle
+    /// cannot be pointed elsewhere between the check and the launch).
+    pub fn confine_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<PathBuf, ChildLaunchError> {
+        match self.plan_cwd(parent, requested)? {
+            ChildFolder::Inside(path) => Ok(path),
+            ChildFolder::Outside { parent_broad, .. } => Err(ChildLaunchError::new(
+                403,
+                "cwd_outside_workspace",
+                if parent_broad {
+                    "the parent session runs in a folder too broad to confine a child to (a system root or the home folder); start the conductor in the project folder, or ask for the project folder as the child's cwd and approve it in the dashboard"
+                } else {
+                    "cwd must be inside the parent session's folder or its Git repository, unless a person approves that folder in the dashboard"
+                },
+            )),
+        }
+    }
+    /// The folder a person approved in the dashboard (the dialog showed the
+    /// resolved path, which the request carries). It must still be that very
+    /// folder at launch, and still pass every refusal in [`Self::plan_cwd`].
+    pub fn approved_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        approved: &str,
+    ) -> Result<PathBuf, ChildLaunchError> {
+        match self.plan_cwd(parent, approved)? {
+            // Inside the parent's workspace needs no approval.
+            ChildFolder::Inside(path) => Ok(path),
+            ChildFolder::Outside { canonical, .. } => {
+                if compare_form(&canonical) == compare_form(Path::new(approved.trim())) {
+                    Ok(canonical)
+                } else {
+                    Err(ChildLaunchError::new(
+                        403,
+                        "cwd_changed",
+                        "the folder is no longer the one that was approved",
+                    ))
+                }
+            }
         }
     }
     /// mark_conductor is deliberately between board creation and worktree I/O,
@@ -749,7 +806,15 @@ impl ChildLaunchExecutor {
             let body = if matches!(resolved.origin(), VerifiedSpawnOrigin::HumanUi(_)) {
                 body
             } else {
-                let checked = self.preparation.confine_cwd(&parent, &body.cwd)?;
+                // A person who approved from the dashboard saw the resolved
+                // folder; it may be outside the parent's workspace, and it is
+                // launched only if it is still that folder.
+                let checked = match resolved.origin() {
+                    VerifiedSpawnOrigin::HumanConfirmation { request, .. } if request.from_ui() => {
+                        self.preparation.approved_cwd(&parent, &body.cwd)?
+                    }
+                    _ => self.preparation.confine_cwd(&parent, &body.cwd)?,
+                };
                 confined = ChildSpawnRequest {
                     cwd: checked.to_string_lossy().into_owned(),
                     ..body.clone()
@@ -1052,6 +1117,25 @@ impl ChildLaunchExecutor {
         }
     }
 }
+/// The approval of a relay start is not a child to launch: it counts only when
+/// it came through the dashboard (`VerifiedUiOrigin`), and it launches nothing.
+fn relay_approval(request: &ConfirmedChildRequest) -> Result<ChildSpawnResult, SessionError> {
+    let from_dashboard = matches!(
+        request.body.origin(),
+        VerifiedSpawnOrigin::HumanConfirmation { request, .. } if request.from_ui()
+    );
+    if !from_dashboard {
+        return Err(SessionError::InvalidRequest(
+            "a relay is approved only from the dashboard".into(),
+        ));
+    }
+    Ok(ChildSpawnResult {
+        id: LiveSessionId(0),
+        board_path: String::new(),
+        cwd: String::new(),
+        worktree_branch: String::new(),
+    })
+}
 impl ConfirmationExecutor for ChildLaunchExecutor {
     fn presentation(&self) -> Result<ConfirmationPresentation, SessionError> {
         Ok(ConfirmationPresentation {
@@ -1093,7 +1177,17 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         request: ConfirmedChildRequest,
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>> {
+        if !request.body.request().relay_gate.is_empty() {
+            return Box::pin(async move { relay_approval(&request) });
+        }
         Box::pin(self.launch(request, cancel))
+    }
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<ChildFolder>, SessionError> {
+        Ok(Some(self.preparation.plan_cwd(parent, requested)?))
     }
     fn record_refusal<'a>(
         &'a self,
@@ -1103,6 +1197,10 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         Box::pin(async move {
             if cancel.token().is_cancelled() {
                 return Err(SessionError::Cancelled);
+            }
+            // A refused relay approval spawned nothing and has no child board.
+            if !pending.body.request().relay_gate.is_empty() {
+                return Ok(());
             }
             let engine = self.engine()?;
             let Some(parent) = engine.details(pending.parent) else {
@@ -1145,6 +1243,9 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<(), SessionError>> {
         Box::pin(async move {
+            if !pending.body.request().relay_gate.is_empty() {
+                return Ok(());
+            }
             let role = &pending.body.request().role;
             let text = match result {
                 Ok(child) => {

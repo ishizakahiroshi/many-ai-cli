@@ -251,10 +251,27 @@ impl ChildHttp {
                 ai_wrote_tier,
             );
         }
-        let body = match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default())
-        {
-            Ok(body) => body,
-            Err(error) => return session_error(error),
+        let mut body =
+            match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default()) {
+                Ok(body) => body,
+                Err(error) => return session_error(error),
+            };
+        // Where the folder lies, for a child nobody has placed: a credential
+        // folder, home or a share is refused here, before any dialog.
+        let outside_folder = if body.origin().is_human() {
+            None
+        } else {
+            match self
+                .executor
+                .child_folder(&parent.snapshot, &body.request().cwd)
+            {
+                Ok(Some(crate::orchestration::child_launch::ChildFolder::Outside {
+                    canonical,
+                    ..
+                })) => Some(canonical),
+                Ok(_) => None,
+                Err(error) => return session_error(error),
+            }
         };
         // A selection that can never launch (an AI CLI without API key billing,
         // a non-headless run, no profile or budget) is refused here, before a
@@ -286,6 +303,18 @@ impl ChildHttp {
                     }
                     _ => true,
                 };
+        if let Some(canonical) = outside_folder {
+            if !confirmation {
+                // Nobody will be shown it: the child stays in the parent's folder.
+                return Response::error(
+                    403,
+                    "cwd_outside_workspace",
+                    "cwd must be inside the parent session's folder or its Git repository; a folder outside it needs the confirmation dialog",
+                );
+            }
+            // The dialog shows this resolved folder, and it is the one launched.
+            body.request_mut().cwd = canonical.to_string_lossy().into_owned();
+        }
         if confirmation {
             if !body.request().force
                 && let Some(error) = crate::orchestration::child_launch::duplicate_role_child(
