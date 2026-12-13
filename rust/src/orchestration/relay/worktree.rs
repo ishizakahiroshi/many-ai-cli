@@ -429,10 +429,13 @@ impl RelayGit {
                 return false;
             }
             let timeout = Duration::from_secs(3);
+            // Case-insensitively: on a case-folding disk the plan path can spell the
+            // link differently from the index (`DOCS/local` for `docs/local`).
+            let tracked_spec = format!(":(icase,literal){spelled}");
             if self
                 .run(
                     root,
-                    &["ls-files", "--error-unmatch", "--", &spelled],
+                    &["ls-files", "--error-unmatch", "--", &tracked_spec],
                     timeout,
                     cancel,
                 )
@@ -2046,6 +2049,53 @@ mod trial_boundary_tests {
         f.git
             .resolve_plan(&f.repo, raw, &TaskCancellation::default())
             .await
+    }
+
+    /// On a case-folding disk a plan path may spell a tracked link in another
+    /// case than the index does; Git's tracked check must still find it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tracked_link_spelled_in_another_case_is_still_tracked() {
+        let f = plan_fixture();
+        let (_, env) = synthetic_git(f._root.path());
+        let mut hash = std::process::Command::new("git");
+        hash.arg("-C")
+            .arg(&f.repo)
+            .args(["hash-object", "-w", "--stdin"]);
+        for (key, value) in &env {
+            match value {
+                Some(value) => hash.env(key, value),
+                None => hash.env_remove(key),
+            };
+        }
+        let mut child = hash
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"target").unwrap();
+        let blob = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        // The index tracks `docs/Shipped` as a link; the disk folder is a
+        // junction spelled `docs/shipped`, and `.gitignore` lists it.
+        run_git(
+            &f.repo,
+            &env,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{},docs/Shipped", blob.trim()),
+            ],
+        );
+        fs::write(f.repo.join(".gitignore"), "docs/local/\ndocs/shipped\n").unwrap();
+        link_dir(&f.repo.join("docs/shipped"), &f.outside);
+        for spelling in [
+            "docs/shipped/plan.md",
+            "DOCS/SHIPPED/plan.md",
+            "Docs/Shipped/plan.md",
+        ] {
+            assert!(plan_of(&f, spelling).await.is_err(), "{spelling}");
+        }
     }
 
     #[tokio::test]

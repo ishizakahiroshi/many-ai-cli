@@ -318,6 +318,42 @@ fn a_child_that_no_person_placed_stays_inside_the_parents_workspace() {
         assert!(preparer.confine_cwd(&parent, &upper).is_ok());
     }
 }
+#[test]
+fn a_parent_working_in_the_home_folder_cannot_start_a_child_in_a_credential_folder() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    for dir in [".ssh", ".many-ai-cli", ".claude", ".config/tool", "project"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let preparer = prep(&paths, root.path());
+    let parent = parent(&home);
+    for secret in [".ssh", ".many-ai-cli", ".claude", ".config/tool", "project"] {
+        let error = preparer.confine_cwd(&parent, secret).unwrap_err();
+        assert!(
+            error.status == 400 || error.code == "cwd_outside_workspace",
+            "{secret}: {error:?}"
+        );
+    }
+    // A parent in a project below home still cannot reach a sibling secret folder.
+    let project = parent_in(&home.join("project"));
+    assert!(preparer.confine_cwd(&project, "../.ssh").is_err());
+}
+fn parent_in(cwd: &Path) -> SessionSnapshot {
+    parent(cwd)
+}
+#[test]
+fn the_checked_folder_is_returned_as_an_absolute_path() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("app/inner")).unwrap();
+    let preparer = prep(&paths, root.path());
+    let checked = preparer
+        .confine_cwd(&parent(&repo.join("app")), "inner")
+        .unwrap();
+    assert!(checked.is_absolute());
+    assert_eq!(checked, repo.join("app").join("inner"));
+}
 #[cfg(unix)]
 #[test]
 fn a_link_inside_the_workspace_cannot_lead_a_child_out_of_it() {

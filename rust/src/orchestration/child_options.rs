@@ -411,13 +411,19 @@ pub fn autonomous_tier_ceiling(cfg: &OrchestrationConfig) -> String {
 /// are dropped except for codex's restrictive values. A registered AI CLI has
 /// no tier table and keeps its own mode handling. A person's later decision in
 /// the confirmation dialog can still raise the tier.
-pub fn confine_autonomous_request(body: &mut ChildSpawnRequest, cfg: &OrchestrationConfig) {
+pub fn confine_autonomous_request(
+    body: &mut ChildSpawnRequest,
+    cfg: &OrchestrationConfig,
+    ai_wrote_tier: bool,
+) {
     if is_registered_child_provider(&body.provider) {
         return;
     }
     let ceiling = autonomous_tier_ceiling(cfg);
     let preset = body.permission_preset.trim();
-    if !preset.is_empty() && tier_rank(preset) > tier_rank(&ceiling) {
+    // Only a tier the AI wrote is lowered; one a person remembered for the role
+    // ("next time too") was filled in by the Hub and is theirs.
+    if ai_wrote_tier && !preset.is_empty() && tier_rank(preset) > tier_rank(&ceiling) {
         body.permission_preset = ceiling;
     }
     drop_widening_modes(body);
@@ -1495,7 +1501,7 @@ mod tests {
             ..Default::default()
         };
         let mut body = asked.clone();
-        confine_autonomous_request(&mut body, &cfg);
+        confine_autonomous_request(&mut body, &cfg, true);
         assert_eq!(body.permission_preset, "bounded");
         assert!(body.permission_mode.is_empty());
         assert!(body.sandbox.is_empty());
@@ -1508,20 +1514,20 @@ mod tests {
             ask_for_approval: "on-request".into(),
             ..Default::default()
         };
-        confine_autonomous_request(&mut careful, &cfg);
+        confine_autonomous_request(&mut careful, &cfg, true);
         assert_eq!(careful.permission_preset, "attended");
         assert_eq!(careful.sandbox, "read-only");
         assert_eq!(careful.ask_for_approval, "on-request");
         // No ceiling configured (full by default): the tier stays, raw modes go.
         cfg.child_permission_default.clear();
         let mut open = asked.clone();
-        confine_autonomous_request(&mut open, &cfg);
+        confine_autonomous_request(&mut open, &cfg, true);
         assert_eq!(open.permission_preset, "full");
         assert!(open.permission_mode.is_empty());
         // `child_full_bypass: false` holds everything to attended.
         cfg.child_full_bypass = Some(false);
         let mut held = asked;
-        confine_autonomous_request(&mut held, &cfg);
+        confine_autonomous_request(&mut held, &cfg, true);
         assert_eq!(held.permission_preset, "attended");
         // A registered AI CLI keeps its own mode handling.
         let mut registered = ChildSpawnRequest {
@@ -1529,7 +1535,20 @@ mod tests {
             permission_mode: "acceptEdits".into(),
             ..Default::default()
         };
-        confine_autonomous_request(&mut registered, &cfg);
+        confine_autonomous_request(&mut registered, &cfg, true);
+        // A tier that was not the AI's own (filled in from what the person
+        // remembered) is not lowered, but the raw modes still go.
+        cfg.child_full_bypass = None;
+        cfg.child_permission_default = "bounded".into();
+        let mut remembered = ChildSpawnRequest {
+            provider: "codex".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            ..Default::default()
+        };
+        confine_autonomous_request(&mut remembered, &cfg, false);
+        assert_eq!(remembered.permission_preset, "full");
+        assert!(remembered.permission_mode.is_empty());
         assert_eq!(registered.permission_mode, "acceptEdits");
     }
 }

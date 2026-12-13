@@ -191,6 +191,9 @@ impl ChildHttp {
             return Response::error(404, "not_found", "parent session not found");
         };
         let requested_provider = body.provider.clone();
+        // Whether the AI itself named a tier, before the Hub fills one in from
+        // what a person remembered for the role.
+        let ai_wrote_tier = !body.permission_preset.trim().is_empty();
         if let Err(error) = self
             .program
             .resolve_child_request(&parent.snapshot, &mut body)
@@ -245,6 +248,7 @@ impl ChildHttp {
             crate::orchestration::child_options::confine_autonomous_request(
                 &mut body,
                 &cfg.orchestration,
+                ai_wrote_tier,
             );
         }
         let body = match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default())
