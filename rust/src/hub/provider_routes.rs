@@ -114,10 +114,10 @@ struct ModelChoice {
 }
 fn model_choice(def: &Definition) -> Option<ModelChoice> {
     if is_builtin(&def.id)
-        || !def
+        || def
             .launch
             .as_ref()
-            .is_some_and(|launch| !launch.model_args.is_empty())
+            .is_none_or(|launch| launch.model_args.is_empty())
     {
         return None;
     }

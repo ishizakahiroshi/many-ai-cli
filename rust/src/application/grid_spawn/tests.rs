@@ -615,11 +615,12 @@ async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
     assert_eq!(auto_result.count, 2);
     let result = service.spawn(body(), &dashboard).await.unwrap();
     assert_eq!(result.count, 2);
-    let requests = capture.requests.lock().unwrap();
-    assert_eq!(requests[0].spec.provider, "fixture-person-auto");
-    assert_eq!(requests[2].spec.provider, "fixture-person");
+    {
+        let requests = capture.requests.lock().unwrap();
+        assert_eq!(requests[0].spec.provider, "fixture-person-auto");
+        assert_eq!(requests[2].spec.provider, "fixture-person");
+    }
     // A shell-only grid never asks about a provider.
-    drop(requests);
     let shells = GridRequest {
         preset: "shell".into(),
         count: 1,
