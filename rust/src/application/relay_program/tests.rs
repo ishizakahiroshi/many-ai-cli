@@ -3125,6 +3125,10 @@ async fn the_confirmation_slot_is_given_back_before_the_relay_reserves_its_own()
 #[tokio::test]
 async fn a_relay_in_the_home_folder_is_refused_before_anything_is_shown() {
     let f = fixture(8).await;
+    // If the refusal were missing this would wait for a dashboard: fail fast instead.
+    f.program
+        .confirm_timeout_ms
+        .store(200, std::sync::atomic::Ordering::Relaxed);
     let home = f.paths.root().join("users").join("home");
     std::fs::create_dir_all(&home).unwrap();
     let parent = f
@@ -3208,4 +3212,33 @@ async fn a_registered_ai_cli_is_shown_as_deciding_its_own_tier_and_dangerous_whe
         );
         let _ = started.await;
     }
+}
+#[tokio::test]
+async fn resume_after_a_restart_asks_the_dashboard_again_and_a_refusal_stops_it() {
+    let f = fixture(8).await;
+    let initial = start(&f, "restart-ask", false, false).await;
+    f.program
+        .stop_relay(
+            f.parent.session,
+            &initial.orchestration_id,
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let handle = lock(&f.program.state).runs[&initial.orchestration_id].clone();
+    handle.lock().await.file.reason = "timeout".into();
+    // A restart drops what the Hub held.
+    lock(&f.program.approvals).clear();
+    let program = f.program.clone();
+    let parent = f.parent.session;
+    let id = initial.orchestration_id.clone();
+    let resumed = tokio::spawn(async move {
+        program
+            .resume_relay(parent, &id, Timestamp::now(), TaskCancellation::default())
+            .await
+    });
+    let listed = answer_relay_confirmation(&f, false, true).await;
+    assert!(!listed.is_empty());
+    let error = resumed.await.unwrap().err().unwrap();
+    assert_eq!((error.status, error.code.as_str()), (403, "relay_refused"));
 }
