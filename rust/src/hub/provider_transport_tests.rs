@@ -688,6 +688,10 @@ fn adding_a_registered_provider_needs_the_dashboards_proof() {
     );
 }
 
+/// Known residual (F1): the "dashboard proof" here is built from a token-only GET
+/// of `/` (which hands out the signed cookie) plus the headers a browser sends, so
+/// this test depends on a Hub-token holder being able to get that cookie. It
+/// shows the proof is checked, not that a token holder cannot forge one.
 /// The whole confirmation, through the router with the headers a browser sends:
 /// a token-only add waits and writes nothing, an approval without the
 /// dashboard's proof is refused, and an approval with it applies the stored
@@ -755,10 +759,13 @@ fn a_token_only_add_waits_until_the_dashboard_approves_it() {
     );
     let listed: Value = serde_json::from_slice(&listed.response.body).unwrap();
     assert_eq!(listed["pending"][0]["summary"]["id"], "fixture-confirmed");
-    assert_eq!(
-        listed["pending"][0]["summary"]["args"][0]["dangerous"],
-        true
-    );
+    let launch_args = listed["pending"][0]["summary"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "launch.args")
+        .unwrap();
+    assert_eq!(launch_args["items"][0]["dangerous"], true);
     // An approval without the dashboard's proof does not count (the cookie
     // alone, from another origin, is no proof either).
     let approve = format!("/api/providers/confirmations/{id}/approve");
