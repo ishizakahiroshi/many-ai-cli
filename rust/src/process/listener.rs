@@ -60,6 +60,17 @@ pub(crate) fn loopback_peer_is_superuser(peer_port: u16, server_port: u16) -> io
     }
 }
 
+/// Whether `ip` is an address of this machine. A socket can be bound only to
+/// an address the machine has, so binding one (to port 0, UDP: nothing is
+/// sent, no port is held after) tells. Any other failure than "not an address
+/// of this machine" counts as an answer of yes: callers refuse on yes.
+pub(crate) fn address_is_this_machine(ip: std::net::IpAddr) -> bool {
+    match std::net::UdpSocket::bind((ip, 0)) {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::AddrNotAvailable,
+    }
+}
+
 /// [`loopback_listener_is_own`] for callers that must not send anything when
 /// the answer is unknown.
 pub(crate) fn require_own_loopback_listener(port: u16) -> io::Result<()> {
@@ -669,6 +680,16 @@ mod tests {
         drop(listener);
         assert!(!loopback_listeners_owned_by(port, std::process::id()).unwrap());
         assert!(!loopback_listeners_owned_by(port, 0).unwrap());
+    }
+
+    #[test]
+    fn audit_c01_an_address_of_this_machine_is_told_from_another_devices() {
+        use std::net::{IpAddr, Ipv4Addr};
+        assert!(address_is_this_machine(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        // 192.0.2.0/24 is documentation space: no machine has it assigned.
+        assert!(!address_is_this_machine(IpAddr::V4(Ipv4Addr::new(
+            192, 0, 2, 77
+        ))));
     }
 
     #[test]

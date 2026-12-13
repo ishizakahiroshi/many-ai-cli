@@ -234,6 +234,15 @@ async fn handle(
             .collect(),
         body: vec![],
     };
+    // The mark a verified `tailscaled` connection carries is the transport's
+    // alone: whatever a client sent under that name goes, then the mark is put
+    // back only when the OS says the connection's client end is root. Whose
+    // connection this is is known here and nowhere later. Only a request that
+    // names a Tailscale login needs the socket tables read.
+    mark_tailscale_peer(&mut request, |peer_port| {
+        crate::process::listener::loopback_peer_is_superuser(peer_port, state.services.bound_port())
+            .unwrap_or(false)
+    });
     if request.path == "/ws"
         && let Some(websockets) = state.websockets
     {
@@ -350,17 +359,38 @@ async fn handle(
         Err(failure) => response(effect_failure(dispatch.response, failure)),
     }
 }
+/// Gives the request the [`auth::TAILSCALE_PEER_MARK`] when `root_peer` (asked
+/// with the client's port) says the connection's client end belongs to root.
+/// A header of that name a client sent is removed either way.
+fn mark_tailscale_peer(request: &mut Request, root_peer: impl FnOnce(u16) -> bool) {
+    request.headers.retain(|(name, _)| {
+        !name
+            .trim()
+            .eq_ignore_ascii_case(super::auth::TAILSCALE_PEER_MARK)
+    });
+    let Ok(peer) = request.remote_addr.trim().parse::<SocketAddr>() else {
+        return;
+    };
+    if super::auth::is_loopback(&request.remote_addr)
+        && !request
+            .header(super::pin::TAILSCALE_LOGIN_HEADER)
+            .is_empty()
+        && root_peer(peer.port())
+    {
+        request
+            .headers
+            .push((super::auth::TAILSCALE_PEER_MARK.into(), "1".into()));
+    }
+}
 fn effect_failure(original: Response, failure: CoreEffectFailure) -> Response {
     let mut error = serde_json::json!({"ok":false,"error":"core_effect_failed","detail":"request side effects could not be completed","failed_step":failure.index});
     // A persisted token rotation must not strand its authorized caller if a
-    // later socket/persistence effect fails. Preserve the newly issued address,
+    // later socket/persistence effect fails. Preserve the newly issued token,
     // report the failed batch, and never retry already-applied effects.
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&original.body) {
-        for key in ["token", "hub_url"] {
-            if let Some(value) = value.get(key) {
-                error[key] = value.clone();
-            }
-        }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&original.body)
+        && let Some(token) = value.get("token")
+    {
+        error["token"] = token.clone();
     }
     Response::json(500, &error).no_store()
 }
@@ -1049,11 +1079,61 @@ mod tests {
         assert_eq!(output, expected);
     }
     #[test]
-    fn partial_effect_failure_preserves_new_auth_address_without_success() {
-        let original = Response::json(
-            200,
-            &serde_json::json!({"token":"new-synthetic","hub_url":"http://127.0.0.1:48889/?token=new-synthetic"}),
+    fn audit_c06_only_the_transport_can_mark_a_connection_as_tailscaled() {
+        let mark = super::super::auth::TAILSCALE_PEER_MARK;
+        let request = |forged: bool, login: bool, remote: &str| {
+            let mut r = Request {
+                remote_addr: remote.into(),
+                ..Default::default()
+            };
+            if forged {
+                r.headers.push((mark.to_lowercase(), "1".into()));
+                r.headers.push((format!(" {mark}"), "1".into()));
+            }
+            if login {
+                r.headers
+                    .push(("Tailscale-User-Login".into(), "owner@example.com".into()));
+            }
+            r
+        };
+        let marks = |r: &Request| {
+            r.headers
+                .iter()
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case(mark))
+                .count()
+        };
+        // A client's own mark is removed, whoever the connection is.
+        let mut r = request(true, true, "127.0.0.1:50000");
+        mark_tailscale_peer(&mut r, |_| false);
+        assert_eq!(marks(&r), 0);
+        // The OS says root opened it: one mark, from the transport.
+        let mut r = request(true, true, "127.0.0.1:50000");
+        let mut asked = vec![];
+        mark_tailscale_peer(&mut r, |port| {
+            asked.push(port);
+            true
+        });
+        assert_eq!(marks(&r), 1);
+        assert_eq!(asked, [50000]);
+        assert!(
+            super::super::auth::verified_tailscale_login(&{
+                let mut r = r.clone();
+                r.headers.push(("X-Forwarded-Proto".into(), "https".into()));
+                r
+            })
+            .is_some()
         );
+        // No login named, or not a loopback peer: nothing is asked, no mark.
+        let mut r = request(false, false, "127.0.0.1:50000");
+        mark_tailscale_peer(&mut r, |_| panic!("no login to vouch for"));
+        assert_eq!(marks(&r), 0);
+        let mut r = request(false, true, "203.0.113.5:50000");
+        mark_tailscale_peer(&mut r, |_| panic!("not a loopback peer"));
+        assert_eq!(marks(&r), 0);
+    }
+    #[test]
+    fn partial_effect_failure_preserves_new_auth_token_without_success() {
+        let original = Response::json(200, &serde_json::json!({"token":"new-synthetic"}));
         let failed = effect_failure(
             original,
             CoreEffectFailure {
