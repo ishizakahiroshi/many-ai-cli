@@ -522,7 +522,7 @@ fn dispatch(
 /// data folder, or a URL other than raw.githubusercontent.com) is an error up
 /// front: accepted silently, its phrases would just never load. A CLI that runs
 /// under another HOME than the Hub writes such a path.
-fn source_diagnostic(source: &str, paths: &RuntimePaths) -> Option<Diagnostic> {
+pub(super) fn source_diagnostic(source: &str, paths: &RuntimePaths) -> Option<Diagnostic> {
     crate::application::slash_commands::validate_source(source, paths)
         .err()
         .map(|error| Diagnostic {
@@ -549,7 +549,9 @@ fn create(
             &format!("approval_pattern_source: {}", diagnostic.message),
         );
     }
-    if is_builtin(&definition.id) || definition.id == "shell" {
+    // `confirmations` is the path of the pending-confirmation routes; a provider
+    // that already has the id keeps working, but no new one takes it.
+    if is_builtin(&definition.id) || definition.id == "shell" || definition.id == "confirmations" {
         return Response::error(409, "provider_id_reserved", "provider id is reserved");
     }
     let Ok(_guard) = store.mutation_gate.lock() else {

@@ -3,6 +3,7 @@ import { noteSessionListTurnEnd, preserveSessionListSelection } from './session-
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { PROVIDERS_UPDATED_EVENT, providersUpdatedDetail } from './providers-updated.js';
+import { checkProviderConfirmations } from './provider-confirm.js';
 import { ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
 import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
@@ -361,6 +362,8 @@ function _openWs() {
     _lastMsgAt = Date.now();
     // 全部承認は Hub のメモリにだけあり、Hub の起動し直しや 1 分の不在で消える。つなぐたびに読み直す。
     void refreshApproveAll();
+    // つなぐ前から待っている AI CLI の追加・削除の確認があれば出す。
+    void checkProviderConfirmations();
     // 切断中に他 UI が PTY をリサイズしている可能性があるため、
     // 「この寸法は通知済み」の記録は捨てて再送を許す。
     forgetSentPtySize();
@@ -508,6 +511,12 @@ function _openWs() {
     if (window.approvalPatternsUI && typeof window.approvalPatternsUI.onOfficialUpdated === 'function') {
       window.approvalPatternsUI.onOfficialUpdated(Array.isArray(m.providers) ? m.providers : []);
     }
+    return;
+  }
+
+  if (m.type === 'provider_confirmation') {
+    // 別の経路（CLI・AI）が AI CLI の追加・削除を頼んだ。反映せずに本人の確認を待っている。
+    void checkProviderConfirmations();
     return;
   }
 

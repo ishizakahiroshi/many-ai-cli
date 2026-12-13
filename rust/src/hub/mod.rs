@@ -46,6 +46,7 @@ pub mod subscription_routes;
 pub mod update_routes;
 pub mod usage_routes;
 
+pub mod provider_confirmations;
 pub mod provider_routes;
 #[cfg(test)]
 mod provider_transport_tests;

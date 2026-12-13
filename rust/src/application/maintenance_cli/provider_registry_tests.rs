@@ -5,7 +5,11 @@ use crate::{
         ProviderCommand, parse_command, provider_args::DEFAULT_TEST_PROMPT, provider_hub::HubReply,
     },
     config::{ConfigStore, CustomProvider, Resource},
-    hub::{http::Request, provider_routes},
+    hub::{
+        http::Request,
+        provider_confirmations::{self, ProviderConfirmations},
+        provider_routes,
+    },
 };
 use std::sync::{
     Mutex,
@@ -21,11 +25,18 @@ struct InProcessHub {
     calls: Mutex<Vec<String>>,
     changes: Mutex<Vec<(String, &'static str)>>,
     refuse_create: AtomicBool,
-    /// Whether the call carries the dashboard's proof. A running Hub takes an
-    /// added or changed AI CLI only with it, and the CLI never has it, so most
-    /// tests here switch it on to follow the CLI's own call sequence, and the
-    /// tests of the refusal switch it off.
-    dashboard_proof: AtomicBool,
+    /// The Hub's queue of changes that wait for the person. The CLI holds only
+    /// the Hub token, so its add and remove always wait here.
+    confirmations: ProviderConfirmations,
+    /// What the person does on the dashboard when a change starts waiting.
+    answer: Mutex<Answer>,
+}
+#[derive(Clone, Copy)]
+enum Answer {
+    Approve,
+    Deny,
+    /// Never answers: the change expires.
+    Silent,
 }
 impl HubApi for InProcessHub {
     async fn call(&self, method: &str, path: &str, body: Option<Vec<u8>>) -> io::Result<HubReply> {
@@ -48,29 +59,56 @@ impl HubApi for InProcessHub {
             body: body.unwrap_or_default(),
             ..Default::default()
         };
+        // The CLI holds only the Hub token: it never has the dashboard's proof.
         let proof = crate::proto::core::VerifiedUiOrigin::after_server_verification(
             crate::proto::core::AuthEpoch(1),
         );
-        let response = provider_routes::handle(
-            &request,
-            &self.store,
-            &self.paths,
-            self.dashboard_proof
-                .load(Ordering::SeqCst)
-                .then_some(&proof),
-            &|_| true,
-            &|_, _, _| {},
-        )
-        .ok_or_else(|| io::Error::other("unrouted"))?;
-        if let Some(change) = provider_routes::change_of(&request, &response) {
+        let run = |request: &Request, ui| {
+            provider_confirmations::handle(
+                request,
+                &self.confirmations,
+                &self.store,
+                &self.paths,
+                ui,
+                &|_| true,
+                &|_, _, _| {},
+            )
+            .ok_or_else(|| io::Error::other("unrouted"))
+        };
+        let outcome = run(&request, None)?;
+        let mut applied = outcome.applied;
+        if let Some(id) = &outcome.pending {
+            // The person's answer on the dashboard (with its proof).
+            let answer = *self.answer.lock().unwrap();
+            let action = match answer {
+                Answer::Approve => Some("approve"),
+                Answer::Deny => Some("deny"),
+                Answer::Silent => None,
+            };
+            if let Some(action) = action {
+                let decision = Request {
+                    method: "POST".into(),
+                    path: format!("/api/providers/confirmations/{id}/{action}"),
+                    ..Default::default()
+                };
+                applied = run(&decision, Some(&proof))?.applied;
+            }
+        }
+        let change = match &applied {
+            Some((applied_request, applied_response)) => {
+                provider_routes::change_of(applied_request, applied_response)
+            }
+            None => provider_routes::change_of(&request, &outcome.response),
+        };
+        if let Some(change) = change {
             self.changes
                 .lock()
                 .unwrap()
                 .push((change.id, change.action));
         }
         Ok(HubReply {
-            status: response.status,
-            body: response.body,
+            status: outcome.response.status,
+            body: outcome.response.body,
         })
     }
 }
@@ -105,7 +143,8 @@ fn fixture_with(mut config: Config) -> Fixture {
             calls: Mutex::new(vec![]),
             changes: Mutex::new(vec![]),
             refuse_create: AtomicBool::new(false),
-            dashboard_proof: AtomicBool::new(true),
+            confirmations: ProviderConfirmations::new(std::time::Duration::from_millis(300)),
+            answer: Mutex::new(Answer::Approve),
         },
         paths,
         config,
@@ -799,7 +838,6 @@ async fn history_commands_go_through_the_hub_only_when_one_runs() {
     assert_eq!(offline(&f).history_via_hub(&reset).await.unwrap(), None);
     // A running Hub changes a built-in only from the dashboard: the CLI holds
     // only the token, so it is told so and nothing changes.
-    f.hub.dashboard_proof.store(false, Ordering::SeqCst);
     let refused = online(&f)
         .history_via_hub(&reset)
         .await
@@ -1195,27 +1233,54 @@ async fn a_registered_cli_with_declarations_works_like_a_built_in_end_to_end() {
     ));
 }
 
-/// A running Hub takes an added AI CLI only from the dashboard. The CLI holds
-/// only the Hub token, so it is told where to do it and nothing is written.
+/// A running Hub does not apply an added or removed AI CLI from the CLI on its
+/// own: it waits for the person on the dashboard. A denial or no answer in time
+/// changes nothing and the command says what happened.
 #[tokio::test]
-async fn add_and_remove_through_a_running_hub_without_the_dashboards_proof_say_where_to_do_it() {
+async fn add_and_remove_through_a_running_hub_wait_for_the_person_and_stop_on_denial_or_silence() {
     let f = fixture();
-    f.hub.dashboard_proof.store(false, Ordering::SeqCst);
-    let refused = online(&f)
-        .add(&add_args("token-only"))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("only from the dashboard"), "{refused}");
-    assert!(refused.contains("stop the Hub"), "{refused}");
-    assert_eq!(user_files(&f), 0);
+    for (answer, expected) in [(Answer::Deny, "denied"), (Answer::Silent, "no answer")] {
+        *f.hub.answer.lock().unwrap() = answer;
+        let refused = online(&f)
+            .add(&add_args("never-added"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(expected), "{refused}");
+        assert!(refused.contains("nothing was changed"), "{refused}");
+        assert_eq!(user_files(&f), 0);
+        assert!(
+            f.hub
+                .store
+                .snapshot()
+                .unwrap()
+                .registry
+                .lookup("never-added")
+                .is_none()
+        );
+    }
+    // Approved: it is added, then a denied removal keeps it.
+    *f.hub.answer.lock().unwrap() = Answer::Approve;
+    online(&f).add(&add_args("kept")).await.unwrap();
     assert!(
         f.hub
             .store
             .snapshot()
             .unwrap()
             .registry
-            .lookup("token-only")
-            .is_none()
+            .lookup("kept")
+            .is_some()
+    );
+    *f.hub.answer.lock().unwrap() = Answer::Deny;
+    let refused = online(&f).remove("kept").await.unwrap_err().to_string();
+    assert!(refused.contains("denied"), "{refused}");
+    assert!(
+        f.hub
+            .store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("kept")
+            .is_some()
     );
 }

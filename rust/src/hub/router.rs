@@ -71,8 +71,12 @@ pub type ProviderWarning =
     dyn Fn(&'static str, &str, &crate::profile::store::StoreError) + Send + Sync;
 /// Called after a registry mutation succeeded and the registry was reloaded
 /// (the same moment `providers_updated` is broadcast).
+/// What the provider routes did beyond answering: a change applied after the person
+/// approved it, and/or the id of a change that just started waiting for them.
+type ProviderFollowup = (Option<(Request, Response)>, Option<String>);
 pub type ProviderChanged = dyn Fn(&super::provider_routes::ProviderChange) + Send + Sync;
 struct ProviderRoutes {
+    confirmations: Arc<super::provider_confirmations::ProviderConfirmations>,
     store: Arc<crate::profile::store::ProviderRegistryStore>,
     command_found: Arc<ProviderCommandFound>,
     warning: Arc<ProviderWarning>,
@@ -343,6 +347,7 @@ impl ServiceRouter {
         warning: Arc<ProviderWarning>,
     ) -> Self {
         self.providers = Some(ProviderRoutes {
+            confirmations: Arc::default(),
             store,
             command_found,
             warning,
@@ -355,6 +360,17 @@ impl ServiceRouter {
     pub fn with_provider_changed(mut self, changed: Arc<ProviderChanged>) -> Self {
         if let Some(providers) = self.providers.as_mut() {
             providers.changed = Some(changed);
+        }
+        self
+    }
+    /// Must follow `with_provider_routes`. Replaces the queue of changes that
+    /// wait for the person (tests use a short lifetime).
+    pub fn with_provider_confirmations(
+        mut self,
+        confirmations: Arc<super::provider_confirmations::ProviderConfirmations>,
+    ) -> Self {
+        if let Some(providers) = self.providers.as_mut() {
+            providers.confirmations = confirmations;
         }
         self
     }
@@ -1584,6 +1600,9 @@ impl ServiceRouter {
         if let Some(error) = session_prefix_error(request, config) {
             return Dispatch::response(error);
         }
+        // What the provider routes did beyond answering: a change applied after
+        // the person approved it, or a change that just started waiting.
+        let mut provider_followup: Option<ProviderFollowup> = None;
         let response = if request.path == "/"
             || (!request.path.starts_with("/api/")
                 && request.path != "/ws"
@@ -1737,21 +1756,25 @@ impl ServiceRouter {
                             now,
                             self.core.as_ref().map(|core| core.auth_epoch()),
                         );
-                        super::provider_routes::handle(
+                        match super::provider_confirmations::handle(
                             request,
+                            &providers.confirmations,
                             &providers.store,
                             &self.paths,
                             ui.as_ref(),
                             providers.command_found.as_ref(),
                             providers.warning.as_ref(),
-                        )
-                        .unwrap_or_else(|| {
-                            Response::error(
+                        ) {
+                            Some(outcome) => {
+                                provider_followup = Some((outcome.applied, outcome.pending));
+                                outcome.response
+                            }
+                            None => Response::error(
                                 501,
                                 "migration_unimplemented",
                                 "provider operation is not implemented",
-                            )
-                        })
+                            ),
+                        }
                     } else {
                         Response::error(
                             503,
@@ -1894,9 +1917,29 @@ impl ServiceRouter {
                         .revoke_invalid_uis(&self.config, core.as_ref(), now)
                 })
                 .unwrap_or_default()
+        } else if let (Some(core), Some(id)) = (
+            &self.core,
+            provider_followup
+                .as_ref()
+                .and_then(|(_, pending)| pending.clone()),
+        ) {
+            // A change is waiting for the person: every open dashboard shows it.
+            core.broadcast_ui(crate::proto::Message {
+                r#type: "provider_confirmation".into(),
+                reason: id,
+                ..Default::default()
+            })
         } else if let (Some(core), Some(change)) = (
             &self.core,
-            super::provider_routes::change_of(request, &response),
+            match provider_followup
+                .as_ref()
+                .and_then(|(applied, _)| applied.as_ref())
+            {
+                Some((applied_request, applied_response)) => {
+                    super::provider_routes::change_of(applied_request, applied_response)
+                }
+                None => super::provider_routes::change_of(request, &response),
+            },
         ) {
             // The registry was just reloaded: tell every open dashboard so its
             // AI list refreshes without F5 (same shape as approval_patterns_updated).
@@ -1976,6 +2019,7 @@ fn provider_early_response(request: &Request) -> Option<Response> {
     let path = request.path.strip_prefix("/api/providers/")?;
     let parts: Vec<_> = path.split('/').collect();
     let recognized = path == "validate"
+        || super::provider_confirmations::is_confirmation_route(&request.path)
         || (parts.len() == 2
             && matches!(
                 parts[1],
@@ -2025,6 +2069,9 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         }
         p if super::icon_routes::IconHttp::methods(p).is_some() => {
             super::icon_routes::IconHttp::methods(p).unwrap()
+        }
+        p if super::provider_confirmations::is_confirmation_route(p) => {
+            super::provider_confirmations::methods(p)
         }
         p if p.starts_with("/api/providers/") && p.ends_with("/recovery") => &["GET", "POST"],
         p if p.starts_with("/api/providers/")
