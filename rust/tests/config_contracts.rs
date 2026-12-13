@@ -603,7 +603,7 @@ fn existing_config_read_always_restores_private_directory() {
     std::fs::write(&file, original).unwrap();
     std::fs::set_permissions(paths.root(), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let _store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
+    let store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
     assert_eq!(
         std::fs::metadata(paths.root())
             .unwrap()
@@ -612,7 +612,60 @@ fn existing_config_read_always_restores_private_directory() {
             & 0o777,
         0o700
     );
-    assert_eq!(std::fs::read(file).unwrap(), original);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    // The file itself is repaired too, not only its folder (audit C30).
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(store.config_permissions_repaired());
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_c30_a_private_config_file_is_left_alone_and_a_symlink_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, _installed, paths) = trial();
+    let file = paths.resource(Resource::Config);
+    std::fs::write(&file, b"token: synthetic-existing-token\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
+    assert!(!store.config_permissions_repaired());
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    std::fs::remove_file(&file).unwrap();
+    let target = paths.root().join("elsewhere.yaml");
+    std::fs::write(&target, b"token: synthetic-existing-token\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert!(ConfigStore::load_or_create(paths, || panic!("existing token")).is_err());
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn audit_c30_existing_config_file_loses_a_broad_acl_on_load() {
+    let (_root, _installed, paths) = trial();
+    let file = paths.resource(Resource::Config);
+    std::fs::write(&file, b"token: synthetic-existing-token\n").unwrap();
+    let icacls = |args: &[&str]| {
+        let output = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    icacls(&["/grant", "*S-1-1-0:R"]);
+    assert!(icacls(&[]).contains("Everyone"), "precondition");
+    let _store = ConfigStore::load_or_create(paths, || panic!("existing token")).unwrap();
+    assert!(!icacls(&[]).contains("Everyone"));
 }
 
 #[test]
