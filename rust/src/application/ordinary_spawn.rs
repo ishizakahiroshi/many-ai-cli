@@ -299,7 +299,7 @@ impl OrdinarySpawnService {
             && let Some(declared) = declared.as_ref()
         {
             let known = declared.permissions.as_ref().is_some_and(|p| {
-                p.choices.iter().any(|c| *c == body.permission_mode)
+                p.choices.contains(&body.permission_mode)
                     || (body.permission_mode != "*" && p.modes.contains_key(&body.permission_mode))
             });
             if !known {
