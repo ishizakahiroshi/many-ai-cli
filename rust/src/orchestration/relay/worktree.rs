@@ -2012,10 +2012,10 @@ mod trial_boundary_tests {
     /// A production run (not a trial) over a synthetic repository whose
     /// `.gitignore` lists `docs/local/`.
     struct PlanFixture {
-        _root: tempfile::TempDir,
         repo: PathBuf,
         outside: PathBuf,
         git: RelayGit,
+        _root: tempfile::TempDir,
     }
     fn plan_fixture() -> PlanFixture {
         let root = tempfile::tempdir().unwrap();

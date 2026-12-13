@@ -506,7 +506,13 @@ async fn logical_remote_pin_scope_and_physical_open_guards_stay_distinct() {
     assert!(dispatch.opened.lock().unwrap().is_empty());
     // The user at this PC (loopback peer, local Host, no forwarding header)
     // still opens folders and the raw log.
+    // A browser here sends the Origin of the page it loaded from this Host.
     forwarded.host = "127.0.0.1:49297".into();
+    for (name, value) in &mut forwarded.headers {
+        if name == "Origin" {
+            *value = "http://127.0.0.1:49297".into();
+        }
+    }
     assert!(!crate::hub::auth::logically_remote(&forwarded));
     assert_eq!(owned_response(&router, &forwarded).await.status, 200);
     assert_eq!(dispatch.opened.lock().unwrap().len(), 1);
