@@ -577,6 +577,36 @@ fn require_readable_version(
         "the version of this AI CLI could not be read, so the subscription profile cannot be kept apart from your own settings and the CLI was not started",
     ))
 }
+/// A version that was read but that no variant matches, and that is not an old
+/// one either, is not run with a subscription profile as if it were the older
+/// version: the profile's folders and service file would be left out (audit
+/// C22). `matched` is what the launch selected for `version`.
+fn require_matched_version(
+    context: &WrapperContext<'_>,
+    provider: &str,
+    version: Option<&str>,
+    launch: &LaunchPlan,
+) -> io::Result<()> {
+    let Some(line) = version.filter(|line| !line.trim().is_empty()) else {
+        return Ok(());
+    };
+    if !launch.version_variant.is_empty()
+        || crate::profile::version_variant::names_an_old_version(line)
+        || crate::profile::subscriptions::session_profile(
+            context.paths,
+            context.home_dir,
+            context.config,
+            provider,
+            context.environment,
+        )
+        .is_none()
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "the version of this AI CLI is not one this tool knows how to keep a subscription profile apart in, so the CLI was not started",
+    ))
+}
 /// What this launch sets in the provider's own environment, and the restart
 /// a subscription profile needs before it starts.
 struct ProviderEnvironment {
@@ -663,7 +693,7 @@ pub async fn run_cli(
         Some(probe) => {
             let version = launch_version(&context, provider, &probe, cancel).await;
             require_readable_version(&context, provider, version.as_deref())?;
-            version
+            Some(version)
         }
         None => None,
     };
@@ -672,10 +702,13 @@ pub async fn run_cli(
         provider,
         WrapperArgs::parse(args),
         &provider_registry,
-        version.as_deref(),
+        version.as_ref().and_then(|line| line.as_deref()),
         context.environment,
     )
     .map_err(io::Error::other)?;
+    if let Some(line) = &version {
+        require_matched_version(&context, provider, line.as_deref(), &launch)?;
+    }
     if !launch.version_variant.is_empty() {
         // Why a chosen model or effort did not reach this version of the CLI
         // (for example a config environment the user set that is not a JSON
@@ -1860,6 +1893,36 @@ mod tests {
         // No profile in the environment: an unknown version launches as written.
         let plain = context(&[]);
         assert!(require_readable_version(&plain, "opencode", None).is_ok());
+        // A version that was read: v2 (a variant matches) and v1 pass; a line that
+        // no variant matches and that is no old version does not run a profile.
+        let registry = launch::provider_registry_for_config(&config).unwrap();
+        let planned = |line: &str| {
+            launch::prepare_launch_with_registry_for_version(
+                &config,
+                "opencode",
+                WrapperArgs::parse(&[]),
+                &registry,
+                Some(line),
+                with_profile,
+            )
+            .unwrap()
+        };
+        for (line, allowed) in [
+            ("opencode v2.5.1", true),
+            ("1.19.5", true),
+            ("opencode v0.9.0", true),
+            ("nightly-build", false),
+            ("opencode", false),
+        ] {
+            let plan = planned(line);
+            assert_eq!(
+                require_matched_version(&profile, "opencode", Some(line), &plan).is_ok(),
+                allowed,
+                "{line}"
+            );
+            // Without a profile every version launches as before.
+            assert!(require_matched_version(&plain, "opencode", Some(line), &plan).is_ok());
+        }
     }
 
     /// OpenCode v2 with a subscription profile: the interactive session, a
