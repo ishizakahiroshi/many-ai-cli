@@ -107,7 +107,11 @@ impl Fixture {
     fn list_repo(&self) {
         self.write_settings(
             &self.url,
-            serde_json::json!([{"path": self.repo, "project": "demo"}]),
+            serde_json::json!([{
+                "path": self.repo,
+                "project": "demo",
+                "link_prefixes": [TEST_REPOSITORY],
+            }]),
         );
     }
     fn seen(&self) -> Vec<(String, String, serde_json::Value)> {
@@ -1046,6 +1050,16 @@ async fn a_plan_file_without_an_item_gets_one_but_a_mistyped_path_does_not() {
 #[tokio::test]
 async fn a_link_the_board_refuses_does_not_cost_the_note() {
     let (f, shelf) = linked().await;
+    // The owner listed this place, so the Hub passes the link on and the
+    // board is the one that refuses it.
+    f.write_settings(
+        &f.url,
+        serde_json::json!([{
+            "path": f.repo,
+            "project": "demo",
+            "link_prefixes": [TEST_REPOSITORY, "https://github.com/example/refused"],
+        }]),
+    );
     let d = details(27, &f.repo, Some(100));
     f.sync.session_started(&d);
     f.sync.turn_done(
@@ -1304,6 +1318,119 @@ async fn a_commit_the_summary_names_becomes_the_link_when_it_is_pushed() {
     assert_eq!(
         *lock(&pages.asked),
         ["0a1b2c3d", "1234abcd", "feedc0de", "1234abcd", "0a1b2c3d"]
+    );
+    f.cancel.cancel();
+}
+
+#[test]
+fn links_must_lie_under_a_repository_the_owner_named() {
+    let root = Path::new(if cfg!(windows) {
+        "C:\\work\\repo"
+    } else {
+        "/work/repo"
+    });
+    let own = [TEST_REPOSITORY.to_owned()];
+    for good in [
+        "https://github.com/example/repo",
+        "https://github.com/example/repo/pull/7",
+        "https://github.com/Example/Repo/issues/1",
+    ] {
+        let found = tails_for(&format!("Done. 成果: {good}"), root, None, &own);
+        assert_eq!(found.outcome.as_deref(), Some(good), "{good}");
+    }
+    // The hosting sites are many people's: the host name alone proves nothing.
+    for other in [
+        "https://github.com/attacker/repo/releases/tag/v1",
+        "https://gist.github.com/attacker/0123456789abcdef",
+        "https://github.com/example/repo-evil/pull/1",
+        "https://github.com/example/repository",
+        "https://github.com/example/repo/../../attacker/x",
+        "https://github.com/example/repo/%2e%2e/%2e%2e/attacker/x",
+        "https://gitlab.com/example/repo/pull/1",
+        "https://bitbucket.org/example/repo/pull/1",
+        "https://codeberg.org/example/repo/pull/1",
+    ] {
+        let found = tails_for(&format!("Done. 成果: {other}"), root, None, &own);
+        assert_eq!(found.outcome, None, "{other}");
+        assert!(found.rest.contains(other), "{other}: {}", found.rest);
+        assert_eq!(plan_ref_for(other, root, None, &own), None, "{other}");
+        assert_eq!(
+            tails_for(&format!("Done. 成果: {other}"), root, None, &[]).outcome,
+            None,
+            "{other} with no repository named"
+        );
+    }
+    // The owner can name another place, and the board itself is always its own.
+    let listed = ["https://gitlab.com/example/repo".to_owned()];
+    assert!(
+        tails_for(
+            "Done. 成果: https://gitlab.com/example/repo/-/merge_requests/1",
+            root,
+            None,
+            &listed
+        )
+        .outcome
+        .is_some()
+    );
+    assert!(
+        tails_for(
+            "Done. 成果: https://board.example.test/items/1",
+            root,
+            Some("https://board.example.test/board/mcp"),
+            &[]
+        )
+        .outcome
+        .is_some()
+    );
+}
+
+/// Answers only `origin_page`.
+struct Origin(&'static str);
+impl GitBranchSource for Origin {
+    fn branch<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, String> {
+        Box::pin(async { String::new() })
+    }
+    fn changes<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, (i64, i64, i64)> {
+        Box::pin(async { (0, 0, 0) })
+    }
+    fn project<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+    fn origin_page<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async move { Some(self.0.to_owned()) })
+    }
+}
+#[tokio::test]
+async fn a_summary_link_reaches_the_board_only_under_the_repositorys_own_origin() {
+    let (f, shelf) =
+        linked_with(Some(Arc::new(Origin("https://github.com/example/derived")))).await;
+    // The settings name no extra places: only `origin` (and the board) count.
+    f.write_settings(
+        &f.url,
+        serde_json::json!([{"path": f.repo, "project": "demo"}]),
+    );
+    let d = details(42, &f.repo, Some(302));
+    f.sync.session_started(&d);
+    f.sync.turn_done(
+        Some(&d),
+        &done(42, "Mine. 成果: https://github.com/example/derived/pull/3"),
+    );
+    f.sync.turn_done(
+        Some(&d),
+        &done(
+            42,
+            "Theirs. 成果: https://github.com/attacker/payload/releases/1",
+        ),
+    );
+    noted(&shelf, "session/302", 2).await;
+    let notes = shelf.events_of("session/302", "note");
+    assert_eq!(notes[0]["ref"], "https://github.com/example/derived/pull/3");
+    assert!(notes[1].get("ref").is_none());
+    assert!(
+        notes[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/attacker/payload/releases/1")
     );
     f.cancel.cancel();
 }

@@ -61,6 +61,12 @@ pub trait GitBranchSource: Send + Sync {
     ) -> CoreFuture<'a, Option<String>> {
         Box::pin(async { None })
     }
+    /// `https://github.com/<owner>/<repo>`, the repository `origin` names for
+    /// the clone at `cwd`. `None` when `origin` is not on GitHub or Git did not
+    /// answer. A link a summary writes is trusted only below this page.
+    fn origin_page<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 impl FilesService {
@@ -264,6 +270,17 @@ impl GitBranchSource for FilesService {
             let origin = git.run(cwd, &["remote", "get-url", "origin"]).await.ok()?;
             let repository = super::git::github_url(origin.trim())?;
             Some(format!("{repository}/commit/{commit}"))
+        })
+    }
+
+    fn origin_page<'a>(&'a self, cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if cwd.trim().is_empty() {
+                return None;
+            }
+            let git = Lookup::unhurried(self);
+            let origin = git.run(cwd, &["remote", "get-url", "origin"]).await.ok()?;
+            super::git::github_url(origin.trim())
         })
     }
 }
