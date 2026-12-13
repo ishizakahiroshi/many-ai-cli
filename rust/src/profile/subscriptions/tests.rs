@@ -635,3 +635,81 @@ fn claude_login_and_consented_copy_follow_the_same_rule() {
     assert!(copied.contains("synthetic-private"));
     assert!(!copied.contains("synthetic-grant"));
 }
+
+/// An AI CLI the person added has profiles once its definition names the
+/// variable for its config directory: the session gets that variable and the
+/// profile folder, and nothing of the person's own files is copied into it.
+/// One that names no variable still has none.
+#[test]
+fn an_added_ai_cli_with_a_named_folder_variable_gets_its_profile() {
+    use crate::proto::provider::{Definition, LaunchDefinition, Layers};
+    let definition = |id: &str, env: &str| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: "Synthetic".into(),
+        launch: Some(LaunchDefinition {
+            executable: format!("{id}-bin"),
+            config_dir_env: env.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let _guard =
+        crate::profile::declared::install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+                user: Some(vec![
+                    definition("synthetic-added", "SYNTHETIC_ADDED_HOME"),
+                    definition("synthetic-plain", ""),
+                ]),
+                ..Default::default()
+            },
+            &crate::profile::registry::default_adapters(),
+        ));
+    let (_root, paths, home, mut cfg) = fixture();
+    std::fs::create_dir(home.join(".synthetic-added")).unwrap();
+    std::fs::write(
+        home.join(".synthetic-added").join("credentials.json"),
+        "SYNTHETIC_AUTH_DO_NOT_COPY",
+    )
+    .unwrap();
+    for provider in ["synthetic-added", "synthetic-plain"] {
+        cfg.subscriptions
+            .insert(provider.into(), vec![profile("work"), profile("home")]);
+    }
+    assert_eq!(selectable(&cfg, "synthetic-added"), ["work", "home"]);
+    assert!(selectable(&cfg, "synthetic-plain").is_empty());
+    let launcher = SubscriptionLauncher::new(paths.clone(), home.clone(), paths.root().into());
+    let (env, notice) = launcher
+        .launch(&cfg, "synthetic-added", "work", &[])
+        .unwrap();
+    let folder = paths
+        .resource(Resource::Subscriptions)
+        .join("synthetic-added")
+        .join("work");
+    assert_eq!(
+        env,
+        [
+            format!("SYNTHETIC_ADDED_HOME={}", folder.to_string_lossy()),
+            "MANY_AI_CLI_SUBSCRIPTION_ID=work".to_owned(),
+        ]
+    );
+    assert_eq!(notice.unwrap(), SeedNotice::default());
+    assert!(folder.is_dir());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    let (env, _) = launcher
+        .launch(&cfg, "synthetic-added", "auto", &[])
+        .unwrap();
+    assert_eq!(env[1], "MANY_AI_CLI_SUBSCRIPTION_ID=work");
+    assert_eq!(
+        profile_environment(&paths, &home, &cfg, "synthetic-added", "home")
+            .map(|(name, _)| name)
+            .as_deref(),
+        Some("SYNTHETIC_ADDED_HOME")
+    );
+    assert!(
+        launcher
+            .launch(&cfg, "synthetic-plain", "work", &[])
+            .is_err()
+    );
+}

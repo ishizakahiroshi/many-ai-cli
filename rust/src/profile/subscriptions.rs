@@ -242,9 +242,10 @@ pub fn selectable(cfg: &Config, provider: &str) -> Vec<String> {
         .collect()
 }
 /// The environment variable that moves the provider's config directory (the
-/// subscription profiles are limited to the providers that declare one).
+/// subscription profiles are limited to the providers that declare one: the
+/// built-ins, and an AI CLI the person added with `launch.config_dir_env`).
 fn adapter(provider: &str) -> Option<String> {
-    crate::profile::declared::builtin_config_dir_env(provider)
+    crate::profile::declared::subscription_config_dir_env(provider)
 }
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)

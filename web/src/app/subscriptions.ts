@@ -39,6 +39,8 @@ export interface SubscriptionProviderEntry {
   env_var?: string;
   /** 本人の skill と全体の指示を渡さない契約を作れる provider か。 */
   withhold_supported?: boolean;
+  /** 本人が足した AI CLI（定義に設定フォルダの環境変数がある）。ログイン状態の確認は無い。 */
+  registered?: boolean;
   profiles: SubscriptionProfileEntry[];
 }
 
@@ -201,6 +203,10 @@ function renderList(): void {
     return;
   }
   const listHtml = supported.map((entry) => {
+    // 足した AI CLI にはログイン状態を確かめるコマンドが無いので「確認」を出さない。
+    const testButton = entry.registered
+      ? ''
+      : `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-test">${escapeHtml(t('subs_test'))}</button>`;
     const rows = entry.profiles.map((p) => {
       const disabledCls = p.enabled ? '' : ' subs-row--off';
       const issueCls = p.issue ? ' subs-row--issue' : '';
@@ -223,7 +229,7 @@ function renderList(): void {
           ? `<button type="button" class="ui-button ui-button--primary ui-button--compact settings-inline-btn subs-policy">${escapeHtml(t('subs_policy_copy'))}</button>`
           : '') +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-login">${escapeHtml(t('subs_login'))}</button>` +
-        `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-test">${escapeHtml(t('subs_test'))}</button>` +
+        testButton +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-toggle">${escapeHtml(p.enabled ? t('subs_disable') : t('subs_enable'))}</button>` +
         `<button type="button" class="ui-button ui-button--danger ui-button--compact settings-inline-btn danger subs-remove">${escapeHtml(t('subs_remove'))}</button>` +
         `</div></div>`
@@ -244,13 +250,17 @@ function renderList(): void {
         `</div>`
       : '';
     // 何が隠れて何が残るか、切り替えたあといつ効くかは、触る前に読めるよう地の文で出す。
+    // 複数アカウントを持ってよいかは会社ごとに違う。足した AI CLI は本人の判断で使うことを、契約の上に常に出す。
+    const registeredNote = entry.registered
+      ? `<div class="settings-note settings-note-warn subs-registered-note">${escapeHtml(t('subs_registered_note', { provider: providerLabel(entry.provider) }))}</div>`
+      : '';
     const withholdNote = entry.withhold_supported
       ? `<div class="settings-note subs-withhold-note">${escapeHtml(t('subs_withhold_note', { provider: providerLabel(entry.provider) }))}</div>`
       : '';
     return (
       `<div class="subs-provider" data-provider="${escapeHtml(entry.provider)}">` +
       `<div class="subs-provider-head"><span class="subs-provider-name">${escapeHtml(providerLabel(entry.provider))}</span>${envNote}</div>` +
-      unsupported + rows + addRow + withholdNote +
+      unsupported + registeredNote + rows + addRow + withholdNote +
       `</div>`
     );
   }).join('');

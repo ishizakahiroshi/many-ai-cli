@@ -12,6 +12,17 @@ Release artifacts are published at
 
 ### Added
 
+- An AI CLI you added can have more than one subscription profile. Enter the
+  environment variable that moves its settings folder in Settings → AI CLI
+  integrations (**Config folder variable**, `launch.config_dir_env` in a
+  definition); it then appears under Subscriptions with a note that using
+  several accounts is at your own risk, since companies and plans differ.
+  Only the folder moves, nothing of your own settings is copied into the
+  profile, **Log in** starts the CLI as is, and there is no **Check**. It
+  separates accounts only for a CLI that stores its sign-in in that folder,
+  not one that keeps it in the OS credential store. A variable the Hub uses
+  itself (`PATH`, `HOME`, ...) is refused.
+
 - On Linux, a browser on another device of yours can sign in to the Hub
   without the token when the Hub is reached through `tailscale serve`. List
   your Tailscale login in `hub.tailscale_logins`; opening the address is then

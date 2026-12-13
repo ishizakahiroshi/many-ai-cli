@@ -54,7 +54,9 @@ fn entries(
     environment: &[String],
     provider: &str,
 ) -> io::Result<Vec<Entry>> {
-    if provider == "opencode" {
+    // An AI CLI the person added: nothing is known about its files, so a new
+    // profile starts empty and nothing of the person's settings is copied.
+    if provider == "opencode" || !crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) {
         return Ok(vec![]);
     }
     let base = default_dir(paths, home, hub_cwd, environment, provider)?;

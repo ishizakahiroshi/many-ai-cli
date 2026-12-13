@@ -156,13 +156,26 @@ impl SubscriptionService {
     }
     fn provider_list(&self, cfg: &Config) -> Vec<Value> {
         let mut providers: Vec<String> = cli::PROVIDERS.iter().map(|v| (*v).into()).collect();
-        providers.extend(
-            cfg.subscriptions
-                .keys()
-                .filter(|v| !cli::PROVIDERS.contains(&v.as_str()))
-                .cloned(),
-        );
-        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let withhold=env.is_some()&&crate::profile::declared::builtin_withholds(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}if withhold{section["withhold_supported"]=true.into();}let mut seen=BTreeSet::new();let mut entries=vec![];
+        // An AI CLI the person added appears once its definition names the
+        // variable for its config directory.
+        for definition in crate::profile::declared::declared_all() {
+            if !providers.contains(&definition.id)
+                && crate::profile::declared::registered_config_dir_env(&definition.id).is_some()
+            {
+                providers.push(definition.id);
+            }
+        }
+        let known: Vec<String> = cfg
+            .subscriptions
+            .keys()
+            .filter(|v| !providers.contains(v))
+            .cloned()
+            .collect();
+        providers.extend(known);
+        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let withhold=env.is_some()&&crate::profile::declared::builtin_withholds(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}if withhold{section["withhold_supported"]=true.into();}
+   // An added AI CLI: the screen says the risk of several accounts is the person's, and has no status check.
+   if crate::profile::declared::registered_config_dir_env(&provider).is_some(){section["registered"]=true.into();}
+   let mut seen=BTreeSet::new();let mut entries=vec![];
    for profile in cfg.subscriptions.get(&provider).into_iter().flatten(){let id=config::normalize_subscription_id(&profile.id);let mut row=json!({"provider":provider,"id":id,"enabled":profile.is_enabled(),"exists":false});if !profile.name.is_empty(){row["name"]=profile.name.clone().into();}
    if !profile.plan.is_empty(){row["plan"]=profile.plan.clone().into();}
    if let Some(browser_use)=profile.browser_use{row["browser_use"]=(if browser_use{"yes"}else{"no"}).into();}

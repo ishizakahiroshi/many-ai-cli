@@ -787,13 +787,13 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     }
     if let Some(l) = &def.launch
         && !l.config_dir_env.is_empty()
-        && !env_name(&l.config_dir_env)
+        && (!env_name(&l.config_dir_env) || reserved_env_name(&l.config_dir_env))
     {
         out.push(diag(
             "invalid_declaration",
             "error",
             "launch.config_dir_env",
-            "launch.config_dir_env must be an upper case environment variable name",
+            "launch.config_dir_env must be an upper case environment variable name the Hub does not use itself",
         ));
     }
     if let Some(m) = &def.models {

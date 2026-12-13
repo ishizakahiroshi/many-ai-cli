@@ -557,6 +557,7 @@ pub fn prepare_launch_for_version(
         variant
             .and_then(crate::profile::version_variant::login_args)
             .or_else(|| subscription_login_args(provider))
+            .or_else(|| registered_login_args(provider, definition, custom.is_some()))
             .ok_or_else(|| {
                 LaunchError(format!(
                     "provider {provider:?} does not support subscription profiles"
@@ -840,6 +841,30 @@ pub fn subscription_login_args(provider: &str) -> Option<Vec<String>> {
         .and_then(|d| d.login)
         .map(|l| l.args)
         .filter(|args| !args.is_empty())
+}
+/// The login of an AI CLI the person added, whose definition names the
+/// variable for its config directory: its declared `login.args`, else the CLI
+/// started with nothing added, so the person signs in inside it.
+fn registered_login_args(
+    provider: &str,
+    definition: Option<&EffectiveDefinition>,
+    custom: bool,
+) -> Option<Vec<String>> {
+    let def = &definition?.definition;
+    let names_folder = def
+        .launch
+        .as_ref()
+        .is_some_and(|l| !l.config_dir_env.is_empty());
+    if !custom || !names_folder || crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider)
+    {
+        return None;
+    }
+    Some(
+        def.login
+            .as_ref()
+            .map(|l| l.args.clone())
+            .unwrap_or_default(),
+    )
 }
 pub fn model_args(
     model: &str,

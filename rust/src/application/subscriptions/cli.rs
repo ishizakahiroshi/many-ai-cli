@@ -33,7 +33,11 @@ pub struct Status {
 }
 pub const PROVIDERS: &[&str] = &["claude", "codex", "grok", "opencode"];
 pub fn env_key(provider: &str) -> Option<String> {
-    crate::profile::declared::builtin_config_dir_env(provider)
+    crate::profile::declared::subscription_config_dir_env(provider)
+}
+/// An AI CLI the person added has profiles but no known login status command.
+pub fn has_status_check(provider: &str) -> bool {
+    PROVIDERS.contains(&provider)
 }
 pub trait SubscriptionCli: Send + Sync {
     fn status<'a>(
@@ -130,6 +134,12 @@ impl NativeSubscriptionCli {
     ) -> io::Result<ProcessPlan> {
         let key = env_key(provider)
             .ok_or_else(|| io::Error::other("provider does not support subscription profiles"))?;
+        if args.is_none() && !has_status_check(provider) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "an added AI CLI has no login status check: start a session with this profile to see whether it is signed in",
+            ));
+        }
         crate::profile::subscriptions::check_path(&self.paths, profile)?;
         let executable = self.executable(provider)?;
         let args: Vec<OsString> = match args {

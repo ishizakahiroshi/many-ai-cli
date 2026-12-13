@@ -207,12 +207,43 @@ pub fn allowed_tool_args(def: Option<&Definition>, values: &[String]) -> Vec<Str
 }
 
 /// The environment variable that moves a built-in provider's config directory.
-/// Subscription profiles and folder trust stay limited to the built-ins, so this
-/// never reads a registered provider's declaration.
+/// Folder trust stays limited to the built-ins, so this never reads a
+/// registered provider's declaration (subscription profiles use
+/// [`subscription_config_dir_env`]).
 pub fn builtin_config_dir_env(provider: &str) -> Option<String> {
     builtin(provider)
         .and_then(|d| d.launch)
         .map(|l| l.config_dir_env)
+        .filter(|e| !e.is_empty())
+}
+
+/// The environment variable a subscription profile of `provider` moves: a
+/// built-in's own, or for an AI CLI the person added, the one its definition
+/// names (`launch.config_dir_env`). Companies differ in whether they allow
+/// more than one account, so the person decides for an added AI CLI, and the
+/// settings screen says the risk is theirs. A built-in never takes the name
+/// from an override, so its profiles keep the variable it ships with. Like
+/// the built-ins, only the folder moves: no credential is read or carried.
+pub fn subscription_config_dir_env(provider: &str) -> Option<String> {
+    if crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) {
+        return builtin_config_dir_env(provider);
+    }
+    registered_config_dir_env(provider)
+}
+
+/// The variable a registered (not built-in) AI CLI declares for its config
+/// directory, read from the running registry. `None` for a built-in, `shell`,
+/// an unknown id, or a definition that names none.
+pub fn registered_config_dir_env(provider: &str) -> Option<String> {
+    if crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) || provider == "shell" {
+        return None;
+    }
+    current_registry()
+        .and_then(|r| {
+            r.declared_ref(provider)
+                .and_then(|d| d.launch.as_ref())
+                .map(|l| l.config_dir_env.clone())
+        })
         .filter(|e| !e.is_empty())
 }
 
@@ -785,6 +816,57 @@ mod tests {
         assert!(candidates.contains(&"synthetic-plain".to_string()));
         assert!(!candidates.contains(&"synthetic-person".to_string()));
         assert!(!candidates.contains(&"synthetic-acp".to_string()));
+    }
+
+    /// Subscription profiles: an added AI CLI has them once its definition
+    /// names the variable for its config directory (the person's choice); one
+    /// that names none has none, and a built-in keeps its shipped variable even
+    /// when an override names another. Folder trust stays with the built-ins.
+    #[test]
+    fn an_added_ai_cli_names_its_profile_folder_variable() {
+        let definition = |id: &str, env: &str| Definition {
+            schema_version: 1,
+            id: id.into(),
+            display_name: "Synthetic".into(),
+            launch: Some(LaunchDefinition {
+                executable: format!("{id}-bin"),
+                config_dir_env: env.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut copilot = builtin("copilot").unwrap();
+        copilot.launch.as_mut().unwrap().config_dir_env = "SYNTHETIC_COPILOT_HOME".into();
+        let _guard = install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(embedded_definitions().unwrap()),
+                user: Some(vec![
+                    definition("synthetic-named", "SYNTHETIC_HOME"),
+                    definition("synthetic-unnamed", ""),
+                ]),
+                overrides: Some(vec![copilot]),
+                ..Default::default()
+            },
+            &default_adapters(),
+        ));
+        assert_eq!(
+            subscription_config_dir_env("synthetic-named").as_deref(),
+            Some("SYNTHETIC_HOME")
+        );
+        assert_eq!(
+            registered_config_dir_env("synthetic-named").as_deref(),
+            Some("SYNTHETIC_HOME")
+        );
+        assert!(builtin_config_dir_env("synthetic-named").is_none());
+        assert!(subscription_config_dir_env("synthetic-unnamed").is_none());
+        assert!(subscription_config_dir_env("synthetic-absent").is_none());
+        assert!(subscription_config_dir_env("shell").is_none());
+        assert!(subscription_config_dir_env("copilot").is_none());
+        assert!(registered_config_dir_env("copilot").is_none());
+        assert_eq!(
+            subscription_config_dir_env("claude").as_deref(),
+            Some("CLAUDE_CONFIG_DIR")
+        );
     }
 
     /// A built-in keeps its shipped connection and is never turned person-only
