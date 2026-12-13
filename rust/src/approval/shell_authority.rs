@@ -64,6 +64,15 @@ pub fn mentions_command_heading(bytes: &[u8]) -> bool {
 /// (audit K11 / P04).
 fn is_non_shell_approval_question(question: &str) -> bool {
     let lower = question.trim().to_ascii_lowercase();
+    // Audit C27: Claude asks of a shell command only "Do you want to proceed?".
+    // Any other "Do you want to ..." (fetch this content, use this tool, allow
+    // ...) belongs to a prompt of another kind, even with a `Bash command`
+    // heading still in the scrollback above it.
+    if let Some(rest) = lower.strip_prefix("do you want to ")
+        && rest.trim_end_matches(['?', ' ']) != "proceed"
+    {
+        return true;
+    }
     lower.starts_with("do you want to create ")
         || lower.starts_with("do you want to make this edit")
         || lower.starts_with("do you want to overwrite ")
@@ -470,6 +479,34 @@ mod tests {
     }
 
     #[test]
+    fn audit_c27_a_question_of_another_kind_never_verifies_against_a_scrollback_heading() {
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let pending = vec!["ls -la".to_owned()];
+        // Only a shell command is asked with "Do you want to proceed?".
+        for question in [
+            "Do you want to allow Claude to fetch this content?",
+            "Do you want to use synthetic_tool?",
+            "Do you want to add this server?",
+        ] {
+            let (summary, authority) = authorize(
+                summarize(question, context),
+                question,
+                context,
+                Some(&pending),
+            );
+            assert_eq!(authority, CommandAuthority::NotHeading, "{question}");
+            assert_ne!(summary.risk, "low", "{question}");
+        }
+        let (_, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Verified);
+    }
+
+    #[test]
     fn transcript_pending_list_is_bounded() {
         let tail = (0..40)
             .map(|i| tool_use(&format!("id{i}"), "Bash", &format!("echo {i}")))
@@ -867,12 +904,12 @@ mod tests {
             assert!(!decision.allowed, "{full}");
             assert_eq!(decision.reason, "危険操作は自動承認できません", "{full}");
         }
-        // Still low and matched: a redirection from a file, and output to
-        // PowerShell's null device.
+        // Still low and matched: a redirection from a file, and output to the
+        // null device (audit C18b: not `$null`, a variable in sh).
         for full in [
             "git status < ./synthetic.txt",
             "cat < ./synthetic.txt",
-            "cat ./synthetic.txt 2>\"$null\"",
+            "cat ./synthetic.txt 2>/dev/null",
         ] {
             let (summary, authority, allowed) = verified_decision(&policy, full);
             assert_eq!(authority, CommandAuthority::Verified, "{full}");
