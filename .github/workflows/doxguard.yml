@@ -30,15 +30,20 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.23.5'
 
-      - name: Install exact doxguard 0.2.0
-        run: npm install --prefix "$RUNNER_TEMP/doxguard-ci" --ignore-scripts --include=optional --package-lock=false --no-save doxguard@0.2.0
+      # Installed from the committed lockfile: npm ci refuses to run if
+      # package.json and package-lock.json disagree, and it checks every
+      # package against the integrity hash recorded in the lockfile.
+      - name: Install doxguard 0.2.0 from the lockfile
+        working-directory: .github/doxguard
+        run: npm ci --ignore-scripts --include=optional
 
       - name: Strict scan of all tracked files
         env:
           DOXGUARD_CONFIG: ${{ github.workspace }}/doxguard.ci.json
-        run: node "$RUNNER_TEMP/doxguard-ci/node_modules/doxguard/bin/doxguard.js" scan --all-tracked --block --strict --config doxguard.ci.json
+        run: node ".github/doxguard/node_modules/doxguard/bin/doxguard.js" scan --all-tracked --block --strict --config doxguard.ci.json
