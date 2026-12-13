@@ -45,6 +45,21 @@ pub fn blocked_public(ip: IpAddr) -> bool {
         }
     }
 }
+/// The only host a release resource fetch may be redirected to. The first
+/// request goes to the configured source; a redirect never leaves GitHub's
+/// raw content host, so a moved or hijacked source cannot hand the client to
+/// an arbitrary public site.
+pub const RESOURCE_REDIRECT_HOST: &str = "raw.githubusercontent.com";
+pub fn resource_redirect_allowed(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none_or(|port| port == 443)
+        && url.host_str().is_some_and(|host| {
+            host.trim_end_matches('.')
+                .eq_ignore_ascii_case(RESOURCE_REDIRECT_HOST)
+        })
+}
 pub fn validate_url(raw: &str, policy: Policy) -> Result<url::Url, NetworkError> {
     let url = url::Url::parse(raw).map_err(|_| NetworkError("invalid request URL"))?;
     let scheme_ok = match policy {
@@ -133,6 +148,26 @@ pub fn validate_redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audit_c29_resource_redirects_stay_on_the_raw_content_host() {
+        let ok = |u: &str| resource_redirect_allowed(&url::Url::parse(u).unwrap());
+        assert!(ok(
+            "https://raw.githubusercontent.com/o/r/main/resources/x.md"
+        ));
+        assert!(ok("https://RAW.githubusercontent.com./o/r/main/x"));
+        for bad in [
+            "https://evil.example/x",
+            "https://raw.githubusercontent.com.evil.example/x",
+            "https://example.com/x",
+            "http://raw.githubusercontent.com/x",
+            "https://raw.githubusercontent.com:8443/x",
+            "https://github.com/o/r/raw/main/x",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        // userinfo, assembled so the fixture is not an e-mail lookalike
+        assert!(!ok(&format!("https://u{}raw.githubusercontent.com/x", '@')));
+    }
     #[test]
     fn public_dns_mixed_answers_and_mapped_private_are_blocked_before_dial() {
         let url = validate_url("https://example.invalid/data", Policy::ExternalHttps).unwrap();

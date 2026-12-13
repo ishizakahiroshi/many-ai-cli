@@ -154,6 +154,8 @@ impl NativeSlashIo {
                     attempt.error("too many redirects")
                 } else if let Err(error) = external_url(attempt.url()) {
                     attempt.error(error)
+                } else if !crate::hub::network::resource_redirect_allowed(attempt.url()) {
+                    attempt.error("redirect host not allowed")
                 } else {
                     attempt.follow()
                 }
