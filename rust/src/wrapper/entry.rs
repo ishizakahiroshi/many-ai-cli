@@ -300,9 +300,8 @@ fn apply_hooks(
     let mut credential_written = false;
     for hook in &launch.required_hooks {
         // A project that widens Claude Code's sandbox would loosen the bounded
-        // tier from the repository; refuse and say why (owner's decision B1).
+        // tier from the repository; refuse on every OS (owner's decision B1 / audit K05).
         if let LaunchHook::ClaudeRegistrationSettings { bounded: true } = hook
-            && crate::config::CLAUDE_SANDBOX
             && let Some(reason) = super::hooks::project_widens_sandbox(context.cwd)
         {
             let message = format!(

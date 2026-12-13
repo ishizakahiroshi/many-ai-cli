@@ -72,9 +72,40 @@ export function ensureHubVerified(): Promise<HubProofResult> {
   return hubProof.ensure();
 }
 
+function stripTicketFromUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw, location.origin);
+    if (!parsed.searchParams.has('ticket')) return raw;
+    parsed.searchParams.delete('ticket');
+    const qs = parsed.searchParams.toString();
+    if (raw.startsWith('/')) {
+      return parsed.pathname + (qs ? `?${qs}` : '') + parsed.hash;
+    }
+    return parsed.href;
+  } catch (_) {
+    return raw;
+  }
+}
+
+/** 監査 K06 (R1-5): 切断・リセット時に DOM 上に残った ?ticket= URL を回収する。 */
+export function scrubDomAssetTickets(): void {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  try {
+    for (const el of document.querySelectorAll('[src*="ticket="]')) {
+      const val = el.getAttribute('src');
+      if (val && val.includes('ticket=')) el.setAttribute('src', stripTicketFromUrl(val));
+    }
+    for (const el of document.querySelectorAll('[href*="ticket="]')) {
+      const val = el.getAttribute('href');
+      if (val && val.includes('ticket=')) el.setAttribute('href', stripTicketFromUrl(val));
+    }
+  } catch (_) { /* DOM の無いテスト環境は無視 */ }
+}
+
 /** 接続が切れた。次に token を送る前に確かめ直させる。 */
 export function resetHubProof(): void {
   hubProof.reset();
+  scrubDomAssetTickets();
 }
 
 /** 相手を確かめられなかったので送らなかった、という失敗。 */
@@ -106,7 +137,38 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
     headers,
     credentials: init.credentials ?? 'same-origin',
   };
-  return fetch(path, merged);
+  try {
+    return await fetch(path, merged);
+  } catch (error) {
+    // 監査 K06 (R1-7): 通信失敗後は相手が入れ替わっている可能性があるため証明を破棄する。
+    resetHubProof();
+    throw error;
+  }
+}
+
+/**
+ * 監査 K06 (R1-6): PIN など資格情報を送る要求向け。
+ * token 無し（no-token）で相手の正体を確かめられない構成では送信を抑止する。
+ */
+export async function apiFetchVerified(path: string, init: RequestInit = {}): Promise<Response> {
+  const proof = await hubProof.ensure();
+  if (proof.outcome === 'unreachable') throw proof.error ?? new TypeError('Failed to fetch');
+  if (proof.outcome !== 'verified') throw new HubUnverifiedError(proof.outcome);
+  const headers = new Headers(init.headers);
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const merged: RequestInit = {
+    ...init,
+    headers,
+    credentials: init.credentials ?? 'same-origin',
+  };
+  try {
+    return await fetch(path, merged);
+  } catch (error) {
+    resetHubProof();
+    throw error;
+  }
 }
 
 // ---- 読み取り専用の券（asset ticket）----
@@ -190,9 +252,37 @@ if (token) {
   void refreshAssetTicket();
   setInterval(() => { void refreshAssetTicket(); }, 60 * 60 * 1000);
 } else {
-  fetch('/api/auth/status', { credentials: 'same-origin' })
-    .then((res) => { if (res.status === 401) showSignedOut(); })
-    .catch(() => { /* Hub に届かないときは接続の表示に任せる */ });
+  void signInOrShowSignedOut();
+}
+
+// token を持たずに開いたとき、tailscale serve 経由で、Hub の設定（hub.tailscale_logins）が
+// 許した Tailscale のアカウントの端末なら、Hub が token を渡す（判定は Hub の pin::tailscale）。
+// 渡されたら置き場へ入れて読み直す。渡されなければ、今までどおり未サインインの案内を出す。
+async function signInOrShowSignedOut(): Promise<void> {
+  // tailscale serve の網の中の住所は HTTPS。PC の手元の http の画面では聞かない（Hub も断る）。
+  if (globalThis.location?.protocol === 'https:' && await trySignInWithTailscale()) return;
+  try {
+    const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+    if (res.status === 401) showSignedOut();
+  } catch (_) { /* Hub に届かないときは接続の表示に任せる */ }
+}
+
+async function trySignInWithTailscale(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/auth/tailscale', { method: 'POST', credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      if (typeof data?.token === 'string' && data.token) {
+        loadToken(data.token, tokenTabOnly, tokenStores);
+        // 置けたかを読み直して確かめる。置けないブラウザで読み直すと、同じ所を回り続けるため。
+        if (loadToken('', tokenTabOnly, tokenStores) === data.token) {
+          location.reload();
+          return true;
+        }
+      }
+    }
+  } catch (_) { /* 渡されなければ未サインインの確かめへ進む */ }
+  return false;
 }
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.

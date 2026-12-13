@@ -12,6 +12,12 @@ Release artifacts are published at
 
 ### Added
 
+- On Linux, a browser on another device of yours can sign in to the Hub
+  without the token when the Hub is reached through `tailscale serve`. List
+  your Tailscale login in `hub.tailscale_logins`; opening the address is then
+  enough, and no token goes into the URL or the browser history. Another OS
+  user on the same machine, tagged devices, Funnel and unlisted logins still
+  need the token (#60).
 - The new-session form can remember the initial instruction. A checkbox under
   the field is set per launch target (Shell, Claude Code, Codex, ...): where it
   is on, the previous instruction is filled in again; other targets are not
@@ -144,6 +150,29 @@ Release artifacts are published at
   HTTP/3, TLS and DNS handling. The release jobs run `bun install` with Bun
   before building the web assets embedded in every binary, so the pinned
   version, the toolchain checks and the README toolchain table move to 1.4.5.
+- **Bounded Claude sessions ignore repository-local settings and block `.git`
+  and Hub root access.** Bounded Claude runs now pass `--setting-sources user`
+  so untrusted repository `.claude/settings*.json` hooks and allow rules do not
+  load, enforce project sandbox-widening checks on all OSes, add deny rules for
+  `.git` writes and the Hub private directory (`sandbox.filesystem.denyRead`
+  where sandboxed), and disable `core.fsmonitor` and `diff.submodule` alongside
+  `core.hooksPath` for unsandboxed bounded children.
+- **Approval verification counts every unanswered tool call and uses the latest
+  command heading.** Non-Bash pending tool calls in Claude's transcript now
+  prevent a concurrent shell call from verifying as the sole pending command,
+  explicit file-edit/create prompts no longer match scrollback shell headings,
+  and heading extraction reads from the last heading on screen.
+- **Hardened Hub identity checks across Service Worker, reconnects, DOM tickets
+  and PIN login.** The Service Worker no longer stores the Hub token or appends
+  `?token=` to notification-click URLs, `resetHubProof()` scrubs lingering
+  `?ticket=` attributes from the DOM and runs on wake/online/network errors,
+  and PIN requests require a verified Hub proof (`no-token` configurations no
+  longer send PINs unverified).
+- **Outbound notification masking and board link filtering tightened.**
+  Notification redaction now masks URL userinfo credentials, inline `-u` and
+  `-p` credentials, `*_PASS=` / non-path `PWD=`, and multi-value `Cookie:`
+  headers. Board `成果:` / `計画:` HTTPS links are restricted to known code
+  hosting hosts or the configured board host.
 
 ## [0.13.0] - 2026-12-07
 

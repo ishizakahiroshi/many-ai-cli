@@ -389,7 +389,7 @@ const LAUNCH_BODY_LIMIT: usize = 1024;
 /// before any credential is checked. Uploads get the time a slow line needs.
 fn body_deadline(path: &str) -> std::time::Duration {
     let seconds = match path {
-        "/api/auth/launch" => 10,
+        "/api/auth/launch" | "/api/auth/tailscale" => 10,
         _ if body_policy(path).0 > http::JSON_BODY_LIMIT => 10 * 60,
         _ => 30,
     };
@@ -402,7 +402,7 @@ fn body_policy(path: &str) -> (usize, bool) {
     match path {
         // Read before any credential is checked: the body is one launch code
         // (audit N28).
-        "/api/auth/launch" => (LAUNCH_BODY_LIMIT, true),
+        "/api/auth/launch" | "/api/auth/tailscale" => (LAUNCH_BODY_LIMIT, true),
         super::iris_execution::PATH => (super::iris_execution_mcp::MAX_BYTES, false),
         "/api/logs/legacy-notice" => (1 << 16, true),
         "/api/attach" => (11 * 1024 * 1024, false),
