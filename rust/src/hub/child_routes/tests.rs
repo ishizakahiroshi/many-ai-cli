@@ -119,6 +119,13 @@ impl ConfirmationExecutor for BoundExecutor {
     ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>> {
         self.0.get().unwrap().spawn(r, c)
     }
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<crate::orchestration::child_launch::ChildFolder>, SessionError> {
+        self.0.get().unwrap().child_folder(parent, requested)
+    }
     fn record_refusal<'a>(
         &'a self,
         r: &'a PendingSpawnConfirmation,
@@ -247,10 +254,12 @@ async fn fixture_with_parent(
         warning: Arc::new(|_, _| {}),
     })
     .unwrap();
+    let home = runtime.join("home");
+    std::fs::create_dir_all(&home).unwrap();
     let preparation = ChildPreparer::new(
         &paths,
         project,
-        None,
+        Some(home),
         WorktreeGit::new("git".into(), Default::default()),
     )
     .unwrap();
@@ -295,7 +304,8 @@ fn scoped_request(parent: SessionBinding, extra: serde_json::Value) -> Request {
 #[tokio::test]
 async fn a_session_credential_cannot_start_a_child_outside_its_workspace() {
     let f = fixture("off", 4).await;
-    for cwd in ["..", "../..", "nowhere/../.."] {
+    std::fs::create_dir_all(f.paths.root().join("sibling")).unwrap();
+    for cwd in ["../sibling", "nowhere/../../sibling"] {
         let response = f
             .route
             .spawn_scoped(
@@ -384,6 +394,212 @@ async fn a_tier_a_person_remembered_for_the_role_is_not_lowered_by_the_ceiling()
     assert_eq!(response.status, 200);
     let specs = f.io.specs.lock().unwrap();
     assert_eq!(specs[0].permission_mode, "bypassPermissions");
+}
+// ---- A folder outside the parent's workspace, approved in the dashboard. ----
+
+/// A Windows junction made with a `\\?\` spelling is not followed; use the plain one.
+#[cfg(windows)]
+fn plain(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+}
+fn link_dir(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null",
+            ])
+            .env("LINK_PATH", plain(link))
+            .env("LINK_TARGET", plain(target))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+async fn register_parent_in(f: &Fixture, cwd: &std::path::Path) -> SessionBinding {
+    f.core
+        .register(
+            RegisterRequest {
+                message: crate::proto::Message {
+                    provider: "copilot".into(),
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    pid: 9,
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                spawn_proof: None,
+            },
+            WrapperConnectionId(7),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .binding
+}
+fn spawn_in_background(
+    f: &Fixture,
+    parent: SessionBinding,
+    cwd: &std::path::Path,
+) -> tokio::task::JoinHandle<Response> {
+    let route = f.route.clone();
+    let request = scoped_request(parent, serde_json::json!({"cwd": cwd.to_string_lossy()}));
+    tokio::spawn(async move {
+        route
+            .spawn_scoped(
+                &request,
+                None,
+                &HttpWaitCancellation::default(),
+                Timestamp::now(),
+                Some(parent),
+            )
+            .await
+    })
+}
+async fn pending_confirmation(f: &Fixture) -> PendingSpawnConfirmation {
+    bounded(async {
+        loop {
+            if let Some(p) = f.core.pending().into_iter().next() {
+                break p;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+/// Answers the pending confirmation; `dashboard` carries the dashboard's proof.
+async fn decide(f: &Fixture, pending: PendingSpawnConfirmation, approved: bool, dashboard: bool) {
+    let mut proof = VerifiedConfirmationRequest::after_server_authentication(f.core.auth_epoch());
+    if dashboard {
+        proof = proof.with_ui_origin(Some(VerifiedUiOrigin::after_server_verification(
+            f.core.auth_epoch(),
+        )));
+    }
+    let decision = f
+        .core
+        .clone()
+        .accept_decision(
+            SpawnConfirmationResponse {
+                confirmation_id: pending.id,
+                approved,
+                ..Default::default()
+            },
+            proof,
+            Timestamp::now(),
+        )
+        .unwrap();
+    f.io.release.add_permits(1);
+    let task = tokio::spawn(decision.run(TaskCancellation::default()).unwrap());
+    bounded(task).await.unwrap();
+}
+fn canonical_plain(path: &std::path::Path) -> String {
+    let real = std::fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    real.strip_prefix(r"\\?\").unwrap_or(&real).to_owned()
+}
+#[tokio::test]
+async fn an_outside_folder_is_shown_resolved_and_launched_there_once_approved() {
+    let f = fixture("on", 4).await;
+    let other = f.paths.root().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let written = f.paths.root().join("project").join("..").join("other");
+    let started = spawn_in_background(&f, f.parent, &written);
+    let pending = pending_confirmation(&f).await;
+    // The dialog shows the resolved folder, not the spelling the AI wrote.
+    assert_eq!(pending.body.request().cwd, canonical_plain(&other));
+    decide(&f, pending, true, true).await;
+    assert_eq!(bounded(started).await.unwrap().status, 200);
+    assert_eq!(
+        f.io.specs.lock().unwrap()[0].cwd.to_string_lossy(),
+        canonical_plain(&other)
+    );
+}
+#[tokio::test]
+async fn a_refused_or_token_only_approval_never_starts_a_child_outside() {
+    let f = fixture("on", 4).await;
+    let other = f.paths.root().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    for (approved, dashboard) in [(false, true), (true, false)] {
+        let started = spawn_in_background(&f, f.parent, &other);
+        let pending = pending_confirmation(&f).await;
+        decide(&f, pending, approved, dashboard).await;
+        assert_eq!(
+            bounded(started).await.unwrap().status,
+            403,
+            "{approved} {dashboard}"
+        );
+    }
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_credential_folder_is_refused_even_before_a_dialog_would_be_shown() {
+    let f = fixture("on", 4).await;
+    let home = f.paths.root().join("home");
+    std::fs::create_dir_all(home.join(".ssh").join("keys")).unwrap();
+    // As written, and through a link in the parent's own folder.
+    let link = f.paths.root().join("project").join("innocent");
+    link_dir(&link, &home.join(".ssh"));
+    for target in [home.join(".ssh"), home.join(".ssh").join("keys"), link] {
+        let response = spawn_in_background(&f, f.parent, &target).await.unwrap();
+        assert_eq!(response.status, 403, "{}", target.display());
+    }
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_conductor_in_home_may_spawn_into_a_project_folder_once_approved() {
+    let f = fixture("on", 4).await;
+    let home = f.paths.root().join("home");
+    let project = f.paths.root().join("work").join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let parent = register_parent_in(&f, &home).await;
+    let started = spawn_in_background(&f, parent, &project);
+    let pending = pending_confirmation(&f).await;
+    assert_eq!(pending.body.request().cwd, canonical_plain(&project));
+    decide(&f, pending, true, true).await;
+    assert_eq!(bounded(started).await.unwrap().status, 200);
+    assert_eq!(
+        f.io.specs.lock().unwrap()[0].cwd.to_string_lossy(),
+        canonical_plain(&project)
+    );
+    // Home itself is never a child's folder, approved or not.
+    let refused = spawn_in_background(&f, parent, &home).await.unwrap();
+    assert_eq!(refused.status, 400);
+}
+#[tokio::test]
+async fn a_folder_that_changed_after_approval_is_not_launched() {
+    let f = fixture("on", 4).await;
+    let other = f.paths.root().join("other");
+    let elsewhere = f.paths.root().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let started = spawn_in_background(&f, f.parent, &other);
+    let pending = pending_confirmation(&f).await;
+    // Between the approval being shown and the launch, the folder becomes a link.
+    std::fs::remove_dir(&other).unwrap();
+    link_dir(&other, &elsewhere);
+    decide(&f, pending, true, true).await;
+    let response = bounded(started).await.unwrap();
+    assert_eq!(response.status, 403);
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn without_a_dialog_the_child_stays_in_the_parents_folder() {
+    let f = fixture("off", 4).await;
+    let other = f.paths.root().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let response = spawn_in_background(&f, f.parent, &other).await.unwrap();
+    assert_eq!(response.status, 403);
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
 }
 fn request(parent: SessionBinding, origin: &str) -> Request {
     Request {method:"POST".into(),path:format!("/api/sessions/{}/spawn-child",parent.session.0),body:serde_json::to_vec(&serde_json::json!({"role":"worker","provider":"copilot","same_tree":true,"origin":origin})).unwrap(),..Default::default()}

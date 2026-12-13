@@ -70,6 +70,41 @@ export interface SpawnConfirmationRecord {
   approval: Record<string, Record<string, ChildApproval>>;
   // 画面なし実行の払い方（Issue #14）。この 1 回だけの選択で、次回へ覚えない。
   billing: SpawnBillingDisclosure;
+  // AI の指揮役が始めたリレーの確認（子 1 つの起動ではない）。リレーの全ての役を
+  // provider・実際に走る権限の段・フォルダと一緒に 1 回で見せる。無ければ通常の確認。
+  relayRoles?: RelayRoleView[];
+}
+
+// リレーの確認に載る 1 つの役。dangerous は権限の段が full の役（見た目で目立たせる）。
+export interface RelayRoleView {
+  role: string;
+  provider: string;
+  tier: string;
+  folder: string;
+  dangerous: boolean;
+}
+
+// Hub が確認の `data`（base64 の JSON）の relay_roles に載せるリレーの全ての役。
+// 欄を持たない古い Hub・通常の確認では空で、そのときは通常の起動確認として描く。
+export function relayRolesFromMessageData(data: unknown): RelayRoleView[] {
+  if (typeof data !== 'string' || !data || data.length > 65536) return [];
+  let parsed: any;
+  try {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch (_) {
+    return [];
+  }
+  if (!parsed || !Array.isArray(parsed.relay_roles)) return [];
+  const text = (value: unknown, limit: number): string =>
+    typeof value === 'string' && value.length <= limit ? value : '';
+  return parsed.relay_roles.slice(0, 8).map((r: any) => ({
+    role: text(r?.role, 40),
+    provider: text(r?.provider, 64),
+    tier: text(r?.tier, 20),
+    folder: text(r?.folder, 1024),
+    dangerous: r?.dangerous === true,
+  })).filter((r: RelayRoleView) => r.role);
 }
 
 // Hub が確認の `data`（base64 の JSON）に載せる払い方の開示。取り出し方そのもの
@@ -427,6 +462,7 @@ export function recordFromMessage(m: any): SpawnConfirmationRecord {
     requestedAtMs: Number(m?.spawn_requested_at_ms || 0) || Date.now(),
     approval: approvalsFromMessage(m?.spawn_child_approval),
     billing: billingFromMessageData(m?.data),
+    relayRoles: relayRolesFromMessageData(m?.data),
   };
 }
 

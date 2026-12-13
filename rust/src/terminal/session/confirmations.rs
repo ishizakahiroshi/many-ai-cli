@@ -51,6 +51,18 @@ pub trait ConfirmationExecutor: Send + Sync {
         request: ConfirmedChildRequest,
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>>;
+    /// Where the folder a request names lies for a child nobody has placed
+    /// (see `ChildPreparer::plan_cwd`), or `None` for an executor that does not
+    /// look at folders. A refusal (a credential folder, home, a share) is an
+    /// error.
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<crate::orchestration::child_launch::ChildFolder>, SessionError> {
+        let _ = (parent, requested);
+        Ok(None)
+    }
     fn record_refusal<'a>(
         &'a self,
         pending: &'a PendingSpawnConfirmation,
@@ -477,7 +489,7 @@ fn billing_disclosure_data(
     billing: &config::headless_billing::BillingDisclosure,
 ) -> Vec<u8> {
     let api = body.billing_mode.trim() == config::headless_billing::API_KEY;
-    serde_json::to_vec(&serde_json::json!({
+    let mut data = serde_json::json!({
         "version": 1,
         "billing_mode": if api {
             config::headless_billing::API_KEY
@@ -489,8 +501,13 @@ fn billing_disclosure_data(
         "billing_profiles": billing.profiles,
         "billing_revision": billing.revision,
         "billing_unavailable": billing.unavailable.map(|error| error.to_string()),
-    }))
-    .unwrap_or_default()
+    });
+    // A relay start asks once for the whole plan: every role with its provider,
+    // the tier it will really run at and its folder.
+    if !body.relay_gate.is_empty() {
+        data["relay_roles"] = serde_json::json!(body.relay_gate);
+    }
+    serde_json::to_vec(&data).unwrap_or_default()
 }
 impl State {
     pub(super) fn confirmation_frames(

@@ -319,9 +319,26 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
   const branchStr = String(parent?.branch || '').trim();
   const parentTitle = String(parent?.label || parent?.display_name || '').trim();
 
+  const relayRoles = record.relayRoles ?? [];
+  // リレーの確認は役の一覧だけを見せる。子 1 つ分の欄（CLI・権限・指示文）は出さない。
+  const relayRolesHtml = (): string => `<div class="spawn-confirm-relay">
+      <p class="spawn-confirm-relay-intro">${escapeHtml(t('spawn_confirm_relay_intro'))}</p>
+      <table class="spawn-confirm-relay-roles"><thead><tr>
+        <th>${escapeHtml(t('spawn_role_table_role'))}</th>
+        <th>${escapeHtml(t('spawn_role_table_cli'))}</th>
+        <th>${escapeHtml(t('spawn_confirm_permission_preset'))}</th>
+        <th>${escapeHtml(t('spawn_confirm_cwd'))}</th>
+      </tr></thead><tbody>${relayRoles.map((r) => `<tr${r.dangerous ? ' class="spawn-confirm-relay-danger"' : ''}>
+        <td>${escapeHtml(spawnConfirmRoleLabel(r.role))}</td>
+        <td>${escapeHtml(r.provider)}</td>
+        <td>${escapeHtml(r.tier)}${r.dangerous ? ` <strong>${escapeHtml(t('spawn_confirm_relay_danger'))}</strong>` : ''}</td>
+        <td class="spawn-confirm-path">${escapeHtml(r.folder)}</td>
+      </tr>`).join('')}</tbody></table>
+    </div>`;
+
   dialog.innerHTML = `<form class="spawn-confirm-form">
   <div class="ui-modal__header spawn-confirm-header">
-    <h2 class="ui-modal__title spawn-confirm-title">${escapeHtml(t('spawn_confirm_title'))}</h2>
+    <h2 class="ui-modal__title spawn-confirm-title">${escapeHtml(t(relayRoles.length ? 'spawn_confirm_relay_title' : 'spawn_confirm_title'))}</h2>
     ${record.parentId ? `<span class="spawn-confirm-parent">${escapeHtml(t('spawn_confirm_parent', { id: record.parentId }))}${parentTitle ? ' · ' + escapeHtml(parentTitle) : ''}</span>` : ''}
   </div>
   <div class="ui-modal__body spawn-confirm-body">
@@ -339,7 +356,8 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
       <dd data-spawn-confirm-elapsed>${escapeHtml(formatElapsed(record.requestedAtMs))}</dd>
     </dl>
     ${parentGone ? `<p class="spawn-confirm-parent-gone">${escapeHtml(t('spawn_confirm_parent_gone'))}</p>` : ''}
-    <div class="spawn-confirm-fields">
+    ${relayRoles.length ? relayRolesHtml() : ''}
+    <div class="spawn-confirm-fields"${relayRoles.length ? ' hidden' : ''}>
       <label class="spawn-confirm-field">
         <span class="spawn-confirm-field-label">${escapeHtml(t('spawn_role_table_cli'))}</span>
         <span class="spawn-confirm-provider-row">
@@ -398,7 +416,7 @@ function showSpawnConfirmationDialog(record: SpawnConfirmationRecord): void {
         <span class="spawn-confirm-trust-text" data-spawn-confirm-trust-text>${folderTrustTextHtml(provider)}</span>
       </label>
     </div>
-    <div class="spawn-confirm-prompt-block">
+    <div class="spawn-confirm-prompt-block"${relayRoles.length ? ' hidden' : ''}>
       <div class="spawn-confirm-prompt-head">
         <span>${escapeHtml(t('spawn_confirm_prompt'))}</span>
         ${truncated ? `<span class="spawn-confirm-prompt-note">${escapeHtml(t('spawn_confirm_prompt_truncated', { shown: shownPrompt.length, total: prompt.length }))}</span>` : ''}

@@ -9,6 +9,7 @@ use crate::{
     orchestration::child_launch::ChildPreparer,
     profile::registry::{Registry, default_adapters, embedded_definitions},
     proto::provider::Layers,
+    terminal::session::confirmations::{ConfirmationExecutor, ConfirmationPresentation},
     terminal::{
         events::CoreEventBus,
         journal::{JournalOptions, SessionJournal},
@@ -456,6 +457,35 @@ impl WrappedSessionSpawner for Io {
         })
     }
 }
+#[derive(Default)]
+struct BoundExecutor(std::sync::OnceLock<Arc<dyn ConfirmationExecutor>>);
+impl ConfirmationExecutor for BoundExecutor {
+    fn presentation(&self) -> Result<ConfirmationPresentation, SessionError> {
+        self.0.get().unwrap().presentation()
+    }
+    fn spawn<'a>(
+        &'a self,
+        r: ConfirmedChildRequest,
+        c: TaskCancellation,
+    ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>> {
+        self.0.get().unwrap().spawn(r, c)
+    }
+    fn record_refusal<'a>(
+        &'a self,
+        r: &'a PendingSpawnConfirmation,
+        c: TaskCancellation,
+    ) -> CoreFuture<'a, Result<(), SessionError>> {
+        self.0.get().unwrap().record_refusal(r, c)
+    }
+    fn notify_waiter_gone<'a>(
+        &'a self,
+        r: &'a PendingSpawnConfirmation,
+        outcome: &'a Result<ChildSpawnResult, SessionError>,
+        c: TaskCancellation,
+    ) -> CoreFuture<'a, Result<(), SessionError>> {
+        self.0.get().unwrap().notify_waiter_gone(r, outcome, c)
+    }
+}
 struct Fixture {
     _tasks: HubTaskOwner,
     core: Arc<SessionEngine>,
@@ -490,8 +520,12 @@ async fn fixture_with(
     let tasks = HubTaskOwner::new(tokio::runtime::Handle::current());
     let io = Arc::new(Io::default());
     let effects: Arc<dyn CoreEffectSink> = io.clone();
+    let bound = Arc::new(BoundExecutor::default());
     let core = Arc::new(SessionEngine::new(
-        EngineOptions::default(),
+        EngineOptions {
+            confirmation_executor: Some(bound.clone()),
+            ..Default::default()
+        },
         Arc::new(SessionJournal::new(
             paths.clone(),
             None,
@@ -574,6 +608,7 @@ async fn fixture_with(
         .with_board_store(orchestration.board_store()),
         orchestration.clone(),
     ));
+    assert!(bound.0.set(executor.clone()).is_ok());
     let program = RelayProgram::new(RelayDependencies {
         core: Arc::downgrade(&core),
         effects: Arc::downgrade(&effects),
@@ -2615,56 +2650,205 @@ async fn start_as(
             .await
     }
 }
+/// Waits for the one pending confirmation of a relay and answers it.
+async fn answer_relay_confirmation(
+    f: &Fixture,
+    approved: bool,
+    dashboard: bool,
+) -> Vec<RelayRoleDisclosure> {
+    let pending = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(p) = f.core.pending().into_iter().next() {
+                break p;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the relay start put up no confirmation");
+    let listed = pending.body.request().relay_gate.clone();
+    let mut proof = VerifiedConfirmationRequest::after_server_authentication(f.core.auth_epoch());
+    if dashboard {
+        proof = proof.with_ui_origin(Some(VerifiedUiOrigin::after_server_verification(
+            f.core.auth_epoch(),
+        )));
+    }
+    let decision = f
+        .core
+        .clone()
+        .accept_decision(
+            SpawnConfirmationResponse {
+                confirmation_id: pending.id,
+                approved,
+                ..Default::default()
+            },
+            proof,
+            Timestamp::now(),
+        )
+        .unwrap();
+    let future = decision.run(TaskCancellation::default()).unwrap();
+    tokio::spawn(future).await.unwrap();
+    listed
+}
+fn start_in_background(
+    f: &Fixture,
+    name: &str,
+) -> tokio::task::JoinHandle<Result<(proto::RelayStatus, String), RelayError>> {
+    let program = f.program.clone();
+    let binding = f.parent;
+    let body = request(f, name, false, false);
+    tokio::spawn(async move {
+        program
+            .start_relay(binding, body, Timestamp::now(), TaskCancellation::default())
+            .await
+    })
+}
 #[tokio::test]
-async fn relay_started_with_a_session_credential_does_not_skip_the_confirmation_setting() {
-    // Default settings: confirmation on, unattended children at full access.
-    let f = fixture(6).await;
-    let error = start_as(&f, true, request(&f, "scoped-default", false, false))
+async fn a_relay_an_ai_starts_waits_for_the_dashboard_and_starts_once_approved() {
+    let f = fixture(8).await;
+    let started = start_in_background(&f, "approve");
+    let listed = answer_relay_confirmation(&f, true, true).await;
+    // The whole plan, with the tier each role really runs at.
+    assert_eq!(
+        listed.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
+        ["implementation", "review"]
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|r| r.provider == "codex" && r.tier == "full" && r.dangerous)
+    );
+    let parent_cwd = f.core.details(f.parent.session).unwrap().snapshot.cwd;
+    assert!(listed.iter().all(|r| r.folder == parent_cwd));
+    let (status, _) = started.await.unwrap().unwrap();
+    assert!(status.implementation_session_id > 0);
+    // Nothing is confirmed a second time for the children.
+    assert!(f.core.pending().is_empty());
+}
+#[tokio::test]
+async fn a_refused_relay_does_not_start_and_the_conductor_is_told() {
+    let f = fixture(8).await;
+    let started = start_in_background(&f, "deny");
+    answer_relay_confirmation(&f, false, true).await;
+    let error = started.await.unwrap().err().unwrap();
+    assert_eq!((error.status, error.code.as_str()), (403, "relay_refused"));
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+    assert!(f.program.list(f.parent.session).unwrap().is_empty());
+}
+#[tokio::test]
+async fn a_relay_nobody_answers_does_not_start() {
+    let f = fixture(8).await;
+    f.program
+        .confirm_timeout_ms
+        .store(50, std::sync::atomic::Ordering::Relaxed);
+    let error = start_as(&f, true, request(&f, "timeout", false, false))
         .await
         .err()
-        .expect("a session credential cannot start a full-access relay unconfirmed");
+        .unwrap();
     assert_eq!(
         (error.status, error.code.as_str()),
-        (403, "relay_confirmation_required")
+        (408, "relay_confirmation_timeout")
     );
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
-    // The same request from the dashboard (the Hub's own token) is a person's.
+    assert!(f.program.list(f.parent.session).unwrap().is_empty());
+}
+#[tokio::test]
+async fn an_approval_without_the_dashboards_proof_does_not_start_a_relay() {
+    let f = fixture(8).await;
+    let started = start_in_background(&f, "token-only");
+    answer_relay_confirmation(&f, true, false).await;
+    assert!(started.await.unwrap().is_err());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn confirmation_off_and_a_dashboard_start_need_no_approval() {
+    let f = fixture(8).await;
+    // A person starting it from the relay dialog is the approval.
     start_as(&f, false, request(&f, "dashboard", false, false))
         .await
         .unwrap();
-    // A person who turned the confirmation off asked for this.
+    assert!(f.core.pending().is_empty());
+    // A person who turned confirmations off asked for this.
     tune(&f, |o| o.spawn_confirm_mode = "off".into());
     start_as(&f, true, request(&f, "scoped-off", false, false))
         .await
         .unwrap();
 }
 #[tokio::test]
-async fn relay_from_a_session_credential_stays_under_the_configured_permission_ceiling() {
+async fn a_child_outside_what_was_approved_is_refused() {
+    let f = fixture(8).await;
+    let cwd = f.paths.root().to_string_lossy().into_owned();
+    let approved = |role: &str, provider: &str, tier: &str, folder: &str| RelayRoleDisclosure {
+        role: role.into(),
+        provider: provider.into(),
+        tier: tier.into(),
+        folder: folder.into(),
+        dangerous: tier == "full",
+    };
+    let settings = |provider: &str, preset: &str| Role {
+        provider: provider.into(),
+        permission_preset: preset.into(),
+        ..Default::default()
+    };
+    let run = |roles: Vec<RelayRoleDisclosure>, child_cwd: &str| {
+        Run::new(
+            RelayFile {
+                approved_roles: roles,
+                child_cwd: child_cwd.into(),
+                ..Default::default()
+            },
+            Timestamp::now(),
+        )
+    };
+    let check = |run: &Run, role: &str, settings: &Role| {
+        f.program.check_approved_child(run, role, settings)
+    };
+    // Within the list: the same role, provider, tier and folder.
+    let bounded = run(
+        vec![approved("implementation", "codex", "bounded", &cwd)],
+        &cwd,
+    );
+    assert!(check(&bounded, "implementation", &settings("codex", "bounded")).is_ok());
+    assert!(check(&bounded, "implementation", &settings("codex", "attended")).is_ok());
+    // A higher tier than approved (an escalation) is refused.
+    for preset in ["full", ""] {
+        let error = check(&bounded, "implementation", &settings("codex", preset)).unwrap_err();
+        assert_eq!(error.code, "relay_child_not_approved", "{preset:?}");
+    }
+    // A role, a provider or a folder that was not listed is refused.
+    assert!(check(&bounded, "review", &settings("codex", "bounded")).is_err());
+    assert!(check(&bounded, "implementation", &settings("claude", "bounded")).is_err());
+    let elsewhere = run(
+        vec![approved("implementation", "codex", "bounded", &cwd)],
+        "elsewhere-synthetic",
+    );
+    assert!(check(&elsewhere, "implementation", &settings("codex", "bounded")).is_err());
+    // A relay a person started from the dashboard has no list to check.
+    let human = run(Vec::new(), "anywhere");
+    assert!(check(&human, "implementation", &settings("codex", "full")).is_ok());
+}
+#[tokio::test]
+async fn relay_from_a_session_credential_with_a_tier_ceiling_still_asks() {
     let f = fixture(8).await;
     tune(&f, |o| o.child_permission_default = "bounded".into());
-    // Roles that ask for nothing run at the ceiling: allowed.
     let mut quiet = request(&f, "ceiling-quiet", false, false);
     quiet.acknowledge_child_full_bypass = false;
-    start_as(&f, true, quiet).await.unwrap();
-    // A role that names full access is above the ceiling.
-    let mut wide = request(&f, "ceiling-wide", false, false);
-    for role in wide.roles.values_mut().flatten() {
-        role.permission_preset = "full".into();
-    }
-    let error = start_as(&f, true, wide)
-        .await
-        .err()
-        .expect("full access is above a bounded ceiling");
-    assert_eq!(
-        (error.status, error.code.as_str()),
-        (403, "relay_confirmation_required")
-    );
-    // A person's relay may still choose full (the relay dialog's role table).
-    let mut chosen = request(&f, "ceiling-person", false, false);
-    for role in chosen.roles.values_mut().flatten() {
-        role.permission_preset = "full".into();
-    }
-    start_as(&f, false, chosen).await.unwrap();
+    let program = f.program.clone();
+    let binding = f.parent;
+    let started = tokio::spawn(async move {
+        program
+            .start_relay(
+                binding,
+                quiet,
+                Timestamp::now(),
+                TaskCancellation::default(),
+            )
+            .await
+    });
+    // Nothing runs above bounded, and it is shown as such, not as dangerous.
+    let listed = answer_relay_confirmation(&f, true, true).await;
+    assert!(listed.iter().all(|r| r.tier == "bounded" && !r.dangerous));
+    started.await.unwrap().unwrap();
 }
 #[tokio::test]
 async fn relay_refuses_a_permission_preset_the_schema_does_not_know() {

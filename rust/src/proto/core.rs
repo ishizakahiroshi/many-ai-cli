@@ -2293,6 +2293,22 @@ pub struct ChildSpawnRequest {
     pub claimed_origin: String,
     #[serde(rename = "remember_permission")]
     pub remember_permission: Option<bool>,
+    /// Internal, never read from or written to JSON: a relay start waiting for
+    /// a person lists here every role it would run (see `RelayRoleDisclosure`).
+    /// A request that carries it is the relay approval, not a child to launch.
+    #[serde(skip)]
+    pub relay_gate: Vec<RelayRoleDisclosure>,
+}
+/// One role of a relay the dashboard confirmation lists, and what an approval
+/// allows: the role, its provider, the tier it will really run at and the
+/// folder (the repository folder, or the folder worktrees are made under).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayRoleDisclosure {
+    pub role: String,
+    pub provider: String,
+    pub tier: String,
+    pub folder: String,
+    pub dangerous: bool,
 }
 
 /// Source: orchestration.go spawnConfirmationResponse. Claims confer no authority.
