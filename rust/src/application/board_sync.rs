@@ -705,15 +705,15 @@ fn https_shape(url: &str) -> Option<reqwest::Url> {
             // not a page that exists.
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '…')
         && outbound_clean(url))
-        .then(|| reqwest::Url::parse(url).ok())
-        .flatten()
-        .filter(|u| {
-            u.host_str().is_some()
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.query().is_none()
-                && u.fragment().is_none()
-        })
+    .then(|| reqwest::Url::parse(url).ok())
+    .flatten()
+    .filter(|u| {
+        u.host_str().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
 }
 
 /// A commit page the Hub built from the repository's own `origin`.
@@ -792,6 +792,7 @@ fn clean_line(text: &str) -> String {
 }
 
 /// The first sentence of a summary's first line.
+#[cfg(test)]
 fn first_sentence(summary: &str) -> String {
     truncate(&first_sentence_full(summary), SENTENCE_MAX)
 }
