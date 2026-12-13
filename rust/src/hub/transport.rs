@@ -239,10 +239,35 @@ async fn handle(
     // back only when the OS says the connection's client end is root. Whose
     // connection this is is known here and nowhere later. Only a request that
     // names a Tailscale login needs the socket tables read.
-    mark_tailscale_peer(&mut request, |peer_port| {
-        crate::process::listener::loopback_peer_is_superuser(peer_port, state.services.bound_port())
-            .unwrap_or(false)
-    });
+    // The socket tables are read from a blocking thread, not on the async
+    // worker that serves every other connection.
+    // A client's own mark is removed first, with no table read.
+    mark_tailscale_peer(&mut request, |_| false);
+    if super::auth::is_loopback(&request.remote_addr)
+        && !request
+            .header(super::pin::TAILSCALE_LOGIN_HEADER)
+            .is_empty()
+    {
+        let bound_port = state.services.bound_port();
+        request = match tokio::task::spawn_blocking(move || {
+            mark_tailscale_peer(&mut request, |peer_port| {
+                crate::process::listener::loopback_peer_is_superuser(peer_port, bound_port)
+                    .unwrap_or(false)
+            });
+            request
+        })
+        .await
+        {
+            Ok(request) => request,
+            Err(_) => {
+                return response(Response::error(
+                    500,
+                    "internal",
+                    "request could not be prepared",
+                ));
+            }
+        };
+    }
     if request.path == "/ws"
         && let Some(websockets) = state.websockets
     {
@@ -1119,6 +1144,8 @@ mod tests {
             super::super::auth::verified_tailscale_login(&{
                 let mut r = r.clone();
                 r.headers.push(("X-Forwarded-Proto".into(), "https".into()));
+                r.headers
+                    .push(("X-Forwarded-For".into(), "198.51.100.5".into()));
                 r
             })
             .is_some()
