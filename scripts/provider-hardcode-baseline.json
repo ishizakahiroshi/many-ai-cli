@@ -168,6 +168,10 @@
       "count": 7,
       "reason": "identity: Core 固定版から取り込む同梱 7 件の列挙。設定とプロトコルが持っていた識別子と登録順をここで共用する。"
     },
+    "rust/src/files/scope.rs": {
+      "count": 1,
+      "reason": "vendor: OpenCode が自分のデータフォルダ（opencode）に置く旧式のログインのファイル auth.json を、ファイル画面の秘密の読取拒否に入れる行（2026-12-13 の監査 C3）。フォルダ名が製品名そのもので、宣言へ出せる値ではない"
+    },
     "rust/src/orchestration/child_options.rs": {
       "count": 7,
       "reason": "identity: 同梱 7 本そのものの一覧・予約 id・画面や設定の固定項目（宣言の置き場に当たる。登録した CLI の分岐ではない）"
