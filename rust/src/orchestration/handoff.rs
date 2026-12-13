@@ -599,6 +599,20 @@ impl crate::terminal::session::SessionRecordIndex for HandoffStore {
     ) -> bool {
         HandoffStore::continues_legacy_launch(self, number, started_at, provider, cwd)
     }
+    fn launch_recorded(&self, day: &str, number: i64, provider: &str) -> bool {
+        [
+            RecordKey::dated(day, number),
+            Some(RecordKey::legacy(number)),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|key| {
+            self.read_current_session(key)
+                .ok()
+                .and_then(|records| records.into_iter().next())
+                .is_some_and(|start| start.kind == KIND_SESSION_START && start.provider == provider)
+        })
+    }
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct DirStatus {
