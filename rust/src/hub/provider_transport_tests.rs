@@ -69,10 +69,50 @@ async fn served_provider_crud_uses_persisted_registry_and_ignores_delete_body() 
     let base = format!("http://127.0.0.1:{port}/api/providers");
     let token = "token=synthetic-provider-http-token";
     assert_eq!(client.get(&base).send().await.unwrap().status(), 401);
-    let created = client.post(format!("{base}?{token}")).json(&json!({"schema_version":1,"id":"fixture-http","display_name":"HTTP fixture","launch":{"executable":"fixture-only-no-execution"}})).send().await.unwrap();
-    assert_eq!(created.status(), 201);
-    let created: Value = created.json().await.unwrap();
-    let revision = created["revision"].as_str().unwrap();
+    // Adding an AI CLI needs the dashboard's proof, which a token-only HTTP
+    // caller does not have (the router's own proof is tested with a core).
+    let definition = json!({"schema_version":1,"id":"fixture-http","display_name":"HTTP fixture","launch":{"executable":"fixture-only-no-execution"}});
+    let refused = client
+        .post(format!("{base}?{token}"))
+        .json(&definition)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-http")
+            .is_none()
+    );
+    // The dashboard's own call, made in process, adds it.
+    let proof = crate::proto::core::VerifiedUiOrigin::after_server_verification(
+        crate::proto::core::AuthEpoch(1),
+    );
+    let dashboard = |method: &str, path: &str, query: &str, body: &Value| {
+        let request = Request {
+            method: method.into(),
+            path: path.into(),
+            query: query.into(),
+            body: serde_json::to_vec(body).unwrap(),
+            ..Default::default()
+        };
+        crate::hub::provider_routes::handle(
+            &request,
+            &store,
+            &paths,
+            Some(&proof),
+            &|_| false,
+            &|_, _, _| panic!("unexpected provider warning"),
+        )
+        .unwrap()
+    };
+    let created = dashboard("POST", "/api/providers", "", &definition);
+    assert_eq!(created.status, 201);
+    let created: Value = serde_json::from_slice(&created.body).unwrap();
+    let revision = created["revision"].as_str().unwrap().to_owned();
     let listed = client.get(format!("{base}?{token}")).send().await.unwrap();
     assert_eq!(listed.headers()["cache-control"], "no-store");
     let listed: Value = listed.json().await.unwrap();
@@ -110,7 +150,23 @@ async fn served_provider_crud_uses_persisted_registry_and_ignores_delete_body() 
         .send()
         .await
         .unwrap();
-    assert_eq!(removed.status(), 200);
+    // The refusal is sent without waiting for the body that never arrives.
+    assert_eq!(removed.status(), 403);
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-http")
+            .is_some()
+    );
+    let removed = dashboard(
+        "DELETE",
+        "/api/providers/fixture-http",
+        &format!("expected_revision={revision}"),
+        &json!(null),
+    );
+    assert_eq!(removed.status, 200);
     assert!(
         store
             .snapshot()
@@ -231,15 +287,15 @@ fn broadcasts(effects: &CoreEffects) -> Vec<crate::proto::Message> {
 }
 /// A router with a live session core (so it can issue the dashboard's proof)
 /// and the provider routes, on a synthetic trial root.
-struct CoreRouter {
-    core: Arc<crate::terminal::session::SessionEngine>,
-    sockets: Arc<crate::hub::sockets::SocketRegistry>,
-    store: Arc<ProviderRegistryStore>,
-    router: ServiceRouter,
+pub(super) struct CoreRouter {
+    pub(super) core: Arc<crate::terminal::session::SessionEngine>,
+    pub(super) sockets: Arc<crate::hub::sockets::SocketRegistry>,
+    pub(super) store: Arc<ProviderRegistryStore>,
+    pub(super) router: ServiceRouter,
     // Last: on Windows the folder cannot go while a field above holds a file.
-    _root: tempfile::TempDir,
+    pub(super) _root: tempfile::TempDir,
 }
-fn core_router(port: u16, token: &str) -> CoreRouter {
+pub(super) fn core_router(port: u16, token: &str) -> CoreRouter {
     use crate::{
         hub::sockets::{EffectDriver, SocketRegistry},
         proto::core::SessionCore,
@@ -331,6 +387,28 @@ fn registry_mutations_broadcast_one_providers_updated_and_failures_none() {
                 .push((change.id.clone(), change.action));
         })
     });
+    // The dashboard page hands the browser its signed UI cookie; adding and
+    // removing an AI CLI carries it.
+    let page = router
+        .handle(
+            &Request {
+                method: "GET".into(),
+                path: "/".into(),
+                query: "token=synthetic-broadcast-token".into(),
+                host: "127.0.0.1:49893".into(),
+                remote_addr: "127.0.0.1:50000".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .response;
+    let cookie = page
+        .cookies
+        .iter()
+        .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
     let call = |method: &str, path: &str, query: &str, body: Value| {
         let request = Request {
             method: method.into(),
@@ -338,6 +416,11 @@ fn registry_mutations_broadcast_one_providers_updated_and_failures_none() {
             query: format!("token=synthetic-broadcast-token&{query}"),
             host: "127.0.0.1:49893".into(),
             remote_addr: "127.0.0.1:50000".into(),
+            headers: vec![
+                ("Cookie".to_owned(), cookie.clone()),
+                ("Sec-Fetch-Site".to_owned(), "same-origin".to_owned()),
+                ("Origin".to_owned(), "http://127.0.0.1:49893".to_owned()),
+            ],
             body: serde_json::to_vec(&body).unwrap(),
             ..Default::default()
         };
@@ -489,6 +572,117 @@ fn a_builtin_definition_changes_only_with_the_dashboards_proof() {
     let saved = router.handle(&edit(dashboard, &renamed), 1);
     assert_eq!(saved.response.status, 200, "{:?}", saved.response.body);
     assert_eq!(current(&store).display_name, "Edited from the dashboard");
+}
+
+/// Adding or changing any AI CLI needs the dashboard's proof, built
+/// from the headers a browser really sends (a signed cookie, same-origin Fetch
+/// Metadata and the page's Origin).
+#[test]
+fn adding_a_registered_provider_needs_the_dashboards_proof() {
+    let CoreRouter {
+        _root,
+        store,
+        router,
+        ..
+    } = core_router(49897, "synthetic-registered-ui-token");
+    let request = |method: &str, path: &str, headers: Vec<(String, String)>, body: Value| Request {
+        method: method.into(),
+        path: path.into(),
+        query: "token=synthetic-registered-ui-token".into(),
+        host: "127.0.0.1:49897".into(),
+        remote_addr: "127.0.0.1:50001".into(),
+        headers,
+        body: serde_json::to_vec(&body).unwrap(),
+        ..Default::default()
+    };
+    let page = router
+        .handle(&request("GET", "/", vec![], json!(null)), 1)
+        .response;
+    let cookie = page
+        .cookies
+        .iter()
+        .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
+    let dashboard = vec![
+        ("Cookie".to_owned(), cookie.clone()),
+        ("Sec-Fetch-Site".to_owned(), "same-origin".to_owned()),
+        ("Origin".to_owned(), "http://127.0.0.1:49897".to_owned()),
+    ];
+    // The cookie alone (a page loaded from another origin) is not enough.
+    let cookie_only = vec![("Cookie".to_owned(), cookie)];
+    let definition = json!({"schema_version":1,"id":"fixture-registered","display_name":"Registered","launch":{"executable":"fixture-only-no-execution"}});
+    for headers in [vec![], cookie_only] {
+        let refused = router.handle(
+            &request("POST", "/api/providers", headers, definition.clone()),
+            1,
+        );
+        assert_eq!(refused.response.status, 403);
+        let body: Value = serde_json::from_slice(&refused.response.body).unwrap();
+        assert_eq!(body["error"], "ui_required");
+        assert!(refused.effects.0.is_empty());
+    }
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-registered")
+            .is_none()
+    );
+    // The dashboard adds it.
+    let created = router.handle(
+        &request(
+            "POST",
+            "/api/providers",
+            dashboard.clone(),
+            definition.clone(),
+        ),
+        1,
+    );
+    assert_eq!(created.response.status, 201, "{:?}", created.response.body);
+    // A token-only caller cannot change or remove the registered one, and
+    // reading still needs only the token.
+    let revision = store.snapshot().unwrap().registry.revision().to_owned();
+    let mut delete = request(
+        "DELETE",
+        "/api/providers/fixture-registered",
+        vec![],
+        json!(null),
+    );
+    delete.query = format!("token=synthetic-registered-ui-token&expected_revision={revision}");
+    assert_eq!(router.handle(&delete, 1).response.status, 403);
+    let patch = request(
+        "PATCH",
+        "/api/providers/fixture-registered",
+        vec![],
+        json!({"expected_revision":revision,"definition":definition}),
+    );
+    assert_eq!(router.handle(&patch, 1).response.status, 403);
+    assert_eq!(
+        router
+            .handle(
+                &request(
+                    "GET",
+                    "/api/providers/fixture-registered",
+                    vec![],
+                    json!(null)
+                ),
+                1
+            )
+            .response
+            .status,
+        200
+    );
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("fixture-registered")
+            .is_some()
+    );
 }
 
 #[tokio::test]

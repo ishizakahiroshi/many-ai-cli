@@ -409,3 +409,123 @@ async fn only_a_person_answers_the_permission_of_a_human_only_terminal_session()
         .await;
     assert!(!matches!(result, Err(ApprovalActionError::HumanOnly)));
 }
+
+/// Records a launch of the person-only provider as number 9999 on any day (a
+/// Hub that restarted and finds the launch in its records).
+struct Recorded;
+impl SessionRecordIndex for Recorded {
+    fn highest_number_on(&self, _: &str) -> std::io::Result<i64> {
+        Ok(0)
+    }
+    fn save_number(&self, _: &str, _: i64) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn continues_legacy_launch(&self, _: i64, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
+    fn launch_recorded(&self, _: &str, number: i64, provider: &str) -> bool {
+        number == 9999 && provider == PERSON
+    }
+}
+
+fn engine_recording() -> (tempfile::TempDir, SessionEngine) {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("trial");
+    std::fs::create_dir(&runtime).unwrap();
+    let paths = RuntimePaths::trial(&runtime, 49693, &root.path().join("installed")).unwrap();
+    let core = SessionEngine::new(
+        EngineOptions {
+            record_index: Some(Arc::new(Recorded)),
+            ..Default::default()
+        },
+        Arc::new(SessionJournal::new(paths, None, JournalOptions::default())),
+        Arc::new(Io),
+        Arc::new(Io),
+        Arc::new(Starts::default()),
+        CoreEventBus::new(64).unwrap(),
+    );
+    (root, core)
+}
+
+fn reattach_of(provider: &str, session_id: i64, pid: i64) -> ReattachRequest {
+    ReattachRequest {
+        message: proto::Message {
+            provider: provider.into(),
+            session_id,
+            pid,
+            cwd: "synthetic-cwd".into(),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        },
+        restored_metadata: None,
+    }
+}
+
+/// A reattach carries no one-use proof, so an invented number must not register
+/// a person-only terminal session. A dropped socket (the live session) and a
+/// Hub restart (a recorded launch) still come back.
+#[tokio::test]
+async fn a_human_only_terminal_session_reattaches_only_to_a_launch_the_hub_knows() {
+    let _guard = declared::install_test_registry(registry());
+    let starts = Arc::new(Starts::default());
+    let (_root, core, _ui) = engine(starts.clone());
+    let invented = core
+        .reattach(
+            reattach_of(PERSON, 9999, 4301),
+            WrapperConnectionId(4301),
+            now(),
+        )
+        .await;
+    assert!(
+        matches!(&invented, Err(SessionError::InvalidRequest(m)) if m == declared::HUMAN_ONLY_DASHBOARD),
+        "an invented number must be refused"
+    );
+    assert!(core.snapshot(LiveSessionId(9999)).is_none());
+    // The live session of that number and provider reattaches.
+    let live = start_and_register(&core, &starts, 4302).await;
+    let back = core
+        .reattach(
+            reattach_of(PERSON, live.session.0, 4302),
+            WrapperConnectionId(4303),
+            now(),
+        )
+        .await
+        // A reattachment holds the persistence order until it is dropped.
+        .map(|reattached| reattached.binding);
+    assert!(back.is_ok(), "{:?}", back.err());
+    // An ordinary provider is not held to this check.
+    let other = core
+        .reattach(
+            reattach_of("synthetic-plain", 7777, 4399),
+            WrapperConnectionId(4304),
+            now(),
+        )
+        .await
+        .map(|reattached| reattached.binding);
+    assert!(other.is_ok(), "an ordinary provider reattaches as before");
+    // After a Hub restart, a launch found in the records comes back.
+    let (_root2, restarted) = engine_recording();
+    let back = restarted
+        .reattach(
+            reattach_of(PERSON, 9999, 4305),
+            WrapperConnectionId(4305),
+            now(),
+        )
+        .await
+        // A reattachment holds the persistence order until it is dropped.
+        .map(|reattached| reattached.binding);
+    assert!(back.is_ok(), "{:?}", back.err());
+    assert_eq!(
+        restarted.snapshot(LiveSessionId(9999)).unwrap().provider,
+        PERSON
+    );
+    let unrecorded = restarted
+        .reattach(
+            reattach_of(PERSON, 9998, 4306),
+            WrapperConnectionId(4306),
+            now(),
+        )
+        .await;
+    assert!(unrecorded.is_err());
+}

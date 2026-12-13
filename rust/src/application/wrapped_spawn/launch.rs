@@ -203,7 +203,9 @@ fn risk_confirmation(
         }
         "shell" => false,
         "opencode" | "command-code" => spec.permission_mode == "bypassPermissions",
-        _ if ordinary => false,
+        // An ordinary start of the other built-ins never passes a permission
+        // mode; a registered AI CLI does, so it needs the confirmation.
+        id if ordinary && crate::profile::store::is_builtin(id) => false,
         _ => spec.permission_mode == "bypassPermissions",
     }
 }

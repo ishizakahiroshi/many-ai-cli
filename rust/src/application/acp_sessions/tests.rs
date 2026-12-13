@@ -71,7 +71,7 @@ pub(crate) fn fixture_for(
     };
     let logs = tempfile::tempdir().unwrap();
     Fixture {
-        sessions: AcpSessions::new(connector, Some(logs.path())),
+        sessions: AcpSessions::new(connector, Some(logs.path()), None),
         handles,
         connects,
         _registry: registry,
@@ -724,4 +724,215 @@ async fn the_antigravity_sample_runs_end_to_end_and_every_automatic_path_refuses
         .unwrap_err(),
         declared::ACP_HUMAN_ONLY
     );
+}
+
+fn answer_of(f: &Fixture) -> Value {
+    f.mock(0).find(|m| m["id"] == 900).expect("answer sent")
+}
+
+/// A bypass session still picks only a one-time allow: an "always" option would
+/// outlive the session it was chosen for.
+#[tokio::test]
+async fn a_bypass_session_picks_allow_once_even_when_allow_always_is_offered_first() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    f.sessions
+        .prompt(&human(), session.id, "permission-always-first")
+        .await
+        .unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    let answer = answer_of(&f);
+    assert_eq!(answer["result"]["outcome"]["outcome"], "selected");
+    assert_eq!(answer["result"]["outcome"]["optionId"], "allow-once");
+}
+
+#[tokio::test]
+async fn a_bypass_session_refuses_when_only_a_lasting_allow_is_offered() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    f.sessions
+        .prompt(&human(), session.id, "permission-always-only")
+        .await
+        .unwrap();
+    let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    assert_eq!(answer_of(&f)["result"]["outcome"]["outcome"], "cancelled");
+    assert!(view.pending_permissions.is_empty());
+}
+
+/// A request that names another conversation is closed as cancelled in either
+/// mode: bypass never answers it, and manual mode never parks it (a cancel of
+/// this session would not reach it).
+#[tokio::test]
+async fn a_permission_request_for_another_conversation_is_cancelled_never_approved_or_parked() {
+    for bypass in [true, false] {
+        let f = fixture(MockConfig::default());
+        let session = f.open_with(bypass).await;
+        f.sessions
+            .prompt(&human(), session.id, "permission-foreign")
+            .await
+            .unwrap();
+        let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+        assert_eq!(
+            answer_of(&f)["result"]["outcome"]["outcome"],
+            "cancelled",
+            "bypass={bypass}"
+        );
+        assert!(view.pending_permissions.is_empty(), "bypass={bypass}");
+        assert!(!has_kind(&view, "permission_answered"), "bypass={bypass}");
+        let request = view
+            .events
+            .iter()
+            .find(|e| e.kind == "permission_request")
+            .unwrap();
+        assert!(request.data.get("refused").is_some());
+        assert!(request.data.get("bypass").is_none());
+    }
+}
+
+/// A request that arrives while a saved conversation is being loaded is part of
+/// the replay: it is not answered on the person's behalf.
+#[tokio::test]
+async fn a_permission_request_during_a_replay_is_not_auto_approved() {
+    use crate::acp::{PermissionOption, PermissionRequest};
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    let live = f.sessions.get(session.id).unwrap();
+    live.lock().replaying = true;
+    live.handle_event(AcpEvent::PermissionRequest(PermissionRequest {
+        request_key: 7,
+        session_id: live.agent_session_id.clone(),
+        tool_call: json!({"toolCallId": "replayed"}),
+        options: vec![PermissionOption {
+            option_id: "allow-once".into(),
+            name: "Allow once".into(),
+            kind: "allow_once".into(),
+        }],
+    }));
+    let view = f
+        .sessions
+        .events(&human(), session.id, 0, Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert!(view.pending_permissions.is_empty());
+    assert!(!has_kind(&view, "permission_answered"));
+    let request = view
+        .events
+        .iter()
+        .find(|e| e.kind == "permission_request")
+        .unwrap();
+    assert!(request.data.get("refused").is_some());
+    assert!(request.data.get("bypass").is_none());
+}
+
+#[tokio::test]
+async fn skipping_the_permission_check_is_for_a_new_conversation_only() {
+    let f = fixture(MockConfig::default());
+    let error = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-acp",
+            f.folder.path().to_str().unwrap(),
+            Some("sess_a"),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0, "no agent was started");
+}
+
+#[tokio::test]
+async fn a_provider_turned_off_is_not_started() {
+    let definition = Definition {
+        schema_version: 1,
+        id: "synthetic-off".into(),
+        display_name: "Synthetic off".into(),
+        connection: "acp".into(),
+        enabled: Some(false),
+        launch: Some(LaunchDefinition {
+            executable: "synthetic-off-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let registry = Registry::build(
+        Layers {
+            embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+            user: Some(vec![definition]),
+            ..Default::default()
+        },
+        &crate::profile::registry::default_adapters(),
+    );
+    let f = fixture_for(registry, "synthetic-off", MockConfig::default());
+    let error = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-off",
+            f.folder.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A folder too broad (a drive root, the person's home), or a network share,
+/// is refused before any agent is started.
+#[tokio::test]
+async fn a_session_is_not_opened_in_a_root_the_home_or_a_network_share() {
+    let f = fixture(MockConfig::default());
+    let root = std::env::temp_dir()
+        .ancestors()
+        .last()
+        .unwrap()
+        .to_path_buf();
+    let refused = |cwd: String| {
+        let sessions = f.sessions.clone();
+        let provider = f.provider;
+        async move {
+            sessions
+                .open(&human(), provider, &cwd, None, false)
+                .await
+                .unwrap_err()
+        }
+    };
+    for cwd in [
+        root.to_string_lossy().into_owned(),
+        r"\\synthetic-host\share\folder".to_owned(),
+        "//synthetic-host/share/folder".to_owned(),
+    ] {
+        let error = refused(cwd.clone()).await;
+        assert!(
+            matches!(error, AcpSessionError::BadRequest(_)),
+            "{cwd}: {error}"
+        );
+    }
+    // The person's home folder (the one given at wiring) is refused too, while
+    // a project folder inside it is not.
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let connector: Connector = Arc::new(|_, _| Err("synthetic: never started".into()));
+    let sessions = AcpSessions::new(connector, None, Some(home.path()));
+    let error = sessions
+        .open(
+            &human(),
+            f.provider,
+            home.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    let error = sessions
+        .open(&human(), f.provider, project.to_str().unwrap(), None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::Launch(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
 }

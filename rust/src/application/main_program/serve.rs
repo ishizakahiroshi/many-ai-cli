@@ -1265,6 +1265,7 @@ impl HubComposition {
             crate::application::acp_sessions::AcpSessions::new(
                 crate::application::acp_sessions::native_connector(context.environment.clone()),
                 Some(paths.resource(Resource::Logs).as_path()),
+                Some(context.vendor_home.as_path()),
             ),
         ))
         .with_approval_patterns(

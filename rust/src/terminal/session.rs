@@ -78,6 +78,13 @@ pub trait SessionRecordIndex: Send + Sync {
         provider: &str,
         cwd: &str,
     ) -> bool;
+    /// Whether a launch of `provider` was recorded as `number` on `day`
+    /// (`YYYYMMDD`), or under the bare number an earlier version used. A
+    /// wrapper that comes back after a Hub restart proves nothing else, so a
+    /// terminal AI only a person starts is re-attached only when this is true.
+    fn launch_recorded(&self, _day: &str, _number: i64, _provider: &str) -> bool {
+        false
+    }
 }
 pub struct EngineOptions {
     pub hub_instance: String,

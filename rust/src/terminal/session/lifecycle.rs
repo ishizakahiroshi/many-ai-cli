@@ -74,6 +74,13 @@ impl SessionEngine {
         connection: WrapperConnectionId,
         now: Timestamp,
     ) -> Result<Registration, SessionError> {
+        // A provider reached over ACP is never a terminal session (it has its
+        // own `/api/acp` route), so it cannot register one.
+        if crate::profile::declared::is_acp(&request.message.provider) {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::ACP_HUMAN_ONLY.into(),
+            ));
+        }
         // A terminal provider declared `human_only` starts only from the
         // signed-in dashboard, whose start issues the one-use proof for that
         // provider. A terminal that runs `many-ai-cli wrap` directly has none.
@@ -476,6 +483,13 @@ impl SessionEngine {
                 "headless runs cannot be reattached".into(),
             ));
         }
+        // An ACP provider is never a terminal session, so it cannot come back
+        // as one either.
+        if crate::profile::declared::is_acp(&request.message.provider) {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::ACP_HUMAN_ONLY.into(),
+            ));
+        }
         // Reject already-revoked immutable labels before waiting for registration
         // or ordered persistence. Terminal/skipped relays may supply no metadata.
         if lock(&self.state)
@@ -504,6 +518,27 @@ impl SessionEngine {
             crate::orchestration::handoff::record_day(&m.started_at).unwrap_or(today.clone());
         if lock(&self.state).dismissed_for(requested, &started_day) {
             return Err(SessionError::InvalidRequest("session dismissed".into()));
+        }
+        // A reattach carries no one-use proof, so for a terminal provider
+        // declared `human_only` it is accepted only for a launch this Hub
+        // already knows: the live session of that number and provider (a
+        // dropped socket), or a recorded launch of it (the Hub restarted). An
+        // invented number would otherwise register a `human_only` session
+        // without the dashboard's start.
+        if crate::profile::declared::is_human_only_terminal(&m.provider) {
+            let live = lock(&self.state)
+                .sessions
+                .get(&requested)
+                .is_some_and(|session| session.snapshot.provider == m.provider);
+            let recorded = live
+                || self.options.record_index.as_ref().is_some_and(|index| {
+                    index.launch_recorded(&started_day, requested.0, &m.provider)
+                });
+            if !recorded {
+                return Err(SessionError::InvalidRequest(
+                    crate::profile::declared::HUMAN_ONLY_DASHBOARD.into(),
+                ));
+            }
         }
         // Go's base64 decoder ignores CR/LF only.
         let encoded: Vec<u8> = m

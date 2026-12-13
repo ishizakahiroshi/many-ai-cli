@@ -21,6 +21,11 @@ struct InProcessHub {
     calls: Mutex<Vec<String>>,
     changes: Mutex<Vec<(String, &'static str)>>,
     refuse_create: AtomicBool,
+    /// Whether the call carries the dashboard's proof. A running Hub takes an
+    /// added or changed AI CLI only with it, and the CLI never has it, so most
+    /// tests here switch it on to follow the CLI's own call sequence, and the
+    /// tests of the refusal switch it off.
+    dashboard_proof: AtomicBool,
 }
 impl HubApi for InProcessHub {
     async fn call(&self, method: &str, path: &str, body: Option<Vec<u8>>) -> io::Result<HubReply> {
@@ -43,12 +48,16 @@ impl HubApi for InProcessHub {
             body: body.unwrap_or_default(),
             ..Default::default()
         };
-        // The CLI holds only the Hub token: it never has the dashboard's proof.
+        let proof = crate::proto::core::VerifiedUiOrigin::after_server_verification(
+            crate::proto::core::AuthEpoch(1),
+        );
         let response = provider_routes::handle(
             &request,
             &self.store,
             &self.paths,
-            None,
+            self.dashboard_proof
+                .load(Ordering::SeqCst)
+                .then_some(&proof),
             &|_| true,
             &|_, _, _| {},
         )
@@ -96,6 +105,7 @@ fn fixture_with(mut config: Config) -> Fixture {
             calls: Mutex::new(vec![]),
             changes: Mutex::new(vec![]),
             refuse_create: AtomicBool::new(false),
+            dashboard_proof: AtomicBool::new(true),
         },
         paths,
         config,
@@ -789,6 +799,7 @@ async fn history_commands_go_through_the_hub_only_when_one_runs() {
     assert_eq!(offline(&f).history_via_hub(&reset).await.unwrap(), None);
     // A running Hub changes a built-in only from the dashboard: the CLI holds
     // only the token, so it is told so and nothing changes.
+    f.hub.dashboard_proof.store(false, Ordering::SeqCst);
     let refused = online(&f)
         .history_via_hub(&reset)
         .await
@@ -1182,4 +1193,29 @@ async fn a_registered_cli_with_declarations_works_like_a_built_in_end_to_end() {
     assert!(provider_test(&f).await.contains(
         "unavailable  transcript - the declared conversation location does not exist yet"
     ));
+}
+
+/// A running Hub takes an added AI CLI only from the dashboard. The CLI holds
+/// only the Hub token, so it is told where to do it and nothing is written.
+#[tokio::test]
+async fn add_and_remove_through_a_running_hub_without_the_dashboards_proof_say_where_to_do_it() {
+    let f = fixture();
+    f.hub.dashboard_proof.store(false, Ordering::SeqCst);
+    let refused = online(&f)
+        .add(&add_args("token-only"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("only from the dashboard"), "{refused}");
+    assert!(refused.contains("stop the Hub"), "{refused}");
+    assert_eq!(user_files(&f), 0);
+    assert!(
+        f.hub
+            .store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("token-only")
+            .is_none()
+    );
 }

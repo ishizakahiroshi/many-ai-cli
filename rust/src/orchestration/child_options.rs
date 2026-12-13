@@ -280,6 +280,15 @@ pub fn permission_preset_approval(
     requested: &str,
     cfg: &OrchestrationConfig,
 ) -> ChildApproval {
+    // A registered AI CLI is not in the table, so it would fall to `FALLBACK`
+    // and a `bounded` request would become `bypassPermissions`. It gets no
+    // built-in permission flags whatever the caller asked for.
+    if is_registered_child_provider(provider) {
+        return ChildApproval {
+            tier: config::PERMISSION_PRESET_ATTENDED.into(),
+            ..Default::default()
+        };
+    }
     let row = TABLE
         .iter()
         .find(|row| row.provider == provider.trim())
@@ -873,6 +882,30 @@ mod tests {
             let wire = serde_json::to_value(prepared.request()).unwrap();
             assert!(wire.get("allowed_tools").is_none());
             assert!(wire.get("grant_folder_trust").is_none());
+        }
+    }
+
+    /// A registered AI CLI is not in the table: a preset for it (an ordinary
+    /// start passes one straight in) must not fall to the full-access row.
+    #[test]
+    fn a_registered_provider_never_gets_full_access_from_a_preset() {
+        let cfg = OrchestrationConfig::default();
+        for preset in [
+            config::PERMISSION_PRESET_BOUNDED,
+            config::PERMISSION_PRESET_FULL,
+            config::PERMISSION_PRESET_ATTENDED,
+            "unknown",
+        ] {
+            let approval = permission_preset_approval("synthetic-custom", preset, &cfg);
+            assert_eq!(
+                approval.tier,
+                config::PERMISSION_PRESET_ATTENDED,
+                "{preset}"
+            );
+            assert!(approval.permission_mode.is_empty(), "{preset}");
+            assert!(approval.sandbox.is_empty(), "{preset}");
+            assert!(!approval.risk_confirmed, "{preset}");
+            assert!(approval.allowed_tools.is_empty(), "{preset}");
         }
     }
 

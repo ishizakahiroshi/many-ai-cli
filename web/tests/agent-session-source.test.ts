@@ -35,3 +35,12 @@ test('the screen has no automation entry point and the dialog carries the wheel 
   expect(code).not.toMatch(/spawn-child|orchestrate|relay|routines|auto[-_ ]?approv/i);
   expect(code).toContain('aac-wheel-overlay');
 });
+
+test('a conversation that skips permission checks shows its mark on the conversation screen, not only in the list', () => {
+  const code = stripComments(screen);
+  const start = code.indexOf('function showSession');
+  expect(start).toBeGreaterThan(0);
+  const body = code.slice(start);
+  expect(body).toContain('view.bypass_permissions');
+  expect(body).toContain("tr('bypass_badge')");
+});
