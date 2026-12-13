@@ -61,6 +61,20 @@ impl UpdateExecutor for NativeUpdateExecutor {
         })
     }
 }
+/// Variables that only an AI CLI or this Hub uses. An updater, and the
+/// package scripts it runs, have no need of them (audit C32). Proxy settings and
+/// package-manager tokens (`GH_TOKEN`, `NPM_TOKEN`, `HTTPS_PROXY`, ...) stay,
+/// since an update can need them to reach its registry.
+fn hub_or_ai_secret_variable(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    key.starts_with("MANY_AI_CLI")
+        || key.ends_with("_API_KEY")
+        || key.ends_with("_OAUTH_TOKEN")
+        || matches!(
+            key.as_str(),
+            "ANTHROPIC_AUTH_TOKEN" | "HF_TOKEN" | "HUGGING_FACE_HUB_TOKEN"
+        )
+}
 /// The environment an update command inherits from the Hub. `PSModulePath` is
 /// dropped: a Hub started from pwsh 7 carries pwsh 7's module path, and the
 /// Windows PowerShell 5.1 that `codex update` spawns then cannot resolve
@@ -73,6 +87,7 @@ fn update_environment(
         .iter()
         .filter_map(|v| v.split_once('='))
         .filter(|(key, _)| !key.eq_ignore_ascii_case("PSModulePath"))
+        .filter(|(key, _)| !hub_or_ai_secret_variable(key))
         .map(|(key, value)| (key.into(), Some(value.into())))
         .collect()
 }
@@ -512,9 +527,11 @@ impl CliUpdates {
             .open_file(&name, false)
             .map_err(|_| Response::error(404, "not_found", "log not available"))?;
         let bytes = read_log(&mut file)?;
-        Ok(
-            serde_json::json!({"content":String::from_utf8_lossy(&bytes[..bytes.len().min(256*1024)]),"truncated":bytes.len()>256*1024}),
-        )
+        // Logs written before they were masked on the way in are masked here too.
+        let content = crate::notify::mask_outbound(&String::from_utf8_lossy(
+            &bytes[..bytes.len().min(256 * 1024)],
+        ));
+        Ok(serde_json::json!({"content":content,"truncated":bytes.len()>256*1024}))
     }
     async fn run_one(&self, job: Arc<Job>, work: Work, cancel: &Cancellation) {
         let started = Timestamp::now();
@@ -626,6 +643,9 @@ impl CliUpdates {
             status.version_before,
             status.version_after
         );
+        // The updater's output, its arguments and a start error can all carry
+        // a credential (a proxy URL, a token in a custom command).
+        let payload = crate::notify::mask_outbound(&payload);
         let name = format!(
             "{}_{}.log",
             crate::proto::time::utc(started)
@@ -705,6 +725,12 @@ fn read_log(reader: &mut impl Read) -> Result<Vec<u8>, Response> {
         .map_err(|_| Response::error(500, "read_failed", "cannot read log"))?;
     Ok(bytes)
 }
+/// The arguments as shown to the user. They are masked as one command line, so
+/// `--password value` is seen together. When something is hidden the line is
+/// returned as a single masked element.
 fn display_argv(plan: &UpdatePlan) -> Vec<String> {
-    plan.argv()
+    let argv = plan.argv();
+    let joined = argv.join(" ");
+    let masked = crate::notify::mask_outbound(&joined);
+    if masked == joined { argv } else { vec![masked] }
 }
