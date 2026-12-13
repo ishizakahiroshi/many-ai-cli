@@ -55,6 +55,49 @@ pub struct ClaudeLaunch {
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+/// An absolute path as a Claude Code permission rule writes it: `//` and the
+/// path from the filesystem root. A single leading slash anchors at the
+/// settings source (for a `--settings` file, the folder of that file), so
+/// `/srv/hub` would not name the Hub's folder. On Windows Claude Code matches
+/// the POSIX form of the path (`D:\hub` is `/d/hub`).
+fn claude_absolute_rule_path(path: &str) -> String {
+    let forward = path.replace('\\', "/");
+    let forward = forward
+        .strip_prefix("//?/")
+        .or_else(|| forward.strip_prefix("//./"))
+        .unwrap_or(&forward);
+    let trimmed = forward.trim_end_matches('/');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return format!("//{drive}{}", &trimmed[2..]);
+    }
+    format!("//{}", trimmed.trim_start_matches('/'))
+}
+
+/// What a bounded Claude child may not touch: Git metadata, and the Hub's
+/// private folder (`hub_root`, a rule path from [`claude_absolute_rule_path`]).
+/// Claude Code applies a `Read` deny to Grep and Glob too, but matches only
+/// `Read` and `Edit` rules against a path; the `Grep` and `Glob` forms are
+/// listed as well and cost nothing (audit K13).
+fn bounded_deny_rules(hub_root: &str) -> Vec<String> {
+    let mut rules: Vec<String> = [
+        "Edit(.git)",
+        "Write(.git)",
+        "Edit(.git/**)",
+        "Write(.git/**)",
+        "Edit(**/.git)",
+        "Write(**/.git)",
+        "Edit(**/.git/**)",
+        "Write(**/.git/**)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for tool in ["Read", "Grep", "Glob", "Edit", "Write"] {
+        rules.push(format!("{tool}({hub_root}/**)"));
+    }
+    rules
+}
 /// Largest project settings file read when checking a bounded launch.
 const PROJECT_SETTINGS_CAP: u64 = 1024 * 1024;
 /// Why a bounded Claude child must not start in `cwd`: a project settings file
@@ -341,21 +384,8 @@ impl SessionHooks {
             //
             // Audit K04 / K13: add defense-in-depth deny rules against writing
             // Git metadata (`.git`) and reading/writing the Hub's private root.
-            let hub_root = paths.root().to_string_lossy().replace('\\', "/");
-            let hub_root_trimmed = hub_root.trim_end_matches('/');
-            let deny_rules = vec![
-                "Edit(.git)".to_owned(),
-                "Write(.git)".to_owned(),
-                "Edit(.git/**)".to_owned(),
-                "Write(.git/**)".to_owned(),
-                "Edit(**/.git)".to_owned(),
-                "Write(**/.git)".to_owned(),
-                "Edit(**/.git/**)".to_owned(),
-                "Write(**/.git/**)".to_owned(),
-                format!("Read({hub_root_trimmed}/**)"),
-                format!("Edit({hub_root_trimmed}/**)"),
-                format!("Write({hub_root_trimmed}/**)"),
-            ];
+            let hub_root = claude_absolute_rule_path(&paths.root().to_string_lossy());
+            let deny_rules = bounded_deny_rules(&hub_root);
             doc.insert(
                 "permissions".into(),
                 json!({
@@ -750,6 +780,55 @@ mod tests {
         }
         hooks.finish().unwrap();
         assert!(!Path::new(&first).exists() && !Path::new(&second).exists());
+    }
+    #[test]
+    fn audit_k13_the_hub_folder_is_denied_to_every_reading_tool_with_an_absolute_rule_path() {
+        // `//` names the filesystem root; one slash would anchor at the
+        // settings file's own folder and never name the Hub's.
+        assert_eq!(
+            claude_absolute_rule_path("/srv/synthetic/hub"),
+            "//srv/synthetic/hub"
+        );
+        assert_eq!(
+            claude_absolute_rule_path(r"C:\synthetic\hub\"),
+            "//c/synthetic/hub"
+        );
+        assert_eq!(
+            claude_absolute_rule_path(r"\\?\D:\synthetic\hub"),
+            "//d/synthetic/hub"
+        );
+        let deny = bounded_deny_rules("//c/synthetic/hub");
+        for tool in ["Read", "Grep", "Glob", "Edit", "Write"] {
+            assert!(
+                deny.contains(&format!("{tool}(//c/synthetic/hub/**)")),
+                "{tool}: {deny:?}"
+            );
+        }
+        // The settings a launch writes carry them, with and without the sandbox.
+        let home = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::production(home.path()).unwrap();
+        let reg = Message {
+            session_id: 8,
+            ..Default::default()
+        };
+        let exe = Path::new("/synthetic/many-ai-cli");
+        for native_windows in [false, true] {
+            let mut hooks = SessionHooks::default();
+            let launch = hooks
+                .claude_settings(&paths, &reg, exe, 49011, native_windows, true, true)
+                .unwrap();
+            let settings: Value =
+                serde_json::from_slice(&std::fs::read(&launch.args[1]).unwrap()).unwrap();
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            let root = claude_absolute_rule_path(&paths.root().to_string_lossy());
+            for tool in ["Read", "Grep", "Glob"] {
+                assert!(
+                    deny.iter().any(|v| *v == format!("{tool}({root}/**)")),
+                    "{tool} native_windows={native_windows}: {deny:?}"
+                );
+            }
+            hooks.finish().unwrap();
+        }
     }
     #[test]
     fn audit_u49_bounded_settings_confine_file_tools_and_sandbox_commands() {
