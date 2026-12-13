@@ -2503,10 +2503,14 @@ impl ChildSpawnRequest {
         // The raw modes were written for the CLI the AI asked for. After the
         // person switches CLI and picks no mode, they would carry over to the
         // other one (a registered CLI's bypass mode onto a built-in CLI).
-        if self.provider != requested_provider && !mode_picked {
-            self.permission_mode.clear();
+        if self.provider != requested_provider {
+            // A person's answer carries a permission mode only, never a codex
+            // sandbox or approval policy, so those never follow a switch.
             self.sandbox.clear();
             self.ask_for_approval.clear();
+            if !mode_picked {
+                self.permission_mode.clear();
+            }
         }
         match &decision.subscription_profile_id {
             // Present means the human decided: a value picks that profile,
@@ -3403,6 +3407,19 @@ mod internal_contract_tests {
         assert!(switched.permission_mode.is_empty());
         assert!(switched.sandbox.is_empty());
         assert!(switched.ask_for_approval.is_empty());
+        // The default mode picked after a switch still takes no sandbox along.
+        let mut defaulted = asked.clone();
+        defaulted.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "codex".into(),
+                permission_mode: Some("default".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(defaulted.permission_mode, "default");
+        assert!(defaulted.sandbox.is_empty());
+        assert!(defaulted.ask_for_approval.is_empty());
         // A mode the person picks in the same answer is theirs.
         let mut picked = asked.clone();
         picked.apply_human_decision(
