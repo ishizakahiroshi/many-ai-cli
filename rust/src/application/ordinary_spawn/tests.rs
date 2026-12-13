@@ -512,6 +512,43 @@ async fn caller_native_acceptance_retains_exact_metadata_and_startup_failure_rol
     }
 }
 
+/// Audit D02: a bounded request takes the tier's own mode, sandbox and approval
+/// policy. One named next to it would loosen the tier while the tier's tool list
+/// is still granted.
+#[tokio::test]
+async fn a_bounded_request_cannot_loosen_the_tier_with_a_mode_of_its_own() {
+    for (provider, mode, sandbox, expected_mode, expected_sandbox) in [
+        ("copilot", "bypassPermissions", "", "bounded", ""),
+        ("claude", "acceptEdits", "", "dontAsk", ""),
+        ("codex", "", "danger-full-access", "", "workspace-write"),
+    ] {
+        let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+        let mut body = f.body();
+        body.provider = provider.into();
+        body.permission_preset = "bounded".into();
+        body.permission_mode = mode.into();
+        body.sandbox = sandbox.into();
+        body.ask_for_approval = "on-request".into();
+        body.risk_confirmed = true;
+        let _ = f.spawn(body).await;
+        let request = f.capture.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.spec.permission_mode, expected_mode, "{provider}");
+        assert_eq!(request.spec.sandbox, expected_sandbox, "{provider}");
+        if provider == "codex" {
+            assert_eq!(request.spec.ask_for_approval, "never");
+        }
+    }
+    // Attended and full keep what the request named.
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let mut body = f.body();
+    body.permission_preset = "full".into();
+    body.permission_mode = "acceptEdits".into();
+    body.risk_confirmed = true;
+    let _ = f.spawn(body).await;
+    let request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(request.spec.permission_mode, "acceptEdits");
+}
+
 #[tokio::test]
 async fn native_creation_failure_removes_only_created_worktree_and_releases_admission() {
     let f = Fixture::new(SpawnStartOutcome::Failed("synthetic failure".into()));

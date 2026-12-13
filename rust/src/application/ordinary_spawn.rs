@@ -430,13 +430,17 @@ impl OrdinarySpawnService {
                 &body.permission_preset,
                 &cfg.orchestration,
             );
-            if body.permission_mode.is_empty() {
+            // A bounded request takes the tier's own mode: one named next to
+            // it (`acceptEdits`, a wider sandbox) would loosen the tier while
+            // its tool list is still granted (audit D02).
+            let bounded = preset.tier == config::PERMISSION_PRESET_BOUNDED;
+            if bounded || body.permission_mode.is_empty() {
                 body.permission_mode = preset.permission_mode;
             }
-            if body.sandbox.is_empty() {
+            if bounded || body.sandbox.is_empty() {
                 body.sandbox = preset.sandbox;
             }
-            if body.ask_for_approval.is_empty() {
+            if bounded || body.ask_for_approval.is_empty() {
                 body.ask_for_approval = preset.ask_for_approval;
             }
             grants = InternalSpawnGrants::from_config(preset.allowed_tools);
