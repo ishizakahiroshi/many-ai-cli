@@ -91,8 +91,20 @@ impl RelayProgram {
         now: Timestamp,
         cancel: TaskCancellation,
     ) -> Result<proto::RelayStatus, RelayError> {
-        let handle = self.resolve(parent, id, true)?;
         let core = self.core()?;
+        // Resuming types into the parent on its own, exactly like starting, so a
+        // parent that only a person drives (ACP, or declared `human_only`) is
+        // refused here too, before any run is looked up.
+        if let Some(details) = core.details(parent)
+            && let Some(reason) = self
+                .deps
+                .orchestration
+                .child_providers()
+                .human_only_refusal(&details.snapshot.provider)
+        {
+            return Err(RelayError::new(403, "automation_refused", reason));
+        }
+        let handle = self.resolve(parent, id, true)?;
         let parent = core.details(parent).ok_or_else(RelayError::parent)?;
         let mut run = handle.lock().await;
         if run.parent_attached && run.file.parent_session_id != parent.binding.session.0 {

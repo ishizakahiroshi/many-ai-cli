@@ -650,6 +650,8 @@ impl RelayProgram {
             }
         }
         let cfg = self.cfg()?;
+        validate_role_presets(&roles)?;
+        scoped_start_gate(actor, &roles, &cfg.orchestration)?;
         if requires_bypass_ack(&cfg.orchestration, &roles) && !request.acknowledge_child_full_bypass
         {
             return Err(RelayError::new(
@@ -1443,11 +1445,76 @@ pub fn requires_bypass_ack(
                 .values()
                 .any(|r| r.permission_preset.trim().is_empty()))
 }
+/// A permission preset the schema does not know is refused. The tier table
+/// treats any other string as full access, so letting one through would turn
+/// a typo (or a hostile value) into a full bypass child.
+fn validate_role_presets(roles: &BTreeMap<String, Role>) -> Result<(), RelayError> {
+    for (name, role) in roles {
+        let preset = config::normalize_permission_preset(&role.permission_preset);
+        config::validate_permission_preset(&preset).map_err(|error| {
+            RelayError::new(400, "bad_request", format!("role {name}: {error}"))
+        })?;
+    }
+    Ok(())
+}
+/// A relay started with a session's own credential (not by a person at the
+/// dashboard) must not step around `spawn_confirm_mode`. Nobody can answer a
+/// dialog for it, so under a confirming mode it runs only when the configured
+/// `child_permission_default` (or `child_full_bypass: false`) already holds
+/// every role below full access, and no role asks for more than that ceiling.
+/// Otherwise it is refused and a person starts it from the relay dialog.
+/// Relay children launched by an already running relay are not affected.
+fn scoped_start_gate(
+    actor: RelayParent,
+    roles: &BTreeMap<String, Role>,
+    cfg: &config::OrchestrationConfig,
+) -> Result<(), RelayError> {
+    if actor.binding.is_none() {
+        return Ok(());
+    }
+    let confirming = match config::effective_spawn_confirm_mode(&cfg.spawn_confirm_mode) {
+        "off" => false,
+        "providers" => roles.values().any(|role| {
+            cfg.spawn_confirm_providers
+                .iter()
+                .any(|name| name.trim().eq_ignore_ascii_case(role.provider.trim()))
+        }),
+        _ => true,
+    };
+    if !confirming {
+        return Ok(());
+    }
+    use crate::orchestration::child_options::{autonomous_tier_ceiling, tier_rank};
+    let ceiling = autonomous_tier_ceiling(cfg);
+    let refuse = |detail: String| RelayError::new(403, "relay_confirmation_required", detail);
+    if tier_rank(&ceiling) >= tier_rank(config::PERMISSION_PRESET_FULL) {
+        return Err(refuse(
+            "starting a relay from a session needs a person's confirmation (orchestration.spawn_confirm_mode); start it from the relay dialog on the dashboard, or set orchestration.child_permission_default to bounded or attended".into(),
+        ));
+    }
+    for (name, role) in roles {
+        let tier = crate::orchestration::child_options::resolve_permission(
+            &role.provider,
+            &role.permission_preset,
+            &role.execution_mode,
+            &VerifiedSpawnOrigin::Autonomous,
+            cfg,
+        )
+        .tier;
+        if tier_rank(&tier) > tier_rank(&ceiling) {
+            return Err(refuse(format!(
+                "role {name} would run with {tier} permission, above the configured ceiling ({ceiling}); a person must start this relay from the dashboard"
+            )));
+        }
+    }
+    Ok(())
+}
 fn validate_roles(
     mut roles: BTreeMap<String, Role>,
     cfg: &config::Config,
     providers: &crate::orchestration::child_options::RegisteredProviders,
 ) -> Result<BTreeMap<String, Role>, RelayError> {
+    validate_role_presets(&roles)?;
     roles.retain(|role, _| ROLES.contains(&role.as_str()));
     for role in [IMPLEMENTATION, REVIEW, STRONG] {
         if role == STRONG && !roles.contains_key(role) {

@@ -470,6 +470,12 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 async fn fixture(limit: i64) -> Fixture {
+    fixture_with(limit, Vec::new()).await
+}
+async fn fixture_with(
+    limit: i64,
+    user_definitions: Vec<crate::proto::provider::Definition>,
+) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("trial");
     std::fs::create_dir(&runtime).unwrap();
@@ -534,6 +540,7 @@ async fn fixture(limit: i64) -> Fixture {
     let registry = Registry::build(
         Layers {
             embedded: Some(embedded_definitions().unwrap()),
+            user: (!user_definitions.is_empty()).then_some(user_definitions),
             ..Default::default()
         },
         &default_adapters(),
@@ -2582,6 +2589,158 @@ fn relay_refuses_an_unknown_provider_and_lists_the_accepted_ones() {
             &none
         )
         .is_err()
+    );
+}
+
+fn tune(f: &Fixture, change: impl FnOnce(&mut config::OrchestrationConfig)) {
+    let mut cfg = f.config.snapshot().unwrap();
+    change(&mut cfg.config.orchestration);
+    f.config
+        .publish_then_persist_legacy(cfg.revision, cfg.config)
+        .unwrap();
+}
+async fn start_as(
+    f: &Fixture,
+    scoped: bool,
+    body: RelayStartRequest,
+) -> Result<(proto::RelayStatus, String), RelayError> {
+    let at = Timestamp::now();
+    if scoped {
+        f.program
+            .start_relay(f.parent, body, at, TaskCancellation::default())
+            .await
+    } else {
+        f.program
+            .start_relay(f.parent.session, body, at, TaskCancellation::default())
+            .await
+    }
+}
+#[tokio::test]
+async fn relay_started_with_a_session_credential_does_not_skip_the_confirmation_setting() {
+    // Default settings: confirmation on, unattended children at full access.
+    let f = fixture(6).await;
+    let error = start_as(&f, true, request(&f, "scoped-default", false, false))
+        .await
+        .err()
+        .expect("a session credential cannot start a full-access relay unconfirmed");
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "relay_confirmation_required")
+    );
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+    // The same request from the dashboard (the Hub's own token) is a person's.
+    start_as(&f, false, request(&f, "dashboard", false, false))
+        .await
+        .unwrap();
+    // A person who turned the confirmation off asked for this.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
+    start_as(&f, true, request(&f, "scoped-off", false, false))
+        .await
+        .unwrap();
+}
+#[tokio::test]
+async fn relay_from_a_session_credential_stays_under_the_configured_permission_ceiling() {
+    let f = fixture(8).await;
+    tune(&f, |o| o.child_permission_default = "bounded".into());
+    // Roles that ask for nothing run at the ceiling: allowed.
+    let mut quiet = request(&f, "ceiling-quiet", false, false);
+    quiet.acknowledge_child_full_bypass = false;
+    start_as(&f, true, quiet).await.unwrap();
+    // A role that names full access is above the ceiling.
+    let mut wide = request(&f, "ceiling-wide", false, false);
+    for role in wide.roles.values_mut().flatten() {
+        role.permission_preset = "full".into();
+    }
+    let error = start_as(&f, true, wide)
+        .await
+        .err()
+        .expect("full access is above a bounded ceiling");
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "relay_confirmation_required")
+    );
+    // A person's relay may still choose full (the relay dialog's role table).
+    let mut chosen = request(&f, "ceiling-person", false, false);
+    for role in chosen.roles.values_mut().flatten() {
+        role.permission_preset = "full".into();
+    }
+    start_as(&f, false, chosen).await.unwrap();
+}
+#[tokio::test]
+async fn relay_refuses_a_permission_preset_the_schema_does_not_know() {
+    let f = fixture(4).await;
+    for bad in ["yolo", "FULL", "full;", "bounded "] {
+        let mut body = request(&f, "unknown-preset", false, false);
+        for role in body.roles.values_mut().flatten() {
+            role.permission_preset = bad.into();
+        }
+        let result = start_as(&f, false, body).await;
+        // Only surrounding spaces are tolerated (they are trimmed).
+        if bad == "bounded " {
+            assert!(result.is_ok(), "{bad:?}");
+            continue;
+        }
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("{bad:?} was accepted"));
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (400, "bad_request"),
+            "{bad:?}"
+        );
+    }
+}
+#[tokio::test]
+async fn a_human_only_session_cannot_resume_a_relay() {
+    use crate::proto::provider::{Definition, LaunchDefinition};
+    let person = Definition {
+        schema_version: 1,
+        id: "fixture-person".into(),
+        display_name: "Fixture Person".into(),
+        human_only: true,
+        launch: Some(LaunchDefinition {
+            executable: "fixture-person-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let f = fixture_with(4, vec![person]).await;
+    let session = f
+        .core
+        .register(
+            RegisterRequest {
+                message: proto::Message {
+                    provider: "fixture-person".into(),
+                    model: "synthetic".into(),
+                    cwd: f.paths.root().to_string_lossy().into_owned(),
+                    started_at: "2026-10-05T00:00:01Z".into(),
+                    pid: 8,
+                    cols: 100,
+                    rows: 30,
+                    ..Default::default()
+                },
+                spawn_proof: None,
+            },
+            WrapperConnectionId(2),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .binding;
+    let error = f
+        .program
+        .resume_relay(
+            session.session,
+            "",
+            Timestamp::now(),
+            TaskCancellation::default(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "automation_refused")
     );
 }
 
