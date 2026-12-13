@@ -142,6 +142,7 @@ struct Fixture {
     io: Arc<Io>,
     parent: SessionBinding,
     paths: RuntimePaths,
+    config: Arc<ConfigStore>,
     // Last: fields drop in this order, and on Windows the folder cannot be
     // removed while a field above still holds a file inside it.
     _root: tempfile::TempDir,
@@ -265,7 +266,7 @@ async fn fixture_with_parent(
         program,
         executor,
         effects,
-        config,
+        config.clone(),
         tasks.handle(),
     ));
     Fixture {
@@ -276,7 +277,85 @@ async fn fixture_with_parent(
         io,
         parent,
         paths,
+        config,
     }
+}
+fn scoped_request(parent: SessionBinding, extra: serde_json::Value) -> Request {
+    let mut body = serde_json::json!({"role":"worker","provider":"copilot","same_tree":true});
+    body.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    Request {
+        method: "POST".into(),
+        path: format!("/api/sessions/{}/spawn-child", parent.session.0),
+        body: serde_json::to_vec(&body).unwrap(),
+        ..Default::default()
+    }
+}
+#[tokio::test]
+async fn a_session_credential_cannot_start_a_child_outside_its_workspace() {
+    let f = fixture("off", 4).await;
+    for cwd in ["..", "../..", "nowhere/../.."] {
+        let response = f
+            .route
+            .spawn_scoped(
+                &scoped_request(f.parent, serde_json::json!({"cwd": cwd})),
+                None,
+                &HttpWaitCancellation::default(),
+                Timestamp::now(),
+                Some(f.parent),
+            )
+            .await;
+        assert_eq!(response.status, 403, "{cwd}");
+        let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(json["error"], "cwd_outside_workspace", "{cwd}");
+    }
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+    // Inside the parent's own folder is fine.
+    std::fs::create_dir(f.paths.root().join("project").join("inner")).unwrap();
+    f.io.release.add_permits(1);
+    let response = f
+        .route
+        .spawn_scoped(
+            &scoped_request(f.parent, serde_json::json!({"cwd": "inner"})),
+            None,
+            &HttpWaitCancellation::default(),
+            Timestamp::now(),
+            Some(f.parent),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+}
+#[tokio::test]
+async fn a_session_credential_cannot_raise_its_tier_or_bring_its_own_approval_mode() {
+    let f = fixture("off", 4).await;
+    let mut cfg = f.config.snapshot().unwrap();
+    cfg.config.orchestration.child_permission_default = "bounded".into();
+    f.config
+        .publish_then_persist_legacy(cfg.revision, cfg.config)
+        .unwrap();
+    f.io.release.add_permits(1);
+    let response = f
+        .route
+        .spawn_scoped(
+            &scoped_request(
+                f.parent,
+                serde_json::json!({"permission_preset": "full", "permission_mode": "bypassPermissions"}),
+            ),
+            None,
+            &HttpWaitCancellation::default(),
+            Timestamp::now(),
+            Some(f.parent),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    let specs = f.io.specs.lock().unwrap();
+    assert_eq!(specs.len(), 1);
+    assert_eq!(
+        specs[0].permission_mode,
+        crate::config::PERMISSION_MODE_BOUNDED
+    );
+    assert_ne!(specs[0].permission_mode, "bypassPermissions");
 }
 fn request(parent: SessionBinding, origin: &str) -> Request {
     Request {method:"POST".into(),path:format!("/api/sessions/{}/spawn-child",parent.session.0),body:serde_json::to_vec(&serde_json::json!({"role":"worker","provider":"copilot","same_tree":true,"origin":origin})).unwrap(),..Default::default()}
