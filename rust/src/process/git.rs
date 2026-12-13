@@ -135,26 +135,45 @@ pub fn disable_hooks(env: &mut BTreeMap<OsString, Option<OsString>>) {
             ("tag.gpgSign", OsStr::new("false")),
             ("push.gpgSign", OsStr::new("false")),
             ("log.showSignature", OsStr::new("false")),
+            // `git commit -S` signs whatever `commit.gpgSign` says, and an ssh
+            // format asks `gpg.ssh.defaultKeyCommand` for a key when the
+            // config names none: both are shut by the format and the command.
+            ("gpg.format", OsStr::new("openpgp")),
             ("gpg.program", inert),
             ("gpg.openpgp.program", inert),
             ("gpg.ssh.program", inert),
             ("gpg.x509.program", inert),
+            // Git runs these through a shell, where a path with a backslash or
+            // a space is not one word: `false` is.
+            ("gpg.ssh.defaultKeyCommand", OsStr::new(SHELL_INERT)),
+            ("interactive.diffFilter", OsStr::new(SHELL_INERT)),
+            ("core.sshCommand", OsStr::new(SHELL_INERT)),
             // `:` is Git's "no editor": the message is taken as it is.
             ("core.editor", OsStr::new(":")),
             ("sequence.editor", OsStr::new(":")),
-            ("core.sshCommand", inert),
         ],
     );
     env.insert(NO_LAZY_FETCH.into(), Some("1".into()));
+    // `cat` shows the output as it is; the environment outranks `core.pager`.
+    env.insert("GIT_PAGER".into(), Some("cat".into()));
+    env.insert("PAGER".into(), Some("cat".into()));
     env.insert(ALLOW_PROTOCOL.into(), Some(NO_TRANSPORT.into()));
 }
+
+/// The value of a setting Git runs through a shell, which runs nothing useful
+/// and exits with a failure.
+const SHELL_INERT: &str = "false";
 
 /// `GIT_ALLOW_PROTOCOL` naming no transport Git has: none is allowed. Not empty,
 /// for the reason on [`disable_hooks`].
 pub const NO_TRANSPORT: &str = "none";
 
-/// The lookup of the names a repository's config gives to hooks and filters,
-/// for a launch that runs Git without the Hub's own plan: `cwd` is where the
+/// What a child's Git lists: the names a repository's config gives to hooks,
+/// filters and diff drivers.
+const CHILD_NAMES_PATTERN: &str = r"^(hook|filter|diff)\.";
+
+/// The lookup of the names a repository's config gives to hooks, filters and
+/// diff drivers, for a launch that runs Git without the Hub's own plan: `cwd` is where the
 /// child's Git runs, `env` what it inherits.
 pub fn named_programs_lookup(
     executable: PathBuf,
@@ -169,7 +188,7 @@ pub fn named_programs_lookup(
             "--null",
             "--name-only",
             "--get-regexp",
-            NAMES_PATTERN,
+            CHILD_NAMES_PATTERN,
         ]
         .map(OsString::from)
         .to_vec(),
@@ -201,28 +220,39 @@ pub fn disable_named_programs(
         return Err(unreadable());
     }
     let names = std::str::from_utf8(names).map_err(|_| unreadable())?;
-    let inert = no_hooks_path();
     let mut overrides: std::collections::BTreeSet<(String, OsString)> = Default::default();
-    for (section, name) in program_names(names) {
-        if section == "hook" {
-            overrides.insert((format!("hook.{name}.enabled"), "false".into()));
-        } else {
-            for setting in ["clean", "smudge", "process"] {
-                overrides.insert((format!("filter.{name}.{setting}"), inert.to_owned()));
+    for (section, name) in program_names(names, &["hook", "filter", "diff"]) {
+        match section {
+            "hook" => {
+                overrides.insert((format!("hook.{name}.enabled"), "false".into()));
             }
-            overrides.insert((format!("filter.{name}.required"), "false".into()));
+            // `required` stays as the config has it: a filter that must run
+            // (Git LFS) and is now `false` stops the command with Git's own
+            // message instead of letting the content in unfiltered.
+            "filter" => {
+                for setting in ["clean", "smudge", "process"] {
+                    overrides.insert((format!("filter.{name}.{setting}"), SHELL_INERT.into()));
+                }
+            }
+            _ => {
+                for setting in ["textconv", "command"] {
+                    overrides.insert((format!("diff.{name}.{setting}"), SHELL_INERT.into()));
+                }
+            }
         }
     }
     append_config(env, overrides);
     Ok(())
 }
 
-/// `(section, name)` of every `hook.<name>.<setting>` / `filter.<name>.<setting>`
-/// key in a NUL-separated list. The name may itself hold dots.
-fn program_names(names: &str) -> std::collections::BTreeSet<(&'static str, String)> {
+/// `(section, name)` of every `<section>.<name>.<setting>` key of `sections` in a NUL-separated list. The name may itself hold dots.
+fn program_names(
+    names: &str,
+    sections: &[&'static str],
+) -> std::collections::BTreeSet<(&'static str, String)> {
     let mut found = std::collections::BTreeSet::new();
     for key in names.split('\0') {
-        for (section, _) in NAMED_PROGRAMS {
+        for section in sections {
             if let Some(name) = key
                 .strip_prefix(section)
                 .and_then(|rest| rest.strip_prefix('.'))
@@ -777,7 +807,7 @@ mod tests {
             ("GIT_CONFIG_VALUE_0".into(), Some("false".into())),
         ]);
         disable_hooks(&mut env);
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("15".into()));
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("18".into()));
         assert_eq!(
             env[OsStr::new("GIT_CONFIG_KEY_1")],
             Some("core.hooksPath".into())
@@ -811,7 +841,7 @@ mod tests {
             env[OsStr::new("GIT_CONFIG_KEY_2")],
             Some("diff.submodule".into())
         );
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("14".into()));
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("17".into()));
     }
 
     /// The settings a bounded child's Git gets, as key to value.
@@ -846,8 +876,13 @@ mod tests {
             ("commit.gpgSign", "false"),
             ("tag.gpgSign", "false"),
             ("log.showSignature", "false"),
+            ("gpg.format", "openpgp"),
             ("core.editor", ":"),
             ("core.fsmonitor", "false"),
+            // Run through a shell: one word that fails.
+            ("gpg.ssh.defaultKeyCommand", "false"),
+            ("interactive.diffFilter", "false"),
+            ("core.sshCommand", "false"),
         ] {
             assert_eq!(config[OsStr::new(key)], value, "{key}");
         }
@@ -855,37 +890,40 @@ mod tests {
             "gpg.program",
             "gpg.ssh.program",
             "gpg.x509.program",
-            "core.sshCommand",
             "core.hooksPath",
         ] {
             assert_eq!(config[OsStr::new(key)], no_hooks_path(), "{key}");
         }
         assert_eq!(env[OsStr::new(NO_LAZY_FETCH)], Some("1".into()));
         assert_eq!(env[OsStr::new(ALLOW_PROTOCOL)], Some(NO_TRANSPORT.into()));
+        assert_eq!(env[OsStr::new("GIT_PAGER")], Some("cat".into()));
+        assert_eq!(env[OsStr::new("PAGER")], Some("cat".into()));
         // No value is empty (a PowerShell launch cannot restore an empty one).
         assert!(env.values().flatten().all(|value| !value.is_empty()));
 
         // The names the repository's config gives are switched off after those.
-        let names = b"hook.audit.command\0filter.x.clean\0filter.Two Words.v2.process\0core.x\0";
+        let names = b"hook.audit.command\0filter.x.clean\0filter.lfs.required\0filter.Two Words.v2.process\0diff.pdf.textconv\0diff.algorithm\0diff.submodule\0core.x\0";
         let mut env = BTreeMap::new();
         disable_hooks(&mut env);
         let before = child_config(&env).len();
         disable_named_programs(&mut env, &listed(0, names)).unwrap();
         let config = child_config(&env);
-        assert_eq!(config.len(), before + 1 + 2 * 4);
+        assert_eq!(config.len(), before + 1 + 3 * 3 + 2);
         assert_eq!(config[OsStr::new("hook.audit.enabled")], "false");
-        for filter in ["x", "Two Words.v2"] {
+        for filter in ["x", "lfs", "Two Words.v2"] {
             for setting in ["clean", "smudge", "process"] {
                 assert_eq!(
                     config[OsStr::new(&format!("filter.{filter}.{setting}"))],
-                    no_hooks_path()
+                    "false"
                 );
             }
-            assert_eq!(
-                config[OsStr::new(&format!("filter.{filter}.required"))],
-                "false"
-            );
+            // A filter that must run keeps saying so: Git stops, not skips.
+            assert!(!config.contains_key(OsStr::new(&format!("filter.{filter}.required"))));
         }
+        for setting in ["textconv", "command"] {
+            assert_eq!(config[OsStr::new(&format!("diff.pdf.{setting}"))], "false");
+        }
+        assert!(!config.contains_key(OsStr::new("diff.algorithm.textconv")));
         assert!(env.values().flatten().all(|value| !value.is_empty()));
         // Exit 1 names nothing; anything else Git could not answer.
         let mut none = BTreeMap::new();
@@ -900,7 +938,7 @@ mod tests {
             assert!(disable_named_programs(&mut BTreeMap::new(), &failed).is_err());
         }
         let lookup = named_programs_lookup("git".into(), ".".into(), BTreeMap::new());
-        assert_eq!(lookup.args.last().unwrap(), NAMES_PATTERN);
+        assert_eq!(lookup.args.last().unwrap(), CHILD_NAMES_PATTERN);
         assert!(!lookup.timeout.is_zero());
     }
 

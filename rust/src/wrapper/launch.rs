@@ -576,6 +576,10 @@ pub fn prepare_launch_for_version(
     let mut diagnostics = Vec::new();
     let mut provider_env = Vec::new();
     let bounded_claude = provider == "claude" && claude_bounded(&args);
+    // Copilot too: the tier's list makes the tier, whatever mode came with it.
+    let bounded_copilot = provider == "copilot"
+        && (args.permission_mode == config::PERMISSION_MODE_BOUNDED
+            || !parse_allowed_tool_values(&args.allowed_tools).is_empty());
     if !login_mode {
         let mut extra = Vec::new();
         if let Some(variant) = variant {
@@ -665,6 +669,8 @@ pub fn prepare_launch_for_version(
         };
         let requested_mode = if bounded_claude {
             "dontAsk"
+        } else if bounded_copilot {
+            config::PERMISSION_MODE_BOUNDED
         } else {
             args.permission_mode.as_str()
         };
@@ -795,9 +801,7 @@ pub fn prepare_launch_for_version(
                 bounded: bounded_claude,
             });
         }
-        if (bounded_claude && !config::CLAUDE_SANDBOX)
-            || (provider == "copilot" && args.permission_mode == config::PERMISSION_MODE_BOUNDED)
-        {
+        if (bounded_claude && !config::CLAUDE_SANDBOX) || bounded_copilot {
             required_hooks.push(LaunchHook::NoGitHooks);
         }
         if !args.headless {
@@ -1659,6 +1663,37 @@ mod tests {
                 .contains(&LaunchHook::ClaudeRegistrationSettings { bounded: true })
         );
         assert_eq!(plan.permission_mode, "acceptEdits");
+    }
+    /// Audit C09: Copilot's tier is its list too; a mode named next to it
+    /// neither skips the Git settings nor starts Copilot with everything allowed.
+    #[test]
+    fn a_mode_next_to_copilots_list_keeps_it_bounded() {
+        for mode in ["bypassPermissions", "auto", "acceptEdits", "default"] {
+            let flag = format!("--permission-mode={mode}");
+            let plan = prepare_launch(
+                &Config::default(),
+                "copilot",
+                parse(&[flag.as_str(), "--allowed-tools=write"]),
+            )
+            .unwrap();
+            assert!(
+                plan.required_hooks.contains(&LaunchHook::NoGitHooks),
+                "{mode}"
+            );
+            assert_eq!(
+                plan.permission_mode,
+                config::PERMISSION_MODE_BOUNDED,
+                "{mode}"
+            );
+        }
+        // No list and no bounded mode: the person's own mode stays theirs.
+        let own = prepare_launch(
+            &Config::default(),
+            "copilot",
+            parse(&["--permission-mode=bypassPermissions"]),
+        )
+        .unwrap();
+        assert!(!own.required_hooks.contains(&LaunchHook::NoGitHooks));
     }
     #[test]
     fn claude_fresh_uuid_and_all_resume_variants() {

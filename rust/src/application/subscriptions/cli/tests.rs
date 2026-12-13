@@ -382,6 +382,14 @@ async fn an_unreadable_version_is_an_error_not_the_older_check() {
         .variant("opencode", &TaskCancellation::default())
         .await;
     assert!(result.is_err());
+    // Read, but a line no variant describes and no old version either.
+    f.installed_version("nightly-build");
+    assert!(
+        f.native
+            .variant("opencode", &TaskCancellation::default())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

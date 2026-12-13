@@ -96,8 +96,21 @@ fn bounded_deny_rules(hub_root: &str) -> Vec<String> {
     for tool in ["Read", "Grep", "Glob", "Edit", "Write"] {
         rules.push(format!("{tool}({hub_root}/**)"));
     }
+    // `git commit` is allowed with any arguments, and these read a file into the
+    // commit (`-F <Hub's config>`, then `.git/COMMIT_EDITMSG` shows it), which
+    // a `Read` rule does not see. Each is refused first and as a later word, also
+    // attached to its value, and by the shortest abbreviation Git accepts. A
+    // flag joined to others (`-aF`) is not matched by a rule (audit C09).
+    for flag in COMMIT_FILE_FLAGS {
+        rules.push(format!("Bash(git commit {flag}*)"));
+        rules.push(format!("Bash(git commit * {flag}*)"));
+    }
     rules
 }
+/// Options of `git commit` that take a message, template or commit from a file
+/// or another commit: `-F`/`--file`, `-t`/`--template`, `-C`/`-c` and
+/// `--reuse-message`/`--reedit-message`.
+const COMMIT_FILE_FLAGS: &[&str] = &["-F", "--fil", "-t", "--te", "-C", "-c", "--reu", "--ree"];
 /// Largest project settings file read when checking a bounded launch.
 const PROJECT_SETTINGS_CAP: u64 = 1024 * 1024;
 /// Why a bounded Claude child must not start in `cwd`: a project settings file
@@ -798,6 +811,15 @@ mod tests {
             "//d/synthetic/hub"
         );
         let deny = bounded_deny_rules("//c/synthetic/hub");
+        for rule in [
+            "Bash(git commit -F*)",
+            "Bash(git commit * -F*)",
+            "Bash(git commit --fil*)",
+            "Bash(git commit * --reu*)",
+            "Bash(git commit * -c*)",
+        ] {
+            assert!(deny.iter().any(|r| r == rule), "{rule}");
+        }
         for tool in ["Read", "Grep", "Glob", "Edit", "Write"] {
             assert!(
                 deny.contains(&format!("{tool}(//c/synthetic/hub/**)")),

@@ -232,7 +232,18 @@ impl NativeSubscriptionCli {
         if line.is_none() {
             return Err(io::Error::other("provider version could not be read"));
         }
-        Ok(version_variant::select(&declared.version_variants, line.as_deref()).cloned())
+        let selected =
+            version_variant::select(&declared.version_variants, line.as_deref()).cloned();
+        // Read, but neither a version a variant describes nor an old one: the
+        // check would run without the profile's folders (audit C22).
+        if selected.is_none()
+            && line
+                .as_deref()
+                .is_some_and(|line| !version_variant::names_an_old_version(line))
+        {
+            return Err(io::Error::other("provider version is not recognised"));
+        }
+        Ok(selected)
     }
     /// The folders a version keeps inside the profile, prepared as a launch
     /// prepares them (with the service file when the Hub's profiles are known).

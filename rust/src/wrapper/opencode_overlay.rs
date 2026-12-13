@@ -128,22 +128,29 @@ pub fn permissions(
             }
         }
     }
-    deny_v2_bash(object, deny);
+    v2_permissions(object, floor, permission, deny);
     serde_json::to_vec_pretty(&doc).map_err(io::Error::other)
 }
 
 /// OpenCode 2 reads its rules from a `permissions` list of
 /// `{action, resource, effect}` (not the `permission` map above), and the rule
 /// that comes later wins (the same order `withhold` relies on). A list the
-/// project already carries gets the denied bash patterns after its own rules,
-/// so no rule of the project can allow what the bounded tier denies. A project
-/// without that list is left without one: an older OpenCode need not accept the
-/// key. Levels of the list are not raised: that `effect` takes the value `ask`
-/// is not something this tree has verified.
-fn deny_v2_bash(object: &mut Map<String, Value>, deny: &[String]) {
+/// project already carries is treated as the map is: every `effect` below the
+/// floor is raised to it (`allow` to `ask` in the ask mode, so a project rule
+/// that allows everything does not let OpenCode run without asking), and the
+/// denied bash patterns follow the project's own rules. A project without that
+/// list is left without one: an older OpenCode need not accept the key. That
+/// `effect` takes the value `ask` is the one thing here this tree has not
+/// verified against OpenCode 2 itself.
+fn v2_permissions(object: &mut Map<String, Value>, floor: u8, permission: &str, deny: &[String]) {
     let Some(Value::Array(rules)) = object.get_mut("permissions") else {
         return;
     };
+    for rule in rules.iter_mut() {
+        if let Some(effect) = rule.get_mut("effect") {
+            raise(effect, floor, permission);
+        }
+    }
     for pattern in deny {
         let rule = json!({"action": "bash", "resource": pattern, "effect": "deny"});
         rules.retain(|existing| *existing != rule);
@@ -185,6 +192,18 @@ mod tests {
         );
         // The v1 map still gets them too.
         assert_eq!(doc["permission"]["bash"]["rm*"], "deny");
+        // The ask mode raises what the project allows, as it does the v1 map.
+        let all = br#"{"permissions":[{"action":"*","resource":"*","effect":"allow"}],"permission":{"*":"allow"}}"#;
+        let asked = permissions(Some(all), "ask", &[]).unwrap();
+        let asked: Value = serde_json::from_slice(&asked).unwrap();
+        assert_eq!(asked["permission"]["*"], "ask");
+        assert_eq!(asked["permissions"][0]["effect"], "ask");
+        // The bounded tier's own floor (allow) leaves them as they are.
+        let kept = permissions(Some(all), "allow", &[]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&kept).unwrap()["permissions"][0]["effect"],
+            "allow"
+        );
         // No list in the project: none is added; no deny: nothing changes.
         let plain = permissions(Some(br#"{"theme":"x"}"#), "allow", &deny).unwrap();
         assert!(serde_json::from_slice::<Value>(&plain).unwrap()["permissions"].is_null());
