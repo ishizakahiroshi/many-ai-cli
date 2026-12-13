@@ -87,7 +87,8 @@ impl FilesService {
 async fn head_file_branch(cwd: &str) -> Option<String> {
     let cwd = PathBuf::from(cwd);
     tokio::task::spawn_blocking(move || {
-        if !cwd.is_dir() {
+        // `is_dir` on a UNC spelling would connect to that machine.
+        if !super::git_lock::plain_spelling(&cwd) || !cwd.is_dir() {
             return None;
         }
         let (_, git_dir) = super::git_lock::locate(&cwd)?;

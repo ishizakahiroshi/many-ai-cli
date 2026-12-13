@@ -111,6 +111,9 @@ fn required_abs(value: &str, name: &str) -> Result<PathBuf> {
     if value.is_empty() {
         return Err(err(400, "bad_request", &format!("{name} is required")));
     }
+    // Before any file system call: a UNC or device spelling makes Windows
+    // connect to that machine, even only to canonicalize it for the scope check.
+    scope::local_spelling(scope::slash_disk(value))?;
     let p = Path::new(scope::slash_disk(value));
     if !p.is_absolute() {
         return Err(err(
@@ -120,6 +123,11 @@ fn required_abs(value: &str, name: &str) -> Result<PathBuf> {
         ));
     }
     Ok(scope::clean(p))
+}
+/// The file that is actually opened is named by the resolved path, not by the
+/// link that leads to it: `notes.md` may be a link to a start-up file.
+fn text_file_after_links(path: &Path) -> bool {
+    scope::canonical(path).is_ok_and(|resolved| text_file(&resolved))
 }
 fn safe_name(name: &str, detail: &str) -> Result<()> {
     super::safe_fs::basename(name).map_err(|_| err(400, "bad_request", detail))
@@ -199,7 +207,7 @@ fn save_file_with(
     };
     let path = required_abs(&q.path, "path")?;
     let (dir, name) = s.write_parent(&path)?;
-    if !text_file(&path) {
+    if !text_file(&path) || !text_file_after_links(&path) {
         return Err(err(403, "forbidden", "not a previewable text file"));
     }
     if q.content.len() > CONTENT_MAX {
@@ -294,7 +302,7 @@ fn create(q: Mutation, s: &Scope, mkdir: bool) -> Result<Response> {
     )?;
     let path = dir.join(&q.name);
     let (cap, name) = s.write_parent(&path)?;
-    if !mkdir && !text_file(&path) {
+    if !mkdir && (!text_file(&path) || !text_file_after_links(&path)) {
         return Err(err(403, "not_previewable", "not a previewable text file"));
     }
     let op = if mkdir {

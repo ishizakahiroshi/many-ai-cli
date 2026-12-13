@@ -113,17 +113,31 @@ pub fn remote_script() -> String {
     )
 }
 
-/// Same constraints as remote_script. `$1` is the path and `$2` is `home` when
-/// the path is relative to $HOME.
+/// Same constraints as remote_script. The path never appears on the ssh
+/// command line: it passes through the destination's login shell (sh, fish,
+/// csh, cmd.exe, PowerShell, each with its own quoting) before `sh` starts, and
+/// no single quoting survives all of them. It arrives on stdin instead, one
+/// line each: `home` or `absolute`, then the path.
 pub fn fetch_script() -> String {
     format!(
-        "f=\"$1\"; [ \"$2\" = home ] && f=\"$HOME/$1\"; \
+        "IFS= read -r b || exit 1; IFS= read -r f || exit 1; \
+         [ \"$b\" = home ] && f=\"$HOME/$f\"; \
          [ -f \"$f\" ] || {{ echo \"not a file: $f\" >&2; exit {FETCH_NOT_A_FILE}; }}; \
          s=$(wc -c < \"$f\") || exit 1; \
          [ $s -le {FETCH_MAX} ] || {{ echo \"larger than {} MB: $f\" >&2; exit {FETCH_TOO_LARGE}; }}; \
          printf '%s' '{FILE_MARKER}'; exec cat -- \"$f\"",
         FETCH_MAX / (1024 * 1024)
     )
+}
+
+/// What `fetch_script` reads from stdin. `validate_remote_path` has already
+/// refused control characters, so the path cannot add a line.
+pub fn fetch_stdin(path: &RemotePath) -> Vec<u8> {
+    let (path, base) = match path {
+        RemotePath::Absolute(p) => (*p, "absolute"),
+        RemotePath::Home(p) => (*p, "home"),
+    };
+    format!("{base}\n{path}\n").into_bytes()
 }
 
 /// ssh joins everything after the destination with spaces and hands it to the
@@ -164,18 +178,8 @@ pub fn ssh_args(target: &str, identity: &str, name: &str) -> Vec<String> {
     )
 }
 
-pub fn fetch_args(target: &str, identity: &str, path: &RemotePath) -> Vec<String> {
-    let (path, base) = match path {
-        RemotePath::Absolute(p) => (*p, "absolute"),
-        RemotePath::Home(p) => (*p, "home"),
-    };
-    ssh_command(
-        target,
-        identity,
-        &fetch_script(),
-        "many-ai-cli-fetch",
-        &[path, base],
-    )
+pub fn fetch_args(target: &str, identity: &str) -> Vec<String> {
+    ssh_command(target, identity, &fetch_script(), "many-ai-cli-fetch", &[])
 }
 
 /// A local filename only, never SSH options or private key contents.
@@ -328,8 +332,8 @@ pub async fn download(
     let output = run_ssh(
         ssh,
         cwd,
-        fetch_args(target, validate_identity(identity)?, &path),
-        None,
+        fetch_args(target, validate_identity(identity)?),
+        Some(&fetch_stdin(&path)),
         cap,
         "remote_fetch_failed",
     )
@@ -431,7 +435,7 @@ mod tests {
         assert!(validate_identity(identity).is_ok());
         for args in [
             ssh_args("user@example.com", identity, "shot.png"),
-            fetch_args("user@example.com", identity, &RemotePath::Home("shot.png")),
+            fetch_args("user@example.com", identity),
         ] {
             let key = args.iter().position(|a| a == "-i").unwrap();
             let separator = args.iter().position(|a| a == "--").unwrap();
@@ -540,16 +544,34 @@ mod tests {
     }
 
     #[test]
-    fn fetch_quotes_the_path_after_the_destination() {
-        let args = fetch_args("myserver", "", &RemotePath::Home("it's here.png"));
-        let dashdash = args.iter().position(|a| a == "--").unwrap();
-        assert_eq!(args[dashdash + 1], "myserver");
-        assert_eq!(args[dashdash + 2..dashdash + 4], ["sh", "-c"]);
-        assert_eq!(args[dashdash + 5], "many-ai-cli-fetch");
-        assert_eq!(args[dashdash + 6], "'it'\\''s here.png'");
-        assert_eq!(args[dashdash + 7], "'home'");
-        let absolute = fetch_args("myserver", "", &RemotePath::Absolute("/tmp/a.png"));
-        assert_eq!(absolute.last().unwrap(), "'absolute'");
+    fn fetch_path_never_reaches_the_ssh_command_line() {
+        // Paths a fish or cmd.exe login shell would read as quoting or command
+        // separators: none of them may appear anywhere in the argv.
+        for path in [
+            "/a\\'; touch /tmp/x ;#",
+            "/a' & calc & '",
+            "/it's here.png",
+            "/a\"; calc; \"",
+            "/a$(id)`id`|x",
+        ] {
+            let remote = validate_remote_path(path).unwrap();
+            let args = fetch_args("myserver", "");
+            let dashdash = args.iter().position(|a| a == "--").unwrap();
+            assert_eq!(args[dashdash + 1], "myserver");
+            assert_eq!(args[dashdash + 2..dashdash + 4], ["sh", "-c"]);
+            assert_eq!(args.last().unwrap(), "many-ai-cli-fetch");
+            assert!(!args.iter().any(|a| a.contains(path)), "{path}");
+            assert_eq!(
+                fetch_stdin(&remote),
+                format!("absolute\n{path}\n").into_bytes()
+            );
+        }
+        // The argv is the same whatever the path is.
+        assert_eq!(fetch_args("myserver", ""), fetch_args("myserver", ""));
+        assert_eq!(
+            fetch_stdin(&RemotePath::Home("it's here.png")),
+            b"home\nit's here.png\n"
+        );
     }
 
     #[test]

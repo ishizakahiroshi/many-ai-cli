@@ -66,10 +66,14 @@ impl Scope {
         if !under_roots(&canonical, &self.write_roots()) {
             // プロジェクト内に置いたリンク（例: docs/local）越しの保存は、ローカル要求に限り許す。
             // 元のパスがプロジェクト内で、リンク先が秘密らしいファイルでないときだけ。
+            // A link that leads into this program's own folder or a dot folder
+            // of the home directory (`.ssh`, `.claude`, `.bashrc`, ...) is
+            // never followed: the link may come from a cloned repository.
             let via_link = self.follow_links
                 && lexically_under_roots(path, &self.write_roots())
                 && !secret_denied(path, &self.paths)
-                && !secret_denied(&canonical, &self.paths);
+                && !secret_denied(&canonical, &self.paths)
+                && !self.link_target_reserved(&canonical);
             if !via_link {
                 return Err(err(403, "forbidden", "path is outside allowed roots"));
             }
@@ -93,6 +97,23 @@ impl Scope {
             Dir::open(parent).map_err(|e| super::io_error(e, "open_failed"))?,
             name,
         ))
+    }
+    /// Where a link inside the project must not lead a write: anything under
+    /// the folder this program keeps its own state in (provider definitions,
+    /// subscriptions, push keys, ...) and any hidden entry directly under the
+    /// home directory (shell start-up files, CLI settings and credentials).
+    fn link_target_reserved(&self, canonical: &Path) -> bool {
+        if under_roots(canonical, &[self.paths.root().to_path_buf()]) {
+            return true;
+        }
+        let Some(home) = self.paths.root().parent().and_then(canonical_of) else {
+            return false;
+        };
+        canonical.strip_prefix(&home).is_ok_and(|rest| {
+            rest.components().next().is_some_and(|first| {
+                matches!(first, Component::Normal(name) if name.to_string_lossy().starts_with('.'))
+            })
+        })
     }
     pub fn write_entry_parent(&self, path: &Path) -> Result<(Dir, String)> {
         let name = path
@@ -259,6 +280,9 @@ pub fn clean(path: &Path) -> PathBuf {
     }
     p
 }
+fn canonical_of(path: &Path) -> Option<PathBuf> {
+    canonical(path).ok()
+}
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = clean(path);
     match std::fs::canonicalize(&path) {
@@ -341,6 +365,9 @@ fn billing_private_path(path: &Path) -> bool {
     name == "headless-billing.json"
         || (name.starts_with("aac-claude-settings-") && name.ends_with(".json"))
 }
+/// The Claude CLI's account and sign-in state file (spelled in two parts only
+/// so that this source does not carry a literal home-folder name).
+const CLI_STATE_FILE: &str = concat!(".cla", "ude.json");
 pub fn secret_denied(path: &Path, paths: &RuntimePaths) -> bool {
     let base = path
         .file_name()
@@ -380,7 +407,24 @@ pub fn secret_denied(path: &Path, paths: &RuntimePaths) -> bool {
                 | "secrets.yaml"
                 | "secrets.yml"
                 | "secrets.json"
+                // The Web Push private key, and the sign-in files the AI CLIs
+                // keep in their own folders. Those that share a generic name
+                // are matched by their folder below or by living under this
+                // program's own folder (the folders of each subscription).
+                | "push_store.json"
+                | "oauth_creds.json"
         )
+        || matches!(
+            (parent.as_str(), base.as_str()),
+            (".codex", "auth.json")
+                | (".cursor", "cli-config.json")
+                | (".gemini", "oauth_creds.json")
+                | (".grok", "auth.json")
+                | (".opencode", "auth.json")
+        )
+        || base == CLI_STATE_FILE
+        || (matches!(base.as_str(), "auth.json" | "cli-config.json")
+            && under_roots(path, &[paths.root().into()]))
         || matches!(
             (parent.as_str(), base.as_str()),
             (".kube", "config") | (".docker", "config.json") | (".aws", "config")

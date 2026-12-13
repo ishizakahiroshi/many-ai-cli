@@ -29,8 +29,13 @@ impl AgentHistoryHttp {
         if let Err(response) = require_method(request, allowed) {
             return response;
         }
-        if request.path == "/api/agent-log/open" && !auth::is_loopback(&request.remote_addr) {
-            return Response::error(403, "forbidden", "loopback only");
+        // Opens the file manager on this machine's desktop. A request a reverse
+        // proxy relays arrives from loopback, so the peer address alone is not
+        // enough: `logically_remote` reads the Host and forwarding headers too.
+        if request.path == "/api/agent-log/open"
+            && (auth::logically_remote(request) || !auth::is_loopback(&request.remote_addr))
+        {
+            return Response::error(403, "forbidden", "local use only");
         }
         let id = match session_id(&request.query("session_id")) {
             Ok(id) => id,

@@ -94,7 +94,16 @@ impl Refusal {
 
 /// The work tree root and Git directory that hold `cwd`: the nearest `.git`
 /// directory, or a `.git` file whose `gitdir:` names it (a linked worktree).
+///
+/// A `cwd`, or a `gitdir:` value, that names another machine or a device
+/// (`\\host\share`, `//host/share`, `\\?\UNC\...`, `\\.\pipe\...`) is
+/// answered `None` before any file system call: reading it would make Windows
+/// connect to that machine and hand it the user's NTLM credentials, and a
+/// cloned repository's `.git` file chooses that value.
 pub fn locate(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !plain_spelling(cwd) {
+        return None;
+    }
     for root in cwd.ancestors() {
         let dot = root.join(".git");
         let Ok(meta) = std::fs::metadata(&dot) else {
@@ -109,6 +118,9 @@ pub fn locate(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
                 .lines()
                 .find_map(|line| line.strip_prefix("gitdir:"))?
                 .trim();
+            if !plain_spelling(Path::new(target)) {
+                return None;
+            }
             let target = Path::new(target);
             let dir = if target.is_absolute() {
                 target.to_path_buf()
@@ -120,6 +132,11 @@ pub fn locate(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     None
+}
+
+/// Whether `path` is spelled as a local path (see `scope::local_spelling`).
+pub(super) fn plain_spelling(path: &Path) -> bool {
+    super::scope::local_spelling(super::scope::slash_disk(&path.to_string_lossy())).is_ok()
 }
 
 fn rfc3339(time: SystemTime) -> String {
@@ -488,5 +505,39 @@ mod tests {
         fs::write(&path, b"now held by a working git").unwrap();
         assert_eq!(watch.remove(id, |_| Ok(Using::None)), Err(Refusal::Changed));
         assert!(path.exists());
+    }
+}
+
+#[cfg(test)]
+mod unc_tests {
+    use super::*;
+
+    #[test]
+    fn a_gitdir_or_cwd_naming_another_machine_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in [
+            r"\\attacker.example\share\repo.git",
+            "//attacker.example/share/repo.git",
+            r"\\?\UNC\attacker.example\share\repo.git",
+            r"\\.\pipe\x",
+        ] {
+            std::fs::write(dir.path().join(".git"), format!("gitdir: {target}\n")).unwrap();
+            assert_eq!(locate(dir.path()), None, "{target}");
+        }
+        for cwd in [
+            r"\\attacker.example\share\repo",
+            "//attacker.example/share/repo",
+        ] {
+            assert_eq!(locate(Path::new(cwd)), None, "{cwd}");
+        }
+        // The ordinary linked worktree still resolves.
+        let git = dir.path().join("main.git");
+        std::fs::create_dir(&git).unwrap();
+        std::fs::write(
+            dir.path().join(".git"),
+            format!("gitdir: {}\n", git.display()),
+        )
+        .unwrap();
+        assert_eq!(locate(dir.path()), Some((dir.path().to_path_buf(), git)));
     }
 }
