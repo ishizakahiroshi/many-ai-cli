@@ -109,8 +109,8 @@ IF YOU ARE AN AI AGENT ASKED TO ADD A NEW CLI
   A terminal CLI declared \"human_only\": true is driven by a person only in the same way: it starts
   only from the dashboard, is never a child, relay, routine, board or headless target, and the Hub
   never runs it on its own (no version check, update or provider test). Set it only when the user
-  asks, and never remove it from a definition or add an argument that approves every tool call. A
-  sample for Antigravity in a terminal is docs/samples/antigravity-terminal-sample.json.
+  asks, and never remove it from a definition. A sample for Antigravity in a terminal is
+  docs/samples/antigravity-terminal-sample.json.
   Things you must not do: print, read aloud or ask for the Hub token (the command reads it
   itself); answer a first-run \"do you trust this folder\" or a login prompt of the new CLI
   (the user answers those in the dashboard session); keep retrying with different flags if

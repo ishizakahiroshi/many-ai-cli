@@ -695,9 +695,9 @@ pub fn prepare_launch_for_version(
     } else {
         None
     };
-    // A provider that only a person drives gets no argument that approves every
-    // tool call on its own: neither from its definition nor from what was added
-    // to the launch. Refused here, before anything starts.
+    // An ACP provider refuses an argument that approves every tool call on its
+    // own (terminal `human_only` providers allow interactive permission flags
+    // chosen by the person from the dashboard). Refused here, before anything starts.
     if let Some(declared) = definition
         .and_then(|d| crate::profile::declared::resolved_for(provider, Some(&d.definition)))
     {
@@ -1353,17 +1353,17 @@ mod tests {
         assert_eq!(p.custom_argv, Some(argv(&["declared-command", "base"])));
         assert_eq!(p.effort, "high");
     }
-    /// A provider that only a person drives never gets an argument that
-    /// approves every tool call on its own: whether it follows `--` or comes
-    /// from the definition (alone or as `flag=value`), the launch stops with
-    /// the reason before anything starts. Without `human_only` the same
-    /// arguments pass as before.
+    /// An ACP provider refuses an argument that approves every tool call on its
+    /// own (whether it follows `--` or comes from the definition, alone or as
+    /// `flag=value`). A terminal `human_only` provider and an ordinary provider
+    /// allow permission flags chosen interactively by the person.
     #[test]
-    fn a_human_only_launch_refuses_an_auto_approve_argument() {
+    fn an_acp_launch_refuses_an_auto_approve_argument_while_terminal_human_only_allows_it() {
         let flag = crate::profile::declared::AUTO_APPROVE_ARGS[0];
-        let definition = |human_only: bool, args: &[&str]| {
+        let definition = |connection: &str, human_only: bool, args: &[&str]| {
             let mut def = EffectiveDefinition::default();
             def.definition.id = "synthetic-person".into();
+            def.definition.connection = connection.into();
             def.definition.human_only = human_only;
             def.definition.launch = Some(crate::proto::provider::LaunchDefinition {
                 executable: "synthetic-person-bin".into(),
@@ -1390,7 +1390,7 @@ mod tests {
             (vec![flag], vec![]),
             (vec![with_value.as_str()], vec!["tail"]),
         ] {
-            let error = launch(&definition(true, &own), &tail)
+            let error = launch(&definition("acp", false, &own), &tail)
                 .err()
                 .unwrap_or_else(|| panic!("accepted {own:?} {tail:?}"))
                 .to_string();
@@ -1399,13 +1399,13 @@ mod tests {
                 "{error}"
             );
         }
-        let p = launch(&definition(true, &["--verbose"]), &["tail"]).unwrap();
-        assert_eq!(p.provider_args, argv(&["--model", "m", "tail"]));
+        let p = launch(&definition("", true, &["--verbose"]), &[flag]).unwrap();
+        assert_eq!(p.provider_args, argv(&["--model", "m", flag]));
         assert_eq!(
             p.custom_argv,
             Some(argv(&["synthetic-person-bin", "--verbose"]))
         );
-        let p = launch(&definition(false, &[flag]), &[flag]).unwrap();
+        let p = launch(&definition("", false, &[flag]), &[flag]).unwrap();
         assert_eq!(p.provider_args, argv(&["--model", "m", flag]));
     }
     #[test]

@@ -598,20 +598,26 @@ async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
     assert!(capture.requests.lock().unwrap().is_empty());
     let dashboard = VerifiedConfirmationRequest::after_server_authentication(epoch)
         .with_ui_origin(Some(VerifiedUiOrigin::after_server_verification(epoch)));
-    // A definition that passes a flag approving every tool call opens no
-    // grid, also from the dashboard.
-    let mut auto = body();
-    auto.provider = "fixture-person-auto".into();
-    let error = service.spawn(auto, &dashboard).await.err().unwrap();
+    // A terminal `human_only` definition with an auto-approve flag still
+    // requires the signed-in dashboard, and opens once asked from the
+    // dashboard.
+    let auto = || {
+        let mut req = body();
+        req.provider = "fixture-person-auto".into();
+        req
+    };
     assert_eq!(
-        error,
-        crate::application::ordinary_spawn::AUTO_APPROVE_REFUSED
+        service.spawn(auto(), &token_only).await.err().unwrap(),
+        crate::application::ordinary_spawn::DASHBOARD_REQUIRED
     );
     assert!(capture.requests.lock().unwrap().is_empty());
+    let auto_result = service.spawn(auto(), &dashboard).await.unwrap();
+    assert_eq!(auto_result.count, 2);
     let result = service.spawn(body(), &dashboard).await.unwrap();
     assert_eq!(result.count, 2);
     let requests = capture.requests.lock().unwrap();
-    assert_eq!(requests[0].spec.provider, "fixture-person");
+    assert_eq!(requests[0].spec.provider, "fixture-person-auto");
+    assert_eq!(requests[2].spec.provider, "fixture-person");
     // A shell-only grid never asks about a provider.
     drop(requests);
     let shells = GridRequest {

@@ -21,8 +21,9 @@ Release artifacts are published at
   then starts only from the signed-in dashboard (a request with only the Hub
   token, or `many-ai-cli wrap` typed in a terminal, is refused), is never a
   child, relay, routine, board, handoff or headless target, takes no input the
-  Hub writes on its own, and cannot declare headless, permission or routine
-  settings. A sample definition (`docs/samples/antigravity-terminal-sample.json`,
+  Hub writes on its own, and cannot declare headless or routine settings (it can
+  still declare interactive permission modes for the dashboard). A sample
+  definition (`docs/samples/antigravity-terminal-sample.json`,
   id `antigravity-cli`) is added with `provider add --definition`; it is not a
   built-in. The README describes what is allowed, the terms checked on
   2026-12-11 and why this form rests on weaker ground than ACP. Not verified
@@ -33,8 +34,7 @@ Release artifacts are published at
   looks for it on PATH, and `provider test` does not run it. Before, the version
   check and `doctor` ran `agy --version` for the ACP sample. The child, relay
   and routine pickers no longer list them either (an ACP provider was listed
-  and then refused). A launch of such a terminal provider with
-  `--dangerously-skip-permissions` is refused.
+  and then refused).
 - **OpenCode 2 now starts with the model and effort you choose.** The Hub reads
   the installed OpenCode's version; for version 2 it passes the model and effort
   the way version 2 takes them, signs in with `opencode auth login`, and lists

@@ -267,8 +267,8 @@ impl Fixture {
                         }),
                         ..Default::default()
                     },
-                    // A person's own terminal AI added with a model and an
-                    // effort mapping, like the Antigravity sample.
+                    // A person's own terminal AI added with a model, effort,
+                    // and permission mode mapping, like the Antigravity sample.
                     crate::proto::provider::Definition {
                         schema_version: 1,
                         id: "synthetic-person".into(),
@@ -279,6 +279,21 @@ impl Fixture {
                             model_args: vec!["--model".into(), "{model}".into()],
                             effort_args: vec!["--effort".into(), "{effort}".into()],
                             effort_levels: vec!["low".into(), "high".into()],
+                            ..Default::default()
+                        }),
+                        permissions: Some(crate::proto::provider::PermissionsDefinition {
+                            modes: std::collections::BTreeMap::from([
+                                ("plan".into(), vec!["--mode".into(), "plan".into()]),
+                                (
+                                    "bypassPermissions".into(),
+                                    vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                                ),
+                            ]),
+                            choices: vec![
+                                "default".into(),
+                                "plan".into(),
+                                "bypassPermissions".into(),
+                            ],
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -1110,22 +1125,25 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
         DASHBOARD_REQUIRED
     );
     assert!(human_only_start(&person(), true, &declared).is_ok());
-    // A definition that passes a flag approving every tool call is refused,
-    // also from the dashboard, before the wrapper runs.
-    let mut body = person();
-    body.provider = "fixture-person-auto".into();
-    let error = f.spawn_with(body, true).await.unwrap_err();
-    assert_eq!(error, AUTO_APPROVE_REFUSED);
+    // A terminal `human_only` definition with an auto-approve flag still
+    // requires the signed-in dashboard, and starts once the person asks from
+    // the dashboard.
+    let auto_person = || {
+        let mut req = person();
+        req.provider = "fixture-person-auto".into();
+        req
+    };
     assert_eq!(
-        error.detail,
-        crate::profile::declared::HUMAN_ONLY_AUTO_APPROVE
+        f.spawn_with(auto_person(), false).await.unwrap_err(),
+        DASHBOARD_REQUIRED
     );
-    assert!(f.capture.requests.lock().unwrap().is_empty());
+    f.spawn_with(auto_person(), true).await.unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
     // An ordinary provider still starts with the Hub token alone.
     let mut body = f.body();
     body.isolate_worktree = Some(false);
     f.spawn_with(body, false).await.unwrap();
-    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 2);
 }
 
 /// A start from the dashboard for an AI the person added, followed in the order
@@ -1134,7 +1152,7 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
 #[tokio::test]
 async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
-    let request_body = |model: &str, effort: &str| -> OrdinarySpawnRequest {
+    let request_body = |model: &str, effort: &str, permission_mode: &str| -> OrdinarySpawnRequest {
         let json = serde_json::json!({
             "provider": "synthetic-person",
             "cwd": f.repo.to_string_lossy(),
@@ -1142,16 +1160,24 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
             "isolate_worktree": false,
             "model": model,
             "effort": effort,
+            "permission_mode": permission_mode,
         });
         crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
     };
-    f.spawn_with(request_body("synthetic-model-name", "high"), true)
-        .await
-        .unwrap();
+    f.spawn_with(
+        request_body("synthetic-model-name", "high", "bypassPermissions"),
+        true,
+    )
+    .await
+    .unwrap();
     let mut request = f.capture.requests.lock().unwrap().pop().unwrap();
     assert_eq!(
-        (request.spec.model.as_str(), request.spec.effort.as_str()),
-        ("synthetic-model-name", "high")
+        (
+            request.spec.model.as_str(),
+            request.spec.effort.as_str(),
+            request.spec.permission_mode.as_str(),
+        ),
+        ("synthetic-model-name", "high", "bypassPermissions")
     );
     // The Hub's own policy over the same providers resolves the start once.
     let visible = |path: &Path| -> PathBuf {
@@ -1226,6 +1252,11 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
             .windows(2)
             .any(|v| v == ["--effort", "high"])
     );
+    assert!(
+        plan.provider_args
+            .iter()
+            .any(|v| v == crate::profile::declared::AUTO_APPROVE_ARGS[0])
+    );
     // A value that would be read as a flag, or a level the definition does not
     // list, is refused before anything runs (the checks the built-ins have).
     for (model, effort, detail) in [
@@ -1234,7 +1265,7 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
         ("synthetic-model-name", "max", "invalid effort"),
     ] {
         let error = f
-            .spawn_with(request_body(model, effort), true)
+            .spawn_with(request_body(model, effort, ""), true)
             .await
             .unwrap_err();
         assert_eq!(
@@ -1245,7 +1276,7 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     }
     assert!(f.capture.requests.lock().unwrap().is_empty());
     // An added AI without an effort mapping still takes no level.
-    let mut body = request_body("", "high");
+    let mut body = request_body("", "high", "");
     body.provider = "fixture-person".into();
     let error = f.spawn_with(body, true).await.unwrap_err();
     assert_eq!((error.status, error.detail), (400, "invalid effort"));

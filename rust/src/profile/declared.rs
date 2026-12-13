@@ -56,16 +56,15 @@ pub const HUMAN_ONLY: &str = "this AI is declared human_only and is driven by a 
 /// of a terminal provider declared `human_only`.
 pub const HUMAN_ONLY_DASHBOARD: &str = "this AI is declared human_only and starts only from the signed-in dashboard; a request that carries only the Hub token, or a terminal that runs `many-ai-cli wrap` directly, cannot start it";
 
-/// Known arguments that make an AI CLI approve every tool call on its own. A
-/// person answers the permission prompts of a provider that only a person
-/// drives, so a launch of one whose arguments carry such a flag is refused: an
-/// ACP agent (`acp::spawn`) and a terminal provider declared `human_only` (the
-/// Hub's start and the wrapper's launch). A guard against a known flag, not a
-/// full check: the definition itself is written by the user and trusted as such.
+/// Known arguments that make an AI CLI approve every tool call on its own. For
+/// an ACP provider (`acp::spawn`), a person answers the permission requests
+/// over ACP, so a launch whose arguments carry such a flag is refused. A
+/// terminal provider declared `human_only` starts interactively from the
+/// dashboard and may use its own permission modes (including
+/// `bypassPermissions`) when chosen by the person.
 pub const AUTO_APPROVE_ARGS: &[&str] = &["--dangerously-skip-permissions"];
 
-/// Why the launch of a provider that only a person drives stops when its
-/// arguments carry one of [`AUTO_APPROVE_ARGS`].
+/// Why an ACP launch stops when its arguments carry one of [`AUTO_APPROVE_ARGS`].
 pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only and a person answers its permission prompts; a launch argument that approves every tool call on its own (such as --dangerously-skip-permissions) cannot be passed to it";
 
 /// Why the Hub (or `provider test`) does not run the executable of a provider
@@ -87,15 +86,18 @@ pub fn auto_approve_arg<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
     })
 }
 
-/// `Some(HUMAN_ONLY_AUTO_APPROVE)` when only a person drives `def` and the
+/// `Some(HUMAN_ONLY_AUTO_APPROVE)` when `def` is reached over ACP and the
 /// arguments of its launch carry one of [`AUTO_APPROVE_ARGS`]: the definition's
 /// own `launch.args` / `model_args` / `effort_args`, and `added` (the rest of
-/// the effective arguments, for example what follows `--` on `wrap`).
+/// the effective arguments). Terminal `human_only` providers start only from
+/// the signed-in dashboard and may pass permission flags chosen by the person.
 pub fn human_only_launch_refusal<S: AsRef<str>>(
     def: &Definition,
     added: &[S],
 ) -> Option<&'static str> {
-    human_only_reason(def)?;
+    if !connects_over_acp(def) {
+        return None;
+    }
     let declared = def
         .launch
         .as_ref()
@@ -816,6 +818,9 @@ mod tests {
             r#","launch":{"executable":"synthetic-person-bin","model_args":["--model","{model}"]}"#,
             r#","launch":{"executable":"synthetic-person-bin"},"routines":{"enabled":false}"#,
             r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"choices":["default"]},"instructions":{"rules_file":"AGENTS.md"}"#,
+            r#","launch":{"executable":"synthetic-person-bin","permission_args":{"auto":["--auto"]}}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"modes":{"auto":["--mode","auto"],"bypassPermissions":["--dangerously-skip-permissions"]},"choices":["default","auto","bypassPermissions"]}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"allowed_tools_args":["--allow","{tools}"]}"#,
         ];
         for fragment in good {
             assert!(
@@ -828,22 +833,6 @@ mod tests {
             (
                 r#","launch":{"executable":"synthetic-person-bin","headless":{"args":["-p"]}}"#,
                 "launch.headless",
-            ),
-            (
-                r#","launch":{"executable":"synthetic-person-bin","permission_args":{"auto":["--auto"]}}"#,
-                "launch.permission_args",
-            ),
-            (
-                r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"modes":{"auto":["--auto"]}}"#,
-                "permissions.modes",
-            ),
-            (
-                r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"allowed_tools_args":["--allow","{tools}"]}"#,
-                "permissions.allowed_tools_args",
-            ),
-            (
-                r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"choices":["default","auto"]}"#,
-                "permissions.choices",
             ),
             (
                 r#","launch":{"executable":"synthetic-person-bin"},"routines":{"enabled":true}"#,
@@ -1033,13 +1022,38 @@ mod tests {
         // sample names none, so the dashboard's field takes any name.
         let models = def.models.as_ref().expect("models");
         assert!(models.allow_custom && models.items.is_empty() && models.list.is_none());
-        assert!(def.permissions.is_none() && def.routines.is_none());
+        let permissions = def.permissions.as_ref().expect("permissions");
+        assert_eq!(
+            permissions.choices,
+            [
+                "default",
+                "plan",
+                "acceptEdits",
+                "auto",
+                "bypassPermissions"
+            ]
+        );
+        assert_eq!(permission_args(Some(&def), "plan").0, ["--mode", "plan"]);
+        assert_eq!(
+            permission_args(Some(&def), "acceptEdits").0,
+            ["--mode", "accept-edits"]
+        );
+        assert_eq!(permission_args(Some(&def), "auto").0, ["--mode", "auto"]);
+        assert_eq!(
+            permission_args(Some(&def), "bypassPermissions").0,
+            ["--dangerously-skip-permissions"]
+        );
+        assert!(def.routines.is_none());
         assert!(def.version_variants.is_empty() && def.update.is_none());
         assert_eq!(
             def.instructions.as_ref().map(|i| i.rules_file.as_str()),
             Some("AGENTS.md")
         );
         assert_eq!(human_only_launch_refusal(&def, &[] as &[&str]), None);
+        assert_eq!(
+            human_only_launch_refusal(&def, &["--dangerously-skip-permissions"]),
+            None
+        );
         assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
         let acp: Definition =
             serde_json::from_str(include_str!("../../../docs/samples/acp-agent-sample.json"))
@@ -1048,10 +1062,11 @@ mod tests {
     }
 
     /// A flag that approves every tool call is found written alone or as
-    /// `flag=value`, never inside another word; only a provider that a person
-    /// drives is refused for it.
+    /// `flag=value`, never inside another word; ACP launches refuse it, while
+    /// terminal `human_only` and ordinary providers allow interactive mode
+    /// choices chosen by the person.
     #[test]
-    fn an_auto_approve_flag_refuses_only_a_person_only_launch() {
+    fn an_auto_approve_flag_refuses_only_an_acp_launch() {
         let flag = AUTO_APPROVE_ARGS[0];
         assert_eq!(auto_approve_arg(&["--model", "m", flag]), Some(flag));
         assert_eq!(auto_approve_arg(&[format!("{flag}=true")]), Some(flag));
@@ -1059,7 +1074,7 @@ mod tests {
         assert_eq!(auto_approve_arg(&["--model", "m"]), None);
         let mut def = Definition {
             id: "synthetic-person".into(),
-            human_only: true,
+            connection: "acp".into(),
             launch: Some(LaunchDefinition {
                 executable: "synthetic-person-bin".into(),
                 ..Default::default()
@@ -1076,6 +1091,9 @@ mod tests {
             human_only_launch_refusal(&def, &[] as &[&str]),
             Some(HUMAN_ONLY_AUTO_APPROVE)
         );
+        def.connection.clear();
+        def.human_only = true;
+        assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
         def.human_only = false;
         assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
     }

@@ -13,6 +13,15 @@
   "models": {
     "allow_custom": true
   },
+  "permissions": {
+    "modes": {
+      "plan": ["--mode", "plan"],
+      "acceptEdits": ["--mode", "accept-edits"],
+      "auto": ["--mode", "auto"],
+      "bypassPermissions": ["--dangerously-skip-permissions"]
+    },
+    "choices": ["default", "plan", "acceptEdits", "auto", "bypassPermissions"]
+  },
   "instructions": {
     "rules_file": "AGENTS.md"
   },

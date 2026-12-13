@@ -37,6 +37,7 @@ import {
   loadProviderBackups,
   loadProviderDetail,
   loadProviderHistory,
+  expectedProviderRevision,
   loadProviderRecovery,
   loadProviderRevisionDiff,
   loadProviderSummaries,
@@ -668,7 +669,7 @@ function initProviderManager(): void {
     advancedInput.value = definitionForAdvancedPreview(definition);
     editing = {
       id: provider.id,
-      revision: isBuiltin ? (definition.effective_source?.revision || '') : detail.revision,
+      revision: expectedProviderRevision(provider.id, detail),
       isBuiltin,
       pending: false,
     };

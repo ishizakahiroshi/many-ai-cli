@@ -3097,7 +3097,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         bodyObj.risk_confirmed = riskConfirmed;
         bodyObj.sandbox = sandbox;
         bodyObj.ask_for_approval = approval;
-      } else if (provider === 'grok' || provider === 'copilot' || provider === 'cursor-agent' || provider === 'command-code' || (isCustomProviderValue(provider) && permissionModesFor(provider).length > 0)) {
+      } else if (provider === 'grok' || provider === 'copilot' || provider === 'cursor-agent' || provider === 'command-code' || (isCustomProviderValue(provider) && providerHasPermissionSelect(provider))) {
         const permMode = spawnPermissionMode ? spawnPermissionMode.value : 'default';
         if (permMode === 'bypassPermissions') {
           const riskConfirmed = await appConfirm({

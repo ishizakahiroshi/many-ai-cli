@@ -48,9 +48,8 @@ pub(crate) const DASHBOARD_REQUIRED: SpawnError = SpawnError {
     code: "dashboard_required",
     detail: crate::profile::declared::HUMAN_ONLY_DASHBOARD,
 };
-/// The definition of a provider that only a person drives carries an argument
-/// that approves every tool call on its own: the start is refused before the
-/// wrapper runs (the wrapper refuses it again with the arguments added there).
+/// An ACP definition carries an argument that approves every tool call on its
+/// own: the start is refused before anything runs (`human_only_launch_refusal`).
 pub(crate) const AUTO_APPROVE_REFUSED: SpawnError = SpawnError {
     status: 403,
     code: "auto_approve_refused",
@@ -58,8 +57,8 @@ pub(crate) const AUTO_APPROVE_REFUSED: SpawnError = SpawnError {
 };
 /// A start of a terminal provider declared `human_only` is the person's own
 /// interactive session, asked for by the signed-in dashboard: not a conductor,
-/// not a handoff from another session, not a headless run, and never with an
-/// argument that approves every tool call on its own.
+/// not a handoff from another session, and not a headless run. Interactive
+/// permission modes chosen by the person remain allowed.
 fn human_only_start(
     body: &OrdinarySpawnRequest,
     from_ui: bool,

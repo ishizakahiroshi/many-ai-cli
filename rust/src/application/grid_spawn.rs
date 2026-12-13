@@ -223,7 +223,8 @@ impl GridSpawn {
         if human_only && !verified.from_ui() {
             return Err(super::ordinary_spawn::DASHBOARD_REQUIRED);
         }
-        // Nor with an argument that approves every tool call on its own.
+        // Refuse if `human_only_launch_refusal` rejects the definition (ACP
+        // with an auto-approve flag).
         if human_only && auto_approve {
             return Err(super::ordinary_spawn::AUTO_APPROVE_REFUSED);
         }

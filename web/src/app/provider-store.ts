@@ -1,6 +1,6 @@
 import { apiFetch } from './util.js';
 import { applyProviderPresentation } from './provider-icon.js';
-import { cacheProviderDeclarations, hasProviderDeclarations } from './provider-declarations.js';
+import { cacheProviderDeclarations, hasProviderDeclarations, providerIsBuiltin } from './provider-declarations.js';
 import { seedBuiltinProviderDeclarations } from './provider-declarations-seed.js';
 
 export {
@@ -324,6 +324,24 @@ export function withoutServerComputedFields(definition: ProviderEffectiveDefinit
   return rest;
 }
 
+// expectedProviderRevision returns the expected_revision PATCH / DELETE needs:
+// built-in providers are versioned per provider in HistoryStore
+// (effective_source.revision, empty until the first override), while custom
+// providers are versioned by the whole-registry revision (detail.revision).
+export function expectedProviderRevision(
+  id: string,
+  detail: { revision: string; provider: ProviderEffectiveDefinition },
+): string {
+  const isBuiltin = hasProviderDeclarations()
+    ? (id !== 'shell' && providerIsBuiltin(id))
+    : (detail.provider.effective_source?.origin === 'embedded'
+      || detail.provider.effective_source?.origin === 'distribution'
+      || detail.provider.effective_source?.origin === 'override');
+  return isBuiltin
+    ? (detail.provider.effective_source?.revision || '')
+    : detail.revision;
+}
+
 // setProviderUpdateEnabled flips only update.enabled — whether this AI CLI takes
 // part in the updater ("全部更新" and its own 更新 button). It loads the current
 // definition and sends the whole thing back, the same contract the Enable button
@@ -333,7 +351,7 @@ export async function setProviderUpdateEnabled(id: string, enabled: boolean): Pr
   if (detail.ok === false) return detail;
   const definition = withoutServerComputedFields(detail.provider);
   const update = { ...((definition.update as Record<string, unknown> | undefined) || {}), enabled };
-  return saveProviderDefinition(id, detail.provider.effective_source?.revision || '', { ...definition, update });
+  return saveProviderDefinition(id, expectedProviderRevision(id, detail), { ...definition, update });
 }
 
 // removeProvider is DELETE for both a built-in (soft-disables via an

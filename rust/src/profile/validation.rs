@@ -869,10 +869,11 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
 }
 
 /// A `human_only` provider is started and typed into by a person only, so it
-/// declares nothing that runs it without one: no headless mode, no routines,
-/// and no permission mode or allowed tool list that would answer its
-/// permission prompts at launch. `routines: {"enabled": false}` only says
-/// what is already true and is accepted.
+/// declares nothing that runs it without one: no headless mode and no routines.
+/// Permission modes (`permissions.modes` / `choices`, `launch.permission_args`)
+/// remain allowed so the person can choose the CLI's own interactive mode when
+/// starting from the dashboard. `routines: {"enabled": false}` only says what
+/// is already true and is accepted.
 fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
     let mut out = vec![];
     let mut refuse = |field: &str, what: &str| {
@@ -883,24 +884,10 @@ fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
             &format!("a human_only provider is driven by a person only and cannot declare {what}"),
         ));
     };
-    if let Some(launch) = &def.launch {
-        if launch.headless.is_some() {
-            refuse("launch.headless", "a headless mode");
-        }
-        if !launch.permission_args.is_empty() {
-            refuse("launch.permission_args", "permission modes");
-        }
-    }
-    if let Some(p) = &def.permissions {
-        if !p.modes.is_empty() {
-            refuse("permissions.modes", "permission modes");
-        }
-        if !p.allowed_tools_args.is_empty() {
-            refuse("permissions.allowed_tools_args", "an allowed tool list");
-        }
-        if p.choices.iter().any(|choice| choice != "default") {
-            refuse("permissions.choices", "permission modes");
-        }
+    if let Some(launch) = &def.launch
+        && launch.headless.is_some()
+    {
+        refuse("launch.headless", "a headless mode");
     }
     if let Some(r) = &def.routines
         && (r.enabled != Some(false) || !r.completion_mode.is_empty())
