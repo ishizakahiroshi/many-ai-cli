@@ -256,11 +256,11 @@ func TestAllowedHubOriginConfig(t *testing.T) {
 	}
 	// Tailscale serve 経由は HTTPS かつ外部ポート 443（hub ポートと不一致）。
 	// 設定済み allowed_hosts に一致すれば許可する。
-	if got := isAllowedHubOrigin("https://host1.taila5e951.ts.net", 47777, "host1.taila5e951.ts.net"); !got {
+	if got := isAllowedHubOrigin("https://host1.example.ts.net", 47777, "host1.example.ts.net"); !got {
 		t.Fatal("isAllowedHubOrigin https with configured allowed host = false, want true")
 	}
 	// 設定されていない HTTPS ホストは拒否する。
-	if got := isAllowedHubOrigin("https://host1.taila5e951.ts.net", 47777); got {
+	if got := isAllowedHubOrigin("https://host1.example.ts.net", 47777); got {
 		t.Fatal("isAllowedHubOrigin https without configured allowed host = true, want false")
 	}
 }
@@ -1089,7 +1089,7 @@ func TestHandleWSPINGateStillBlocksAfterTokenAccepted(t *testing.T) {
 	// Cookie で token は有効だが PIN cookie は無い。
 	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
 	req.RemoteAddr = "127.0.0.1:40000"
-	req.Host = "host1.taila5e951.ts.net"
+	req.Host = "host1.example.ts.net"
 	req.AddCookie(&http.Cookie{Name: tokenCookieName, Value: "tok"})
 
 	// token フォールバックは通る（前段は素通り）。
