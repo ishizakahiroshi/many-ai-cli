@@ -217,6 +217,120 @@ fn cwd_resolution_uses_parent_then_hub_and_preserves_source_lexical_paths() {
     ));
 }
 #[test]
+fn broad_folder_check_ignores_case_and_the_verbatim_prefix() {
+    assert!(
+        cwd_too_broad(
+            Path::new("/Synthetic/Home"),
+            Some(Path::new("/synthetic/home"))
+        ) == cfg!(windows)
+    );
+    #[cfg(windows)]
+    for path in [
+        r"\\?\C:\Windows",
+        r"\\?\c:\users",
+        r"C:\USERS",
+        r"C:\Program Files\",
+        r"c:/windows",
+    ] {
+        assert!(cwd_too_broad(Path::new(path), None), "{path}");
+    }
+    #[cfg(windows)]
+    {
+        assert!(cwd_too_broad(
+            Path::new(r"\\?\C:\Synthetic\HOME"),
+            Some(Path::new(r"c:\synthetic\home"))
+        ));
+        assert!(cwd_too_broad(
+            Path::new(r"c:\SYNTHETIC"),
+            Some(Path::new(r"C:\Synthetic\home"))
+        ));
+        assert!(!cwd_too_broad(
+            Path::new(r"C:\Synthetic\home\project"),
+            Some(Path::new(r"c:\synthetic\HOME"))
+        ));
+    }
+}
+#[test]
+fn child_cwd_refuses_network_and_device_spellings_before_touching_the_disk() {
+    let (root, paths) = roots();
+    let preparer = prep(&paths, root.path());
+    let parent = parent(root.path());
+    for raw in [
+        r"\\attacker.example\share\repo",
+        "//attacker.example/share/repo",
+        r"\\?\UNC\attacker.example\share",
+        r"\\.\pipe\x",
+    ] {
+        let error = preparer.resolve_cwd(&parent, raw).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (400, "bad_request"),
+            "{raw}"
+        );
+        assert!(
+            error.detail.contains("network share"),
+            "{raw}: {}",
+            error.detail
+        );
+        assert_eq!(
+            preparer.confine_cwd(&parent, raw).unwrap_err().status,
+            400,
+            "{raw}"
+        );
+    }
+}
+#[test]
+fn a_child_that_no_person_placed_stays_inside_the_parents_workspace() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("app/inner")).unwrap();
+    fs::create_dir_all(root.path().join("secrets")).unwrap();
+    fs::create_dir_all(root.path().join("project-sibling")).unwrap();
+    let preparer = prep(&paths, root.path());
+    // The parent works in a sub folder; the Git repository around it is the workspace.
+    let parent = parent(&repo.join("app"));
+    for inside in ["", "inner", "../app/inner", "..", "../.."] {
+        let resolved = preparer.confine_cwd(&parent, inside);
+        let expected_ok = inside != "../..";
+        assert_eq!(resolved.is_ok(), expected_ok, "{inside}: {resolved:?}");
+    }
+    for outside in [
+        root.path().join("secrets").to_string_lossy().into_owned(),
+        root.path()
+            .join("project-sibling")
+            .to_string_lossy()
+            .into_owned(),
+        "../../secrets".to_owned(),
+        "../../project-sibling".to_owned(),
+    ] {
+        let error = preparer.confine_cwd(&parent, &outside).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (403, "cwd_outside_workspace"),
+            "{outside}"
+        );
+    }
+    // Case does not move a folder out of the workspace on Windows.
+    #[cfg(windows)]
+    {
+        let upper = repo.to_string_lossy().to_uppercase();
+        assert!(preparer.confine_cwd(&parent, &upper).is_ok());
+    }
+}
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_workspace_cannot_lead_a_child_out_of_it() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(root.path().join("secrets")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("secrets"), repo.join("escape")).unwrap();
+    let preparer = prep(&paths, root.path());
+    let error = preparer.confine_cwd(&parent(&repo), "escape").unwrap_err();
+    assert_eq!(error.code, "cwd_outside_workspace");
+}
+#[test]
 fn boards_create_once_append_serially_and_preserve_ordinary_hardlink_identity() {
     let (root, paths) = roots();
     let boards = Arc::new(BoardStore::new(&paths));

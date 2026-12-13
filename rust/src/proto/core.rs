@@ -2470,6 +2470,16 @@ impl ChildSpawnRequest {
         }
         if let Some(value) = &decision.permission_preset {
             self.permission_preset = value.trim().to_owned();
+            // The person picked a tier. An approval mode the AI sent along with
+            // its request (`bypassPermissions`, a codex sandbox) would win over
+            // that tier at launch, so a tier lowered here would still run with
+            // the access the AI asked for. The tier decides the flags; only a
+            // mode the person sets below is kept.
+            if !self.permission_preset.is_empty() {
+                self.permission_mode.clear();
+                self.sandbox.clear();
+                self.ask_for_approval.clear();
+            }
         }
         if let Some(value) = decision.remember_permission {
             self.remember_permission = Some(value);
@@ -3308,6 +3318,57 @@ mod internal_contract_tests {
             body.claimed_origin.is_empty(),
             "confirmation must not turn autonomous launch origin into UI"
         );
+    }
+
+    #[test]
+    fn a_tier_the_person_picks_drops_the_approval_mode_the_ai_sent_along() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(3));
+        let asked = ChildSpawnRequest {
+            provider: "claude".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        // The person lowers the tier: the AI's own modes would otherwise win.
+        let mut lowered = asked.clone();
+        lowered.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("bounded".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(lowered.permission_preset, "bounded");
+        assert!(lowered.permission_mode.is_empty());
+        assert!(lowered.sandbox.is_empty());
+        assert!(lowered.ask_for_approval.is_empty());
+        // A mode the person chooses in the same answer is kept.
+        let mut chosen = asked.clone();
+        chosen.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("attended".into()),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(chosen.permission_mode, "plan");
+        // No tier in the answer (a registered CLI, or nothing changed): what
+        // was asked stays as it was shown.
+        let mut untouched = asked;
+        untouched.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(untouched.permission_mode, "bypassPermissions");
+        let mut blank = untouched.clone();
+        blank.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some(String::new()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(blank.permission_mode, "bypassPermissions");
     }
 
     #[test]

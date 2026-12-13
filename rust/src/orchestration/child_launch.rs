@@ -101,6 +101,31 @@ fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
+/// The spelling two paths are compared by: lexically cleaned, without the
+/// `\\?\` verbatim prefix, and without regard to case on Windows (whose file
+/// names ignore it): `D:\Work` and `d:\work` name one folder.
+fn compare_form(path: &Path) -> String {
+    let cleaned = clean_path(path).to_string_lossy().into_owned();
+    let text = cleaned.strip_prefix(r"\\?\").unwrap_or(&cleaned);
+    if cfg!(windows) {
+        text.replace('/', r"\").to_lowercase()
+    } else {
+        text.to_owned()
+    }
+}
+fn same_folder(a: &Path, b: &Path) -> bool {
+    compare_form(a) == compare_form(b)
+}
+/// Whether `path` is `root` or lies below it, compared by whole components.
+fn within(path: &Path, root: &Path) -> bool {
+    let path = compare_form(path);
+    let root = compare_form(root);
+    let root = root.trim_end_matches(['\\', '/']);
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with(['\\', '/']))
+}
 pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     if cwd.as_os_str().is_empty() {
         return false;
@@ -111,15 +136,21 @@ pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     }
     if let Some(home) = home {
         let home = clean_path(home);
-        if cwd == home || home.parent().is_some_and(|parent| cwd == parent) {
+        if same_folder(&cwd, &home)
+            || home
+                .parent()
+                .is_some_and(|parent| same_folder(&cwd, parent))
+        {
             return true;
         }
     }
-    let text = cwd.to_string_lossy();
+    let spelled = cwd.to_string_lossy();
+    // `\\?\C:\Windows` is `C:\Windows`.
+    let text = spelled.strip_prefix(r"\\?\").unwrap_or(&spelled);
     if [
         "/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/root", "/home", "/Users",
     ]
-    .contains(&text.as_ref())
+    .contains(&text)
     {
         return true;
     }
@@ -186,6 +217,15 @@ impl ChildPreparer {
         requested: &str,
     ) -> Result<PathBuf, ChildLaunchError> {
         let requested = requested.trim();
+        // A network share or device path is refused before any file system
+        // call: even asking Windows about one makes it contact the host (U14).
+        if crate::files::scope::local_spelling(requested).is_err() {
+            return Err(ChildLaunchError::new(
+                400,
+                "bad_request",
+                "network share and device paths are not opened",
+            ));
+        }
         let cwd = if requested.is_empty() {
             if parent.cwd.is_empty() {
                 self.hub_cwd.clone()
@@ -209,14 +249,62 @@ impl ChildPreparer {
                 "cwd does not exist or is not a directory",
             ));
         }
-        if cwd_too_broad(&cwd, self.home.as_deref()) {
-            return Err(ChildLaunchError::new(
+        let too_broad = || {
+            ChildLaunchError::new(
                 400,
                 "bad_request",
                 "cwd is too broad (system root or home root)",
-            ));
+            )
+        };
+        if cwd_too_broad(&cwd, self.home.as_deref()) {
+            return Err(too_broad());
+        }
+        // A link can name a broad folder under a harmless spelling.
+        if fs::canonicalize(&cwd).is_ok_and(|real| cwd_too_broad(&real, self.home.as_deref())) {
+            return Err(too_broad());
         }
         Ok(cwd)
+    }
+    /// The folder a child that no person placed may start in: the parent
+    /// session's own folder or the Git repository around it, never a sibling
+    /// project or a credential folder next to it (C26). Links are resolved on
+    /// both sides, so a link inside the workspace cannot lead out of it. The
+    /// workspace root is the Git root only when that root is itself not a
+    /// broad folder (a home directory that happens to be a repository).
+    pub fn confine_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<PathBuf, ChildLaunchError> {
+        let cwd = self.resolve_cwd(parent, requested)?;
+        let base = if parent.cwd.is_empty() {
+            self.hub_cwd.clone()
+        } else {
+            PathBuf::from(&parent.cwd)
+        };
+        let outside = || {
+            ChildLaunchError::new(
+                403,
+                "cwd_outside_workspace",
+                "cwd must be inside the parent session's folder or its Git repository",
+            )
+        };
+        let real_cwd = fs::canonicalize(&cwd).map_err(|_| outside())?;
+        let real_base = fs::canonicalize(&base).map_err(|_| outside())?;
+        let mut root = real_base.clone();
+        for ancestor in real_base.ancestors() {
+            if ancestor.join(".git").exists() {
+                if !cwd_too_broad(ancestor, self.home.as_deref()) {
+                    root = ancestor.to_owned();
+                }
+                break;
+            }
+        }
+        if within(&real_cwd, &root) {
+            Ok(cwd)
+        } else {
+            Err(outside())
+        }
     }
     /// mark_conductor is deliberately between board creation and worktree I/O,
     /// matching Go even when subsequent reuse validation fails.
@@ -592,6 +680,13 @@ impl ChildLaunchExecutor {
         let prep = if let Some(preparation) = relay_preparation {
             preparation
         } else {
+            // Only a request sent from the dashboard may start a child outside
+            // the parent's workspace. A conductor's request (even one a person
+            // approved from the dialog, which shows the path as written) stays
+            // inside it.
+            if !matches!(resolved.origin(), VerifiedSpawnOrigin::HumanUi(_)) {
+                self.preparation.confine_cwd(&parent, &body.cwd)?;
+            }
             self.preparation
                 .prepare(
                     &parent,

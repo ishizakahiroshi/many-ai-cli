@@ -235,14 +235,22 @@ impl ChildHttp {
                 return Response::error(400, "bad_request", &error.to_string());
             }
         }
+        let cfg = match self.config.snapshot() {
+            Ok(cfg) => cfg.config,
+            Err(_) => return Response::error(500, "internal", "configuration unavailable"),
+        };
+        // No verified person sent this: it cannot ask for more access than the
+        // Hub is configured to give an unattended child (C26).
+        if body.claimed_origin.is_empty() {
+            crate::orchestration::child_options::confine_autonomous_request(
+                &mut body,
+                &cfg.orchestration,
+            );
+        }
         let body = match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default())
         {
             Ok(body) => body,
             Err(error) => return session_error(error),
-        };
-        let cfg = match self.config.snapshot() {
-            Ok(cfg) => cfg.config,
-            Err(_) => return Response::error(500, "internal", "configuration unavailable"),
         };
         // A selection that can never launch (an AI CLI without API key billing,
         // a non-headless run, no profile or budget) is refused here, before a
