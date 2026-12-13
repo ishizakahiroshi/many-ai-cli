@@ -368,3 +368,20 @@ fn intent_line_keeps_next_and_unverified_and_leaves_the_board_tails_out() {
     assert_eq!(intent_text("done. 計画: docs/plan_x.md"), None);
     assert_eq!(intent_text("done."), None);
 }
+
+/// A transcript the session switched to (`/clear`, `/new`) is read from its
+/// start as live when it was written moments ago, so a turn that ended in a
+/// DONE block before the switch was noticed is not lost to the prime (which
+/// reads only the last entry). A resumed, older conversation is still primed.
+#[test]
+fn a_switched_transcript_is_read_from_its_start_only_when_it_is_new() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("new.jsonl");
+    fs::write(&path, "{}\n").unwrap();
+    assert!(super::file_is_fresh(&fs::File::open(&path).unwrap()));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    assert!(!super::file_is_fresh(&fs::File::open(&path).unwrap()));
+}

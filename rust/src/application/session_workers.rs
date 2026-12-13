@@ -586,6 +586,15 @@ impl SessionWorkers {
                     continue;
                 }
             };
+            // The transcript this session follows changed (`/clear`, `/new`, a
+            // resumed conversation). A file written moments ago is a new
+            // conversation, so it is read from its start as live: a turn that
+            // finished (and ended in a DONE block) before the switch was noticed
+            // is not lost to the prime, which reads only the last entry.
+            let switched = cursors.get(&id).is_some_and(|known| {
+                known.primed && known.binding == details.binding && known.path != path
+            });
+            let fresh_file = switched && file_is_fresh(&file);
             let cursor = cursors
                 .entry(id)
                 .or_insert_with(|| Cursor::new(details.binding, path.clone()));
@@ -617,7 +626,7 @@ impl SessionWorkers {
                     }
                 }
             }
-            let prime = !cursor.primed;
+            let prime = !cursor.primed && !fresh_file;
             let messages = if prime {
                 cursor
                     .parse
@@ -731,6 +740,18 @@ impl SessionWorkers {
         }
         Ok(())
     }
+}
+/// How recently a switched-to transcript must have been written to count as
+/// the start of a new conversation rather than an old one being resumed.
+const FRESH_TRANSCRIPT: Duration = Duration::from_secs(120);
+fn file_is_fresh(file: &std::fs::File) -> bool {
+    file.metadata()
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| {
+            modified
+                .elapsed()
+                .map_or(true, |age| age <= FRESH_TRANSCRIPT)
+        })
 }
 struct Cursor {
     binding: SessionBinding,

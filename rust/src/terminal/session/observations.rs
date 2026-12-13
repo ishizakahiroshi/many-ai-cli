@@ -15,6 +15,7 @@ impl SessionEngine {
         }
         let mut effects = CoreEffects::default();
         let mut marker_warning = None;
+        let mut unverified_done = false;
         let model_clean = identity::strip_ansi(&proto::wire::go_utf8_lossy(&chunk.bytes));
         let model_change = crate::application::output_model::change(
             &s.snapshot.provider,
@@ -68,7 +69,9 @@ impl SessionEngine {
         s.snapshot.last_output_at = stamp;
         if !s.usage_probe {
             let clean = identity::strip_ansi(&proto::wire::go_utf8_lossy(&chunk.bytes));
+            let unverified_before = s.completion.unverified_done;
             effects.0.extend(s.scan_completion(&clean, now)?.0);
+            unverified_done = s.completion.unverified_done != unverified_before;
             effects
                 .0
                 .push(CoreEffect::Notify(CoreEvent::OutputObserved {
@@ -181,6 +184,15 @@ impl SessionEngine {
         }
         if let Some(warning) = marker_warning {
             self.warn("approval marker suppressed: corrupt block", &warning);
+        }
+        if unverified_done {
+            self.warn(
+                "completion marker not confirmed by the transcript",
+                &SessionError::InvalidRequest(
+                    "a DONE block in terminal output only finishes nothing until the assistant transcript carries it; it was shown, not recorded as a completion"
+                        .into(),
+                ),
+            );
         }
         Ok(effects)
     }

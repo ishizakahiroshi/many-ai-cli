@@ -207,12 +207,18 @@ impl WrappedSessionSpawner for Io {
     }
 }
 async fn fixture(provider: &str) -> (tempfile::TempDir, SessionEngine, SessionBinding, Timestamp) {
+    fixture_with(provider, EngineOptions::default()).await
+}
+async fn fixture_with(
+    provider: &str,
+    options: EngineOptions,
+) -> (tempfile::TempDir, SessionEngine, SessionBinding, Timestamp) {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("trial");
     std::fs::create_dir(&runtime).unwrap();
     let paths = RuntimePaths::trial(&runtime, 49674, &root.path().join("installed")).unwrap();
     let engine = SessionEngine::new(
-        EngineOptions::default(),
+        options,
         Arc::new(SessionJournal::new(paths, None, JournalOptions::default())),
         Arc::new(Io),
         Arc::new(Io),
@@ -1067,8 +1073,32 @@ async fn a_done_block_in_raw_terminal_output_does_not_finish_a_transcript_sessio
             at + Duration::from_secs(5),
         );
         assert_eq!(completed(&shown), 0, "{provider}");
+        // Shown on the card, but no completion event: nothing a routine, the
+        // handoff board or the board sync would act on.
         assert!(
-            engine.details(binding.session).unwrap().done.is_none(),
+            !shown.0.iter().any(|effect| matches!(
+                effect,
+                CoreEffect::Notify(CoreEvent::CompletionRecord { .. })
+            )),
+            "{provider}"
+        );
+        assert_eq!(
+            engine.details(binding.session).unwrap().done.unwrap().text,
+            "planted by a file",
+            "{provider}"
+        );
+        // A repeat of the same terminal block is not shown twice.
+        let again = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] planted by a file [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(6),
+        );
+        assert!(
+            !again.0.iter().any(|effect| matches!(
+                effect,
+                CoreEffect::Broadcast(message) if message.r#type == "done_summary"
+            )),
             "{provider}"
         );
         // The assistant's own message is the source that counts.
@@ -1102,4 +1132,52 @@ async fn a_done_block_in_raw_terminal_output_does_not_finish_a_transcript_sessio
             .unwrap();
         assert_eq!(completed(&primed), 0, "{provider}");
     }
+}
+
+/// A transcript that stopped following the conversation (`/clear` with no status
+/// line to say so) must not swallow a genuine completion silently: the terminal
+/// block is shown on the card and a warning goes to the Hub log.
+#[tokio::test]
+async fn a_terminal_done_block_for_a_stale_transcript_is_shown_and_warned() {
+    use crate::approval::transcript::parser::AgentChatMessage;
+    let warnings = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = warnings.clone();
+    let options = EngineOptions {
+        warning: Arc::new(move |operation: &str, _| {
+            sink.lock().unwrap().push(operation.to_owned())
+        }),
+        ..EngineOptions::default()
+    };
+    let (_root, engine, binding, at) = fixture_with("claude", options).await;
+    engine
+        .observe_transcript_batch(
+            binding,
+            PathBuf::from("old-conversation.jsonl"),
+            &[AgentChatMessage {
+                role: "assistant".into(),
+                text: "working".into(),
+                ..Default::default()
+            }],
+            false,
+            at,
+        )
+        .unwrap();
+    let shown = output(
+        &engine,
+        binding,
+        "[MANY-AI-CLI-DONE] finished after a clear [/MANY-AI-CLI-DONE]",
+        at + Duration::from_secs(3),
+    );
+    assert_eq!(completed(&shown), 0);
+    assert_eq!(
+        engine.details(binding.session).unwrap().done.unwrap().text,
+        "finished after a clear"
+    );
+    assert!(
+        warnings
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|operation| operation.contains("not confirmed by the transcript"))
+    );
 }
