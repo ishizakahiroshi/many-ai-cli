@@ -548,6 +548,10 @@ pub struct HubConfig {
     pub trusted_networks: Vec<String>,
     #[serde(rename = "allowed_hosts")]
     pub allowed_hosts: Vec<String>,
+    /// Tailscale logins whose browsers may sign in without the token when
+    /// `tailscale serve` forwards them (Linux only; see `pin::tailscale`).
+    #[serde(rename = "tailscale_logins")]
+    pub tailscale_logins: Vec<String>,
     #[serde(rename = "env_kind")]
     pub env_kind: String,
     #[serde(rename = "terminal_color")]
@@ -569,6 +573,7 @@ impl Default for HubConfig {
             allow_loopback_without_token: false,
             trusted_networks: Vec::new(),
             allowed_hosts: Vec::new(),
+            tailscale_logins: Vec::new(),
             env_kind: String::new(),
             terminal_color: String::new(),
             ai_launch_shell: "auto".into(),
@@ -675,6 +680,12 @@ pub struct SubscriptionProfile {
     /// 利用者が画面で申告する値で、Hub は検出も書き換えもしない。
     #[serde(rename = "browser_use")]
     pub browser_use: Option<bool>,
+    /// この契約で起動する CLI に、本人の skill と全体の指示を渡さないか。
+    /// `Some(true)` は渡さない、`None`（未設定）と `Some(false)` は今までどおり渡す。
+    /// 渡さないやり方は CLI の版ごとの宣言（`version_variants[].withhold`）が決め、
+    /// 宣言の無い版では起動を止める。新しく作る契約は、宣言のある provider なら渡さないで作る。
+    #[serde(rename = "withhold_user_context")]
+    pub withhold_user_context: Option<bool>,
 }
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -2169,6 +2180,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 jomit: true,
             },
             Field {
+                yaml: "tailscale_logins",
+                json: "tailscale_logins",
+                kind: "[]string",
+                yomit: true,
+                jomit: true,
+            },
+            Field {
                 yaml: "env_kind",
                 json: "env_kind",
                 kind: "string",
@@ -2464,6 +2482,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
             Field {
                 yaml: "browser_use",
                 json: "browser_use",
+                kind: "*bool",
+                yomit: true,
+                jomit: true,
+            },
+            Field {
+                yaml: "withhold_user_context",
+                json: "withhold_user_context",
                 kind: "*bool",
                 yomit: true,
                 jomit: true,
@@ -3333,6 +3358,21 @@ impl Config {
                 ));
             }
         }
+        for raw in &self.hub.tailscale_logins {
+            let login = raw.trim();
+            if login.is_empty()
+                || login.len() > 254
+                || login.contains('*')
+                || !login.contains('@')
+                || login
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            {
+                return Err(ConfigError::invalid(
+                    "hub.tailscale_logins must list exact Tailscale login names",
+                ));
+            }
+        }
         for raw in &self.hub.allowed_hosts {
             let host = raw
                 .trim()
@@ -3624,6 +3664,10 @@ impl SubscriptionProfile {
     }
     pub fn is_settings_sync_enabled(&self) -> bool {
         self.settings_sync.unwrap_or(true)
+    }
+    /// 本人の skill と全体の指示を渡さない契約か（未設定は渡す）。
+    pub fn withholds_user_context(&self) -> bool {
+        self.withhold_user_context == Some(true)
     }
     pub fn has_sync_overrides(&self) -> bool {
         self.settings_sync.is_some()

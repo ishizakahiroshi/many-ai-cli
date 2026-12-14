@@ -10,6 +10,189 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Added
+
+- An AI CLI you added can have more than one subscription profile. Enter the
+  environment variable that moves its settings folder in Settings → AI CLI
+  integrations (**Config folder variable**, `launch.config_dir_env` in a
+  definition); it then appears under Subscriptions with a note that using
+  several accounts is at your own risk, since companies and plans differ.
+  Only the folder moves, nothing of your own settings is copied into the
+  profile, **Log in** starts the CLI as is, and there is no **Check**. It
+  separates accounts only for a CLI that stores its sign-in in that folder,
+  not one that keeps it in the OS credential store. A variable the Hub uses
+  itself (`PATH`, `HOME`, ...) is refused.
+
+- On Linux, a browser on another device of yours can sign in to the Hub
+  without the token when the Hub is reached through `tailscale serve`. List
+  your Tailscale login in `hub.tailscale_logins`; opening the address is then
+  enough, and no token goes into the URL or the browser history. Another OS
+  user on the same machine, tagged devices, Funnel and unlisted logins still
+  need the token (#60).
+- The new-session form can remember the initial instruction. A checkbox under
+  the field is set per launch target (Shell, Claude Code, Codex, ...): where it
+  is on, the previous instruction is filled in again; other targets are not
+  affected.
+- **Antigravity's `agy` can run in a terminal session, only when you drive it
+  yourself.** A registered terminal AI CLI can declare `"human_only": true`: it
+  then starts only from the signed-in dashboard (a request with only the Hub
+  token, or `many-ai-cli wrap` typed in a terminal, is refused), is never a
+  child, relay, routine, board, handoff or headless target, takes no input the
+  Hub writes on its own, and cannot declare headless or routine settings (it can
+  still declare interactive permission modes for the dashboard). A sample
+  definition (`docs/samples/antigravity-terminal-sample.json`,
+  id `antigravity-cli`) is added with `provider add --definition`; it is not a
+  built-in. The README describes what is allowed, the terms checked on
+  2026-12-11 and why this form rests on weaker ground than ACP. Not verified
+  against a real `agy` yet.
+- **The Hub no longer runs an AI CLI that only a person drives on its own.** For
+  an ACP provider or one declared `human_only`, the version check shows "not
+  checked" with the reason, the CLI update skips it, `many-ai-cli doctor` only
+  looks for it on PATH, and `provider test` does not run it. Before, the version
+  check and `doctor` ran `agy --version` for the ACP sample. The child, relay
+  and routine pickers no longer list them either (an ACP provider was listed
+  and then refused).
+- **OpenCode 2 now starts with the model and effort you choose.** The Hub reads
+  the installed OpenCode's version; for version 2 it passes the model and effort
+  the way version 2 takes them, signs in with `opencode auth login`, and lists
+  the models of every provider. OpenCode 1, or a version the Hub cannot read,
+  starts as before. An interactive OpenCode 2 session with a model chosen starts
+  with `--standalone` (a server of that session's own), because a background
+  server that is already running keeps the model it started with; a session
+  without a model, or one you start with your own `--server` or `--standalone`,
+  is not changed.
+- **The Hub reads OpenCode conversations for the session's chat view**, from
+  OpenCode 2's tables (or OpenCode 1's when a store has no v2 tables), in the
+  data folder that session used: its subscription profile, else an inherited
+  `XDG_DATA_HOME`, else `~/.local/share`. Before, the chat stayed empty and a
+  subscription session pointed at the default folder.
+- **OpenCode 2 subscription profiles no longer share your settings or
+  background server.** A session (and the sign-in) of an OpenCode 2 profile now
+  uses its own settings and state folders inside the profile, and its own
+  background server port, which the Hub assigns once (from 28895 up, one per
+  profile) when the profile has none. `OPENCODE_CONFIG_DIR`, which OpenCode 2
+  reads its settings from instead when it is set, points at the profile's
+  settings folder too. Your global OpenCode settings
+  (`~/.config/opencode`) are not copied into the profile. Before, a profile used
+  your global settings and the same default port as every other OpenCode, so
+  an OpenCode started with other folders could stop at "Starting background
+  server...". The profile's sign-in check also uses those folders, and for
+  OpenCode 2 runs `opencode auth list --standalone` (without a background
+  server) instead of OpenCode 1's `providers list`. OpenCode 1 profiles are
+  unchanged.
+- **An OpenCode subscription profile can keep your own skills and global
+  instructions away from the model.** Settings > Subscriptions has a "Don't pass
+  my own skills and global instructions" switch per OpenCode profile, on by
+  default for a new one; existing profiles keep passing them. A session of such
+  a profile starts OpenCode 2 with `OPENCODE_DISABLE_CLAUDE_CODE=1` and a rule
+  that hides every skill added to the end of `OPENCODE_CONFIG_CONTENT` (your
+  own JSON there is kept), so skills in `.agents` and `.claude` folders above
+  the working folder are hidden too, while the working folder's `AGENTS.md` and
+  `CLAUDE.md` are still read. Such a session (interactive or headless) also
+  starts with `--standalone`, a server of its own, so it never joins a
+  background server that another session of the profile started without the
+  switch. When the switch changes, the profile's OpenCode background server is
+  stopped (`opencode service stop`) before its next launch; a session already
+  open keeps its setting until you close it. If the rule cannot be added (your
+  `OPENCODE_CONFIG_CONTENT` is not a JSON object) or the installed OpenCode is
+  version 1 or unreadable, such a profile does not start instead of passing
+  them.
+
+### Fixed
+
+- Approval popups no longer flicker between stale prompts when a CLI redraws its
+  screen (for example after switching session cards): the screen is read once
+  it has been quiet for a moment, and only the prompt waiting at the bottom
+  counts.
+- The **Raw log** button works for the Antigravity terminal sample: it opens the
+  folder where `agy` keeps its conversations. A definition's `transcript` may now
+  name a `root` with `dir_fallback` alone, for a CLI whose conversations cannot
+  be tied to one session.
+- **An AI CLI you added now gets the model and effort you choose in the
+  new-session form.** When its definition passes a model (`launch.model_args`),
+  the form shows the model field with the definition's names (`models.items`),
+  and takes any name when `models.allow_custom` is set; when it lists effort
+  levels, the chosen level is sent. Before, the form hid the model field and
+  sent neither, although it showed the effort field, and the Hub refused an
+  effort for an added AI. A value that would be read as a flag (`-...`) is
+  refused as for the built-ins. The Antigravity terminal sample now takes any
+  model name (see `agy models`). Not verified against a real `agy` yet.
+- **A session of an AI CLI you added no longer shows another AI's subscription
+  profile.** The new-session form sends only a profile of the AI being started,
+  and the Hub no longer hands an AI you added the profile of the session the
+  Hub itself was started in (a Hub started inside a Claude profile session
+  labeled the new session with that profile). A start that names another AI's
+  profile is refused, as before.
+- A subscription profile added from the dashboard can now sign in even when your
+  default settings define permission, sandbox or environment policy. Before,
+  such a profile could not even open its login session, and the screen still
+  said it was ready. The row now shows "Not signed in" and "Safety settings
+  missing", and **Copy from default settings** copies the missing settings after
+  you confirm their names. A failed login also shows its reason on the row.
+- When signing in to a subscription profile failed to open its login session,
+  the error always said the wrapper did not register. It now says which way it
+  failed: the launch failed (with the reason the launcher gave), the session
+  did not register within 20 seconds, the request was cancelled, or the Hub was
+  shutting down.
+- **On a Linux Hub, a screen drawn line by line on the main buffer no longer
+  comes out blank.** A Linux PTY turns the `\r\n` an app writes into `\r\r\n`.
+  The display filter that clears what is left of a line after a carriage return
+  took the first `\r` for an overwrite and erased the line that had just been
+  drawn, so the first screen of a signed-out Claude Code stayed empty and the
+  pane kept saying it was starting. A run of `\r` followed by `\n` is now left
+  as it is; a `\r` that really overwrites a line still clears the rest of it
+  (#56).
+- The 60-second tour no longer shows raw key names such as
+  `first_run_tour_skip` the first time the Hub is opened. It could open before
+  the translations had loaded; it now waits for them (#56).
+- **An agent session (ACP, such as Antigravity) now shows the agent's
+  answers.** The session started and prompts were sent, but every read
+  (the session list, its events and its saved conversations) was refused with
+  403 "ACP sessions are driven from the signed-in dashboard only". The Hub
+  required an `Origin` header as part of the dashboard's proof, and browsers do
+  not send one on a same-origin GET. A GET or HEAD without `Origin` now passes
+  on same-origin Fetch Metadata plus the signed UI cookie; a request that names
+  an `Origin` must still name an allowed one, and every other method still
+  needs one (#58).
+
+### Security
+
+- **The first instruction is no longer typed into an approval prompt.** A
+  child that gets its first instruction typed in (every CLI except Claude Code
+  and Codex) had it pasted and Enter pressed even while it showed an approval
+  prompt, such as a folder-trust question at startup, so that Enter could
+  answer the prompt. The Hub now checks for an open approval before it types
+  and again at the moment it writes; when one is open it types nothing and
+  tells the board and the conductor that the instruction was not delivered.
+- **CI and release builds use Bun 1.4.5.** Bun 1.4.5 is a security release
+  that updates lsquic, c-ares, SQLite, llhttp and BoringSSL, with fixes in
+  HTTP/3, TLS and DNS handling. The release jobs run `bun install` with Bun
+  before building the web assets embedded in every binary, so the pinned
+  version, the toolchain checks and the README toolchain table move to 1.4.5.
+- **Bounded Claude sessions ignore repository-local settings and block `.git`
+  and Hub root access.** Bounded Claude runs now pass `--setting-sources user`
+  so untrusted repository `.claude/settings*.json` hooks and allow rules do not
+  load, enforce project sandbox-widening checks on all OSes, add deny rules for
+  `.git` writes and the Hub private directory (`sandbox.filesystem.denyRead`
+  where sandboxed), and disable `core.fsmonitor` and `diff.submodule` alongside
+  `core.hooksPath` for unsandboxed bounded children.
+- **Approval verification counts every unanswered tool call and uses the latest
+  command heading.** Non-Bash pending tool calls in Claude's transcript now
+  prevent a concurrent shell call from verifying as the sole pending command,
+  explicit file-edit/create prompts no longer match scrollback shell headings,
+  and heading extraction reads from the last heading on screen.
+- **Hardened Hub identity checks across Service Worker, reconnects, DOM tickets
+  and PIN login.** The Service Worker no longer stores the Hub token or appends
+  `?token=` to notification-click URLs, `resetHubProof()` scrubs lingering
+  `?ticket=` attributes from the DOM and runs on wake/online/network errors,
+  and PIN requests require a verified Hub proof (`no-token` configurations no
+  longer send PINs unverified).
+- **Outbound notification masking and board link filtering tightened.**
+  Notification redaction now masks URL userinfo credentials, inline `-u` and
+  `-p` credentials, `*_PASS=` / non-path `PWD=`, and multi-value `Cookie:`
+  headers. Board `成果:` / `計画:` HTTPS links are restricted to known code
+  hosting hosts or the configured board host.
+
 ## [0.13.0] - 2026-12-07
 
 ### Added

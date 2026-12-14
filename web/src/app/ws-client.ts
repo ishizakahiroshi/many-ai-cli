@@ -164,6 +164,9 @@ function _wsWatchdogTick() {
 // 死んでいれば即時に張り直す（ウォッチドッグの最大75秒待ちを回避）。
 function _ensureWsAlive() {
   if (_wsIntentionalClose) return;
+  // 監査 K06 (R1-7): スリープ・バックグラウンド復帰時は同じポートに別プロセスが
+  // 居座っている可能性があるため、次の通信の前に相手を確かめ直す。
+  resetHubProof();
   // 相手を確かめている途中は、その結果で開く（二重に始めない）。
   if (_wsVerifying) return;
   if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {

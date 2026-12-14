@@ -356,7 +356,9 @@ pub mod interactive {
             .unwrap_or_default()
     }
 
-    fn valid_effort_level_shape(level: &str) -> bool {
+    /// The shape every effort level keeps, shipped or declared: short, of
+    /// letters, digits and `-_.`, never read as a flag (no leading `-`).
+    pub fn valid_effort_level_shape(level: &str) -> bool {
         !level.is_empty()
             && level.len() <= MAX_EFFORT_LEVEL_LEN
             && !level.starts_with('-')

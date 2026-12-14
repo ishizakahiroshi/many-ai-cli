@@ -422,6 +422,29 @@ fn audit_k16_outbound_body_hides_common_secret_forms_and_keeps_ordinary_text() {
             ),
             "https://hooks.slack.com/services/***",
         ),
+        (
+            format!("https://alice:{lower}@synthetic.example/repo"),
+            "https://***@synthetic.example/repo",
+        ),
+        (
+            format!(
+                "{curl} {flag}alice:{lower} https://synthetic.example",
+                flag = "-u"
+            ),
+            "curl -ualice:*** https://synthetic.example",
+        ),
+        (
+            format!("mysql -uroot -p{lower} appdb"),
+            "mysql -uroot -p*** appdb",
+        ),
+        (
+            format!("DB_PASS={lower} DB_PWD={lower} PWD=s3cr run"),
+            "DB_PASS=*** DB_PWD=*** PWD=*** run",
+        ),
+        (
+            format!("{curl} -H 'Cookie: sid={lower}; csrf={lower}' https://synthetic.example"),
+            "curl -H 'Cookie: ***' https://synthetic.example",
+        ),
     ] {
         assert_eq!(mask_outbound(&input), expected);
     }
@@ -432,6 +455,7 @@ fn audit_k16_outbound_body_hides_common_secret_forms_and_keeps_ordinary_text() {
         "git commit -m 'fix: keep token counts' && git push -u origin develop",
         "usage: input_tokens=1200 max_tokens: 4096 commit 3f2a9c1",
         "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && ssh-add --key ~/.ssh/id_ed25519",
+        "PWD=/tmp ssh -p 2222 host && mkdir -p dist",
         r"Read C:\work\example\docs\report_audit_app_whole-repo_2026-12-07.md",
         "audit_u32_one_tap_links_go_only_to_an_https_ntfy_server TestApprovalSuppressionStateIsSingleSource",
     ];

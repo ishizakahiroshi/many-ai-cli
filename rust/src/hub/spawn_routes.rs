@@ -48,6 +48,20 @@ impl SpawnHttp {
         claim_handoff(self.board.as_ref(), request).await
     }
 }
+/// The part of a start request that names handed-over work. The ordinary
+/// decoder reads the fields of the Go-era schema; this part is read by its
+/// exact keys, and an unreadable one names no work.
+fn handoff_part(request: &Request) -> HandoffPart {
+    let body = &request.body[..request.body.len().min(super::http::JSON_BODY_LIMIT)];
+    crate::proto::wire::first_http_raw(body)
+        .ok()
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+        .unwrap_or_default()
+}
+/// Whether the start names handed-over work on the board.
+fn names_board_handoff(request: &Request) -> bool {
+    handoff_part(request).board_handoff.is_some()
+}
 /// Ties the start to the handed-over work it names; the reply is the start's
 /// request id. `Ok(None)` = an ordinary start.
 pub(crate) async fn claim_handoff(
@@ -55,13 +69,7 @@ pub(crate) async fn claim_handoff(
     request: &Request,
 ) -> Result<Option<String>, Response> {
     {
-        // The ordinary decoder reads the fields of the Go-era schema; this
-        // part is read by its exact keys, and an unreadable one names no work.
-        let body = &request.body[..request.body.len().min(super::http::JSON_BODY_LIMIT)];
-        let part: HandoffPart = crate::proto::wire::first_http_raw(body)
-            .ok()
-            .and_then(|raw| serde_json::from_str(raw.get()).ok())
-            .unwrap_or_default();
+        let part = handoff_part(request);
         let Some(named) = part.board_handoff else {
             return Ok(None);
         };
@@ -116,6 +124,13 @@ impl SpawnHttp {
             Ok(body) => body,
             Err(response) => return response,
         };
+        // Work handed over on the board is reported back to the board on the
+        // session's behalf; a provider that only a person drives never takes it.
+        if let Some(reason) = crate::profile::declared::automation_refusal(&body.provider)
+            && names_board_handoff(request)
+        {
+            return Response::error(403, "automation_refused", reason);
+        }
         let claimed = match self.claim(request).await {
             Ok(claimed) => claimed,
             Err(response) => return response,
@@ -136,5 +151,34 @@ impl SpawnHttp {
                 Response::error(error.status, error.code, error.detail)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(body: serde_json::Value) -> Request {
+        Request {
+            method: "POST".into(),
+            path: "/api/spawn".into(),
+            body: body.to_string().into_bytes(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_start_names_board_work_only_with_a_board_handoff_object() {
+        assert!(names_board_handoff(&start(serde_json::json!({
+            "provider": "synthetic-person",
+            "board_handoff": {"item_id": "backlog/1", "request_id": "REQ-20260102-0a0b0c0d"}
+        }))));
+        for body in [
+            serde_json::json!({"provider": "synthetic-person"}),
+            serde_json::json!({"provider": "synthetic-person", "board_handoff": null}),
+        ] {
+            assert!(!names_board_handoff(&start(body)));
+        }
+        assert!(!names_board_handoff(&Request::default()));
     }
 }

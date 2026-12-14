@@ -1,6 +1,6 @@
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
-import { apiFetch, showToast } from './util.js';
+import { apiFetch, apiFetchVerified, showToast } from './util.js';
 import { appConfirm } from './settings.js';
 
 // ---- リモートアクセス保護（plan_hub-remote-auth.md C3）----
@@ -72,7 +72,7 @@ async function setPIN(btn: HTMLElement): Promise<void> {
     return;
   }
   try {
-    const res = await authApi('/api/auth/set-pin', jsonInit({ pin }));
+    const res = await apiFetchVerified('/api/auth/set-pin', jsonInit({ pin }));
     if (!res.ok) {
       showToast(t('settings_remote_pin_set_failed'), btn);
       return;
@@ -123,7 +123,7 @@ async function submitPINLogin(): Promise<void> {
   if (errEl) errEl.hidden = true;
   if (submitBtn) submitBtn.disabled = true;
   try {
-    const res = await authApi('/api/auth/login', jsonInit({ pin }));
+    const res = await apiFetchVerified('/api/auth/login', jsonInit({ pin }));
     if (res.ok) {
       // 認証成功 → cookie が付いた状態でリロードし WS 等を張り直す。
       location.reload();

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "a6dee2b8c2328357bbad86c7cedfdc0ebdcdd53a",
+    "commit": "048e1bd9b2cc7b2ce160ea737a6b88b5561ead82",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2191,
-    "analyzed": 1727,
-    "unresolved": 17,
+    "discovered": 2211,
+    "analyzed": 1745,
+    "unresolved": 18,
     "unknown": 0,
-    "unclaimed": 447,
+    "unclaimed": 448,
     "skipped_by_config": 0
   },
   "files": [
@@ -1391,6 +1391,14 @@
     },
     {
       "path": "docs/samples/acp-agent-sample.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": "docs/samples/antigravity-terminal-sample.json",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -22501,6 +22509,56 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/agent_history/opencode_store.rs",
+      "adapter": "rust",
+      "status": "unresolved",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Chat view of OpenCode's shared SQLite store (`reader.format: opencode_sqlite`)."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND nam..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, directory, time_created FROM omitnix_placeholder \\ WHERE pa..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, type, time_created, omitnix_placeholder FROM omitnix_placeh..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, omitnix_placeholder , time_created, NULL FROM omitnix_place..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT message_id, omitnix_placeholder FROM omitnix_placeholder \\ WHER..."
+        }
+      ]
+    },
+    {
       "path": "rust/src/application/agent_history/oracle.go",
       "adapter": "go",
       "status": "analyzed",
@@ -22557,6 +22615,30 @@
         }
       },
       "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_v2(id, parent_id, directory, title, time_created) ..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_message(id, session_id, type, seq, time_created, d..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session_part(message_id, session_id, ordinal, type, time_c..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session(id, parent_id, directory, title, time_created) VAL..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO message(id, session_id, time_created, data) VALUES(?1,?2,?..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO part(id, message_id, session_id, time_created, data) VALUE..."
+        },
         {
           "code": "sql_unreadable",
           "detail": "sqlglot could not read: INSERT INTO sessions VALUES (?1, ?2, ?3)"
@@ -36113,6 +36195,122 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/profile/subscriptions/variant.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The folders a version of a CLI keeps inside a subscription profile (a"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/profile/subscriptions/variant/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Synthetic folders only: a trial runtime root, a synthetic home and profile"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/profile/subscriptions/withhold.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The Hub's own note, inside a subscription profile folder, of whether the"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/profile/subscriptions/withhold/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/profile/tests.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -36149,6 +36347,64 @@
         "summary": {
           "state": "value",
           "value": "New-input provider validation. Historical definitions are retained with"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/profile/version_variant.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Version variants of a provider's launch (`version_variants` in a definition)."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/profile/version_variant/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
         },
         "authentication": {
           "state": "not_configured"
@@ -37648,6 +37904,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/terminal/session/human_only_gate_tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "A terminal (PTY) provider declared `human_only` is driven by a person only,"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/terminal/session/input.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -38465,6 +38750,64 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/wrapper/entry/withhold.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "A session of a subscription profile set not to pass the person's own"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/wrapper/entry/withhold/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Synthetic folders and a synthetic executable only: no CLI is started,"
         },
         "authentication": {
           "state": "not_configured"
@@ -50222,6 +50565,36 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/spawn-custom-fields.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "新しいセッションの画面が、起動の頼み（POST /api/spawn）に載せるモデル・考える量・契約を決める純関数。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/spawn-model-groups.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -50289,6 +50662,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/spawn-prompt-memory.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "新規セッションの「最初に渡す指示」を、起動先（provider）ごとに覚える。"
         },
         "authentication": {
           "state": "not_configured"
@@ -51147,7 +51550,8 @@
         "screen_to_api": {
           "state": "value",
           "value": [
-            "/api/auth/status"
+            "/api/auth/status",
+            "/api/auth/tailscale"
           ]
         }
       },
@@ -51472,6 +51876,36 @@
         "summary": {
           "state": "value",
           "value": "index.ts — sink 登録の唯一の入口。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/debug/marker-leak.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "marker-leak.ts — 一時観測専用。完了マーカーが画面（端末）へ隠れずに出た瞬間の記録。"
         },
         "authentication": {
           "state": "not_configured"
@@ -53141,6 +53575,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/cli-update-toggle.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/command-palette-store.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -53172,6 +53636,36 @@
     },
     {
       "path": "web/tests/composer-paste-protection.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/cr-erase-filter-render.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -53262,6 +53756,36 @@
     },
     {
       "path": "web/tests/files-open-mode.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/first-run-tour.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -53502,6 +54026,36 @@
     },
     {
       "path": "web/tests/live-status-color.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/marker-leak.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -54551,6 +55105,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/spawn-custom-fields.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/spawn-model-groups.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54582,6 +55166,36 @@
     },
     {
       "path": "web/tests/spawn-permission-label.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/spawn-prompt-memory.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -55199,6 +55813,7 @@
     "files": [
       "go/internal/sessionstore/store.go",
       "rust/src/application/agent_history/declared.rs",
+      "rust/src/application/agent_history/opencode_store.rs",
       "rust/src/application/agent_history/tests.rs",
       "rust/src/hub/iris_execution_journal.rs",
       "rust/src/hub/iris_execution_owner.rs",
@@ -55210,8 +55825,8 @@
       "rust/tests/iris_independent_verification.rs",
       "rust/tests/storage_contracts.rs"
     ],
-    "unresolved_count": 52,
+    "unresolved_count": 63,
     "unknown_count": 0,
-    "note": "52 statements in 12 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
+    "note": "63 statements in 13 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
   }
 }

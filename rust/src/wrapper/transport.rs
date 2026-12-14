@@ -211,6 +211,20 @@ impl HubConnector for LoopbackConnector {
     }
 }
 
+/// The Hub's reason for refusing a registration, as one bounded printable line
+/// for the terminal that ran the wrapper.
+fn printable_reason(reason: &str) -> String {
+    let line: String = reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(400)
+        .collect();
+    if line.trim().is_empty() {
+        "no reason given".into()
+    } else {
+        line
+    }
+}
 pub async fn register(
     connector: &dyn HubConnector,
     registration: &Message,
@@ -222,6 +236,15 @@ pub async fn register(
         let mut socket = connector.connect(proof).await?;
         socket.send(registration).await?;
         let response = socket.receive().await?;
+        if response.r#type == crate::hub::websocket::REGISTER_REJECT {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Hub refused this session: {}",
+                    printable_reason(&response.reason)
+                ),
+            ));
+        }
         if response.r#type != "registered" || response.session_id <= 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -273,6 +296,64 @@ mod tests {
         let connector = LoopbackConnector::new(port, token.into(), Duration::from_secs(2)).unwrap();
         assert!(connector.connect(None).await.is_err());
         server.await.unwrap().to_ascii_lowercase()
+    }
+
+    /// A Hub that answers the registration with one fixed frame.
+    struct Answering(Message);
+    struct AnsweringSocket(Option<Message>);
+    impl HubSocket for AnsweringSocket {
+        fn send<'a>(&'a mut self, _: &'a Message) -> CoreFuture<'a, io::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn receive(&mut self) -> CoreFuture<'_, io::Result<Message>> {
+            let answer = self.0.take();
+            Box::pin(async move { answer.ok_or_else(connection_error) })
+        }
+    }
+    impl HubConnector for Answering {
+        fn connect<'a>(
+            &'a self,
+            _: Option<&'a str>,
+        ) -> CoreFuture<'a, io::Result<Box<dyn HubSocket>>> {
+            let answer = self.0.clone();
+            Box::pin(
+                async move { Ok(Box::new(AnsweringSocket(Some(answer))) as Box<dyn HubSocket>) },
+            )
+        }
+        fn probe(&self) -> CoreFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+    }
+
+    /// When the Hub refuses the registration with a reason (a terminal that
+    /// ran `wrap` for an AI only the dashboard starts), the person who ran it
+    /// reads that reason, not a bare transport failure.
+    #[tokio::test]
+    async fn a_refused_registration_reports_the_hubs_reason() {
+        let reason = crate::profile::declared::HUMAN_ONLY_DASHBOARD;
+        let hub = Answering(Message {
+            r#type: crate::hub::websocket::REGISTER_REJECT.into(),
+            reason: format!("{reason}\u{1b}[2J"),
+            ..Default::default()
+        });
+        let error = register(
+            &hub,
+            &Message {
+                r#type: "register".into(),
+                provider: "synthetic-person".into(),
+                ..Default::default()
+            },
+            None,
+            Duration::from_secs(2),
+            &crate::process::Cancellation::default(),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let text = error.to_string();
+        assert!(text.contains(reason), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
     }
 
     #[tokio::test]

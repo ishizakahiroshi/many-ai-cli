@@ -14,7 +14,7 @@
 // provider × 段ごとに入っている（internal/hub/child_permission.go と
 // internal/hub/orchestration.go の childApprovalPreviewTiers）。
 // 全項目が空なら「Hub は何も足さない」＝ CLI 既定のまま。
-import { providerIsBuiltin } from './provider-declarations.js';
+import { providerIsBuiltin, providerIsHumanOnly } from './provider-declarations.js';
 
 export interface ChildApproval {
   permissionMode: string;
@@ -305,6 +305,8 @@ export function registeredChildProviderChoices(
     const value = typeof entry?.id === 'string' ? entry.id.trim() : '';
     if (!isRegisteredChildProvider(value)) continue;
     if (entry.enabled === false || entry.capabilities?.launch === false) continue;
+    // 人だけが動かす AI は子にできない（Hub も断る）。
+    if (providerIsHumanOnly(value)) continue;
     if (out.some((choice) => choice.value === value)) continue;
     const name = typeof entry.display_name === 'string' ? entry.display_name.trim() : '';
     out.push({ value, label: name || value });

@@ -281,6 +281,56 @@ fn ordinary_permission_risk_and_custom_model_arguments_match_provider_switch() {
         }
     }
 }
+/// A provider that declares version variants spells its effort the way its
+/// installed version takes it, so the accepted level reaches the wrapper as
+/// its own `--effort` (the wrapper sees the executable); the others keep their
+/// own spelling behind `--`.
+#[test]
+fn a_versioned_provider_gets_the_effort_as_the_wrapper_flag() {
+    let t = runtime(8, false);
+    let wrapper_args = |provider: &str, effort: &str, effort_args: &[&str]| {
+        let mut req = ordinary(&t, 1);
+        req.spec.provider = provider.into();
+        req.spec.effort = effort.into();
+        req.spec.risk_confirmed = true;
+        req.policy.effort_args = effort_args.iter().map(|v| (*v).to_owned()).collect();
+        let prepared = launch::prepare_start(
+            &t.options,
+            t.policy.as_ref(),
+            &req.spec,
+            &req.policy,
+            req.kind,
+            &|_| {},
+        )
+        .unwrap();
+        let argv = prepared.process.args;
+        let wrap = argv.iter().position(|v| v == "wrap").unwrap();
+        let wrapper: Vec<String> = argv[wrap + 2..]
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect();
+        crate::wrapper::launch::WrapperArgs::parse(&wrapper)
+    };
+    let opencode = wrapper_args("opencode", "high", &["--variant", "high"]);
+    assert_eq!(opencode.parse_error, None);
+    assert_eq!(opencode.effort, "high");
+    assert!(
+        opencode.provider_args.is_empty(),
+        "{:?}",
+        opencode.provider_args
+    );
+    // A level the policy refused (no mapped arguments) still passes nothing.
+    let refused = wrapper_args("opencode", "synthetic-freeform", &[]);
+    assert_eq!(refused.effort, "");
+    assert!(refused.provider_args.is_empty());
+    // Without variants the provider's own spelling goes behind `--` as before.
+    let codex = wrapper_args("codex", "high", &["-c", "model_reasoning_effort=\"high\""]);
+    assert_eq!(codex.effort, "");
+    assert_eq!(
+        codex.provider_args,
+        ["-c", "model_reasoning_effort=\"high\""]
+    );
+}
 fn pending(t: &TestRuntime, attempt: u64) -> Arc<Entry> {
     lock(&t.spawner.inner.registry)
         .entries
@@ -355,6 +405,41 @@ fn ordinary_prepared_policy_is_used_once_and_delegation_overrides_both_values() 
         );
     }
     assert_eq!(t.policy.resolves.load(Ordering::SeqCst), 0);
+}
+
+/// A Hub started inside another AI's profile session carries that profile's id
+/// in its environment. An AI the person added, which has no profiles, does not
+/// inherit it (its session would show the other AI's contract); a built-in
+/// keeps what it inherited, as before.
+#[test]
+fn an_added_ai_does_not_inherit_another_ais_profile_from_the_hub() {
+    let t = runtime(8, true);
+    let inherited = "synthetic-claude-profile";
+    for (provider, expected) in [
+        ("synthetic-custom", None),
+        ("claude", Some(std::ffi::OsString::from(inherited))),
+    ] {
+        let mut req = ordinary(&t, 1);
+        req.spec.provider = provider.into();
+        req.spec.risk_confirmed = true;
+        req.policy
+            .base_environment
+            .push(format!("MANY_AI_CLI_SUBSCRIPTION_ID={inherited}"));
+        let prepared = launch::prepare_start(
+            &t.options,
+            t.policy.as_ref(),
+            &req.spec,
+            &req.policy,
+            req.kind,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.process.env[std::ffi::OsStr::new("MANY_AI_CLI_SUBSCRIPTION_ID")],
+            expected,
+            "{provider}"
+        );
+    }
 }
 
 #[test]

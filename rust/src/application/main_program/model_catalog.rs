@@ -55,6 +55,19 @@ fn native_command_text(provider: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// The command that prints the model list of a CLI whose version line is
+/// `version` (`None`: unknown): the matching version variant's own list, else
+/// the definition's `models.list`. `None` when there is no list to run.
+pub(super) fn list_definition(
+    declared: &crate::proto::provider::Definition,
+    version: Option<&str>,
+) -> Option<crate::proto::provider::ModelListDefinition> {
+    use crate::profile::version_variant;
+    version_variant::select(&declared.version_variants, version)
+        .and_then(version_variant::model_list)
+        .or_else(|| declared.models.as_ref().and_then(|m| m.list.clone()))
+        .filter(|list| !list.args.is_empty())
+}
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Model {

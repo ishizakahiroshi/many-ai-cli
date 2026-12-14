@@ -182,7 +182,7 @@ pub fn prepare_spec(
     if grant.grant.revoked || grant.grant.expires_at <= 0 || grant.grant.expires_at as u64 <= now {
         return Err(PrepareError::StaleGrant);
     }
-    if crate::profile::declared::is_acp(&b.provider) {
+    if crate::profile::declared::is_human_only(&b.provider) {
         return Err(PrepareError::UnsupportedPolicy);
     }
     if !(crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&b.provider.as_str())

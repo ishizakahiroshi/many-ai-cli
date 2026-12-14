@@ -52,6 +52,10 @@ pub type LiveApproveAll = Arc<dyn Fn(LiveSessionId) -> bool + Send + Sync>;
 pub type EngineWarningHandler = Arc<dyn Fn(&str, &SessionError) + Send + Sync>;
 pub type DetectedModelRoute = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 pub type SubscriptionName = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+/// The variable and folder a subscription profile gives a session of the
+/// provider (`launch.config_dir_env`), for an exact provider key and normalized
+/// profile ID. `None` when the provider has no profiles or it cannot be resolved.
+pub type SubscriptionDir = Arc<dyn Fn(&str, &str) -> Option<(String, String)> + Send + Sync>;
 pub type BranchLookup = Arc<dyn Fn(String) -> CoreFuture<'static, String> + Send + Sync>;
 /// Reads the unanswered shell calls of a session's provider transcript. `None`
 /// means the transcript could not be read. Called outside the state lock.
@@ -86,10 +90,18 @@ pub struct EngineOptions {
     pub model_route: DetectedModelRoute,
     /// Current display label for an exact provider key and normalized profile ID.
     pub subscription_name: SubscriptionName,
+    /// Where the session's profile moved the provider's data, so its history
+    /// is read from there. Absence reads every session from the default place.
+    pub subscription_dir: SubscriptionDir,
     /// Production binds the same bounded Git lookup used by periodic refresh.
     pub branch_lookup: BranchLookup,
     pub submit_timing: SubmitTiming,
     pub idle_after: Duration,
+    /// How long the screen must stay quiet before it is read for a native
+    /// approval prompt (see `NATIVE_SETTLE` in observations.rs). Zero reads it
+    /// on every output chunk, the way the engine did before; only the unit
+    /// tests' default does that, so their fixtures need no clock.
+    pub native_settle: Duration,
     pub approval_phrases: BTreeMap<String, Vec<String>>,
     /// Live policy lookup; absence means automatic approvals are disabled.
     pub approval_policy: Option<LiveApprovalPolicy>,
@@ -110,6 +122,7 @@ impl Default for EngineOptions {
             hub_instance: String::new(),
             record_index: None,
             subscription_name: Arc::new(|_, _| String::new()),
+            subscription_dir: Arc::new(|_, _| None),
             branch_lookup: Arc::new(|_| Box::pin(async { String::new() })),
             token_statusbar: true,
             model_route: Arc::new(|provider, model| {
@@ -128,6 +141,11 @@ impl Default for EngineOptions {
             }),
             submit_timing: SubmitTiming::default(),
             idle_after: Duration::from_secs(3),
+            native_settle: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                observations::NATIVE_SETTLE
+            },
             approval_phrases: BTreeMap::new(),
             approval_policy: None,
             approve_all: None,
@@ -232,8 +250,10 @@ struct Session {
     output_generation: u64,
     usage_probe: bool,
     subscription_login: bool,
-    native_tail: String,
-    /// Whether the last look at `native_tail` found a native approval prompt.
+    /// Output arrived since the screen was last read for a native prompt. The
+    /// read waits for the screen to settle (`NATIVE_SETTLE`, see observations.rs).
+    native_scan_pending: bool,
+    /// Whether the last settled look at the screen found a native approval prompt.
     native_prompt_visible: bool,
     /// Last transcript read of unanswered shell calls (`None`: not read or
     /// unreadable). Filled outside the lock by `refresh_pending_shell`.

@@ -59,12 +59,31 @@ pub fn mentions_command_heading(bytes: &[u8]) -> bool {
         })
 }
 
-/// Text below the first command heading, read in the order `extract_command` uses.
+/// Questions that clearly ask to approve a file mutation rather than a shell
+/// command, even when an earlier `Bash command` heading still sits in scrollback
+/// (audit K11 / P04).
+fn is_non_shell_approval_question(question: &str) -> bool {
+    let lower = question.trim().to_ascii_lowercase();
+    lower.starts_with("do you want to create ")
+        || lower.starts_with("do you want to make this edit")
+        || lower.starts_with("do you want to overwrite ")
+        || lower.starts_with("do you want to write ")
+}
+
+/// Text below the latest command heading, read in the order `extract_command` uses.
+/// Audit K11 (P04): uses the last heading (`rposition`) so an older `Bash command`
+/// left in scrollback cannot mask a newer prompt, and rejects explicit file-write
+/// questions.
 pub fn heading_tail(question: &str, context: &str) -> Option<String> {
+    if is_non_shell_approval_question(question) {
+        return None;
+    }
     let lines: Vec<&str> = std::iter::once(question)
         .chain(context.split('\n'))
         .collect();
-    let at = lines.iter().position(|line| command_heading(line.trim()))?;
+    let at = lines
+        .iter()
+        .rposition(|line| command_heading(line.trim()))?;
     Some(lines[at + 1..].join("\n"))
 }
 
@@ -117,18 +136,24 @@ impl PendingCalls {
         };
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
-                Some("tool_use") if block.get("name").and_then(Value::as_str) == Some("Bash") => {
+                Some("tool_use") => {
                     let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
                     if id.is_empty() {
                         continue;
                     }
-                    // Audit U3-B1: a call that cannot be kept still counts, so a
-                    // harmless call beside it is never the only pending one.
-                    let command = block
-                        .pointer("/input/command")
-                        .and_then(Value::as_str)
-                        .filter(|command| command.len() <= MAX_COMMAND_BYTES)
-                        .unwrap_or(UNREADABLE_CALL);
+                    // Audit U3-B1 / K11 (P04): every unanswered tool_use (including
+                    // non-Bash calls such as Write/Edit) counts so a harmless Bash
+                    // call beside an unanswered Write/Edit can never look like the
+                    // only pending call.
+                    let command = if block.get("name").and_then(Value::as_str) == Some("Bash") {
+                        block
+                            .pointer("/input/command")
+                            .and_then(Value::as_str)
+                            .filter(|command| command.len() <= MAX_COMMAND_BYTES)
+                            .unwrap_or(UNREADABLE_CALL)
+                    } else {
+                        UNREADABLE_CALL
+                    };
                     self.pending.retain(|(known, _)| known != id);
                     self.pending.push((id.to_owned(), command.to_owned()));
                     if self.pending.len() > MAX_PENDING {
@@ -376,7 +401,8 @@ mod tests {
             tool_use("z", "Bash", "first line of a cut read"),
             tool_use("a", "Bash", "git status"),
             tool_result("a"),
-            tool_use("b", "Read", "ignored"),
+            tool_use("b", "Read", "answered non-bash"),
+            tool_result("b"),
             "not json, no call".to_owned(),
             tool_use("c", "Bash", "ls -la\nrm -rf ./x"),
         ]
@@ -391,6 +417,56 @@ mod tests {
             pending_claude_shell_commands(tail.as_bytes(), true),
             vec![UNREADABLE_CALL.to_owned(), "ls -la\nrm -rf ./x".to_owned()]
         );
+    }
+
+    #[test]
+    fn audit_k11_p04_pending_write_plus_bash_is_unverified_and_last_heading_wins() {
+        // Real Claude Code transcript emits Write + Bash together before asking
+        // to approve Write (`Do you want to create p04.txt?`).
+        let tail = [
+            tool_use("w1", "Write", ""),
+            tool_use("b1", "Bash", "ls -la"),
+        ]
+        .join("\n");
+        let pending = pending_claude_shell_commands(tail.as_bytes(), false);
+        assert_eq!(
+            pending,
+            vec![UNREADABLE_CALL.to_owned(), "ls -la".to_owned()]
+        );
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let (summary, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_eq!(summary.risk, "mid");
+
+        // Explicit file-creation question must never verify against scrollback Bash heading.
+        let write_q = "Do you want to create p04.txt?";
+        let only_bash = vec!["ls -la".to_owned()];
+        let (summary, authority) = authorize(
+            summarize(write_q, context),
+            write_q,
+            context,
+            Some(&only_bash),
+        );
+        assert_eq!(authority, CommandAuthority::NotHeading);
+        assert_eq!(summary.risk, "mid");
+
+        // When scrollback holds an older Bash command above a newer Bash command,
+        // the latest heading must be matched.
+        let multi = "Bash command\n\n  ls -la\n\nBash command\n\n  git status\n  Check repo";
+        let pending_git = vec!["git status".to_owned()];
+        let (summary, authority) = authorize(
+            summarize(QUESTION, multi),
+            QUESTION,
+            multi,
+            Some(&pending_git),
+        );
+        assert_eq!(authority, CommandAuthority::Verified);
+        assert_eq!(summary.command, "git status");
     }
 
     #[test]

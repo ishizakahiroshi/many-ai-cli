@@ -46,13 +46,6 @@ const ENV_ALLOWLIST: &[&str] = &[
     "XDG_CACHE_HOME",
 ];
 
-/// Known flags that make the agent approve tool calls on its own. A person
-/// must answer permission requests, so a launch whose arguments contain one
-/// (also inside a single `cmd.exe /c` string a shim was wrapped into) is
-/// refused. This is a guard against a known flag, not a full check: the launch
-/// definition itself is written by the user and trusted as such.
-const REFUSED_ARGS: &[&str] = &["--dangerously-skip-permissions"];
-
 /// Keeps only the allow-listed variables (names compared without case).
 pub fn minimal_env(
     ambient: impl IntoIterator<Item = (OsString, OsString)>,
@@ -93,9 +86,14 @@ fn describe_exit(outcome: &io::Result<crate::process::ProcessOutput>) -> String 
 /// Starts the agent and returns the client. Must run inside a Tokio runtime.
 /// Dropping every clone of the client stops the process.
 pub fn spawn_process(spec: AcpProcessSpec) -> io::Result<(AcpClient, AcpEvents)> {
+    // A person must answer permission requests: a launch whose arguments
+    // contain a flag of the shared list (also inside a single `cmd.exe /c`
+    // string a shim was wrapped into) is refused.
     if spec.args.iter().any(|arg| {
         let arg = arg.to_string_lossy();
-        REFUSED_ARGS.iter().any(|refused| arg.contains(refused))
+        crate::profile::declared::AUTO_APPROVE_ARGS
+            .iter()
+            .any(|refused| arg.contains(refused))
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

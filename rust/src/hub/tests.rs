@@ -90,6 +90,53 @@ fn service_host_portless_and_ipv6_compatibility() {
     ));
 }
 #[test]
+fn dashboard_fetch_lets_a_same_origin_read_go_without_origin_but_not_a_write() {
+    // What a browser sends for the dashboard page's own fetch: same-origin
+    // Fetch Metadata always, and Origin only for methods other than GET/HEAD.
+    let fetch = |method: &str, site: Option<&str>, origin: Option<&str>| {
+        let mut headers = vec![];
+        if let Some(site) = site {
+            headers.push(("Sec-Fetch-Site".to_owned(), site.to_owned()));
+        }
+        if let Some(origin) = origin {
+            headers.push(("Origin".to_owned(), origin.to_owned()));
+        }
+        Request {
+            method: method.into(),
+            path: "/api/acp/sessions/1/events".into(),
+            host: "example.test".into(),
+            headers,
+            ..Default::default()
+        }
+    };
+    let hosts = ["example.test".to_owned()];
+    let bound = |request: &Request| dashboard_fetch(request, 48888, &hosts);
+    // The reads of an ACP session (list, events, saved conversations).
+    assert!(bound(&fetch("GET", Some("same-origin"), None)));
+    assert!(bound(&fetch("HEAD", Some("same-origin"), None)));
+    // A write still has to name its origin.
+    assert!(!bound(&fetch("POST", Some("same-origin"), None)));
+    assert!(bound(&fetch(
+        "POST",
+        Some("same-origin"),
+        Some("https://example.test")
+    )));
+    // Another site, a missing Fetch Metadata or a foreign Origin is not the dashboard.
+    assert!(!bound(&fetch("GET", Some("cross-site"), None)));
+    assert!(!bound(&fetch("GET", Some("same-site"), None)));
+    assert!(!bound(&fetch("GET", None, None)));
+    assert!(!bound(&fetch(
+        "GET",
+        Some("same-origin"),
+        Some("https://other.test")
+    )));
+    assert!(bound(&fetch(
+        "GET",
+        Some("same-origin"),
+        Some("https://example.test")
+    )));
+}
+#[test]
 fn service_origin_http_default_port_and_configured_https() {
     let local = "127.0.0.1:48888";
     assert!(!allowed_origin("http://localhost", 48888, &[], local));
@@ -1914,4 +1961,128 @@ fn audit_u08_pin_attempts_per_day_stay_low_for_one_key_and_for_new_keys() {
     }
     assert_eq!(limiter.begin("key-last", now + 3_601), 0);
     assert_eq!(limiter.retry_after("", now + 3_601), 61);
+}
+
+/// The request `tailscale serve` forwards for a listed owner's device.
+fn tailscale_request(login: &str) -> Request {
+    let mut r = request();
+    r.path = "/api/auth/tailscale".into();
+    r.query.clear();
+    r.headers.extend([
+        ("X-Forwarded-Proto".to_string(), "https".to_string()),
+        ("X-Forwarded-For".to_string(), "203.0.113.2".to_string()),
+        ("Tailscale-User-Login".to_string(), login.to_string()),
+    ]);
+    r
+}
+fn tailscale_config() -> Config {
+    let mut cfg = config();
+    cfg.token = "synthetic-tailscale-token".into();
+    cfg.hub.tailscale_logins = vec!["owner@example.com".into()];
+    cfg
+}
+
+#[test]
+fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https() {
+    let (_dir, router) = router();
+    let cfg = tailscale_config();
+    let ok = router
+        .auth
+        .tailscale_for_test(&tailscale_request("Owner@Example.com"), &cfg, true);
+    assert_eq!(ok.status, 200);
+    assert_eq!(json_response(&ok)["token"], "synthetic-tailscale-token");
+    assert!(ok.cookies.is_empty());
+    assert_eq!(
+        ok.headers.get("Cache-Control").map(String::as_str),
+        Some("no-store")
+    );
+
+    let refused = |r: &Request, cfg: &Config, root: bool| {
+        let response = router.auth.tailscale_for_test(r, cfg, root);
+        assert_eq!(response.status, 401);
+        assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
+    };
+    // Off unless logins are listed, and never without a token to hand out.
+    let mut off = tailscale_config();
+    off.hub.tailscale_logins.clear();
+    refused(&tailscale_request("owner@example.com"), &off, true);
+    let mut empty = tailscale_config();
+    empty.token.clear();
+    refused(&tailscale_request("owner@example.com"), &empty, true);
+    // Another local user who sends the same headers is not root.
+    refused(&tailscale_request("owner@example.com"), &cfg, false);
+    // A login that is not listed, or none (tagged devices, Funnel).
+    refused(&tailscale_request("someone@example.com"), &cfg, true);
+    refused(&tailscale_request(""), &cfg, true);
+    let mut none = tailscale_request("owner@example.com");
+    none.headers.retain(|(k, _)| k != "Tailscale-User-Login");
+    refused(&none, &cfg, true);
+    // Two identities are ambiguous.
+    let mut two = tailscale_request("owner@example.com");
+    two.headers
+        .push(("tailscale-user-login".into(), "someone@example.com".into()));
+    refused(&two, &cfg, true);
+    // Funnel, even with a login header.
+    let mut funnel = tailscale_request("owner@example.com");
+    funnel
+        .headers
+        .push(("Tailscale-Funnel-Request".into(), "?1".into()));
+    refused(&funnel, &cfg, true);
+    // Not HTTPS, or not through a loopback proxy.
+    let mut plain = tailscale_request("owner@example.com");
+    plain.headers.retain(|(k, _)| k != "X-Forwarded-Proto");
+    refused(&plain, &cfg, true);
+    let mut direct = tailscale_request("owner@example.com");
+    direct.remote_addr = "203.0.113.2:5000".into();
+    refused(&direct, &cfg, true);
+}
+
+#[test]
+fn tailscale_sign_in_route_refuses_a_local_process_that_forges_the_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let trial = dir.path().join("trial");
+    std::fs::create_dir(&trial).unwrap();
+    let paths =
+        crate::config::RuntimePaths::trial(&trial, 48888, &dir.path().join("installed")).unwrap();
+    let store = std::sync::Arc::new(
+        crate::config::ConfigStore::new(paths.clone(), tailscale_config()).unwrap(),
+    );
+    let router = super::ServiceRouter::isolated(store, paths);
+    // Through the real route the OS is asked who opened the connection; this
+    // test's made-up connection is no root process's, so the token stays.
+    let response = router
+        .handle(&tailscale_request("owner@example.com"), 1000)
+        .response;
+    assert_eq!(response.status, 401);
+    assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
+    // The route still checks the method, Host and Origin first.
+    let mut get = tailscale_request("owner@example.com");
+    get.method = "GET".into();
+    assert_eq!(router.handle(&get, 1000).response.status, 405);
+    let mut host = tailscale_request("owner@example.com");
+    host.host = "evil.invalid".into();
+    assert_eq!(router.handle(&host, 1000).response.status, 403);
+    let mut origin = tailscale_request("owner@example.com");
+    origin
+        .headers
+        .push(("Origin".into(), "http://evil.invalid".into()));
+    assert_eq!(router.handle(&origin, 1000).response.status, 403);
+}
+
+#[test]
+fn tailscale_logins_must_be_exact_login_names() {
+    // The bare test config may fail other checks; look only at this one.
+    let about_logins = |cfg: &Config| {
+        cfg.validate()
+            .err()
+            .is_some_and(|error| error.to_string().contains("hub.tailscale_logins"))
+    };
+    for bad in ["", " ", "*@example.com", "owner", "owner @example.com"] {
+        let mut cfg = config();
+        cfg.hub.tailscale_logins = vec![bad.into()];
+        assert!(about_logins(&cfg), "{bad:?}");
+    }
+    let mut cfg = config();
+    cfg.hub.tailscale_logins = vec!["owner@example.com".into()];
+    assert!(!about_logins(&cfg));
 }

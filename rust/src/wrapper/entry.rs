@@ -21,6 +21,7 @@ use crate::{
 use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 mod command;
+mod withhold;
 use command::CommandResolver;
 
 pub struct WrapperContext<'a> {
@@ -299,9 +300,8 @@ fn apply_hooks(
     let mut credential_written = false;
     for hook in &launch.required_hooks {
         // A project that widens Claude Code's sandbox would loosen the bounded
-        // tier from the repository; refuse and say why (owner's decision B1).
+        // tier from the repository; refuse on every OS (owner's decision B1 / audit K05).
         if let LaunchHook::ClaudeRegistrationSettings { bounded: true } = hook
-            && crate::config::CLAUDE_SANDBOX
             && let Some(reason) = super::hooks::project_widens_sandbox(context.cwd)
         {
             let message = format!(
@@ -446,6 +446,118 @@ fn apply_credentials(
     }
     Ok(())
 }
+/// The version line of the CLI this launch starts (`profile::version_variant`
+/// has the cache and its cost). `None` when it cannot be read: the launch then
+/// follows the definition as written. The version command gets the same
+/// environment the provider would, without the session's own values.
+async fn launch_version(
+    context: &WrapperContext<'_>,
+    provider: &str,
+    probe: &launch::VersionProbe,
+    cancel: &Cancellation,
+) -> Option<String> {
+    use crate::profile::version_variant::{self, VersionCache};
+    let resolver = CommandResolver::new(context.paths, context.environment, context.cwd);
+    let command = resolver
+        .describe_provider(provider, probe.custom_argv.as_deref(), &probe.args)
+        .ok()
+        .flatten()?;
+    let target = command
+        .shell_shim
+        .clone()
+        .unwrap_or_else(|| command.executable.clone());
+    let stamp = version_variant::stamp(Path::new(&target));
+    let cache = VersionCache::new(context.paths);
+    version_variant::detect(Some(&cache), stamp, || async {
+        let child = launch::child_env(context.environment, "off", &[]);
+        let plan = ProcessPlan {
+            executable: command.executable.clone().into(),
+            args: command.args.iter().cloned().map(Into::into).collect(),
+            cwd: context.cwd.into(),
+            env: overrides(context.environment, &child),
+            stdin: vec![],
+            timeout: version_variant::VERSION_TIMEOUT,
+            output_cap: version_variant::VERSION_OUTPUT_CAP,
+            pipe_drain_timeout: Duration::from_secs(1),
+        };
+        let output = crate::process::run_capped_with_options(
+            &plan,
+            cancel,
+            crate::process::SpawnOptions {
+                stderr_null: true,
+                stdin_null: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()?;
+        let clean = output.outcome
+            == (crate::process::ExitOutcome::Exited {
+                code: Some(0),
+                signal: None,
+            });
+        (clean && !output.stdout_truncated).then_some(output.stdout)
+    })
+    .await
+}
+/// What this launch sets in the provider's own environment, and the restart
+/// a subscription profile needs before it starts.
+struct ProviderEnvironment {
+    entries: Vec<String>,
+    settle: Option<withhold::Settle>,
+    /// Arguments to put in front of the launch's own (see `withhold::apply`).
+    args: Vec<String>,
+}
+/// What this launch sets in the provider's own environment: the version
+/// variant's model value and, for a session that runs with a subscription
+/// profile, the folders that version keeps inside the profile
+/// (`profile::subscriptions::variant_environment`, which also writes the
+/// profile's background service file when it is missing) and, for a profile
+/// that withholds the person's own skills and global instructions, what the
+/// version declares for that (`withhold`). Those variables are added to the
+/// protected names, so a PowerShell profile the launch loads before the
+/// provider cannot move them either. An error stops the launch: going on
+/// would share the person's own settings and service, or pass what the
+/// profile withholds.
+fn provider_environment(
+    context: &WrapperContext<'_>,
+    launch: &LaunchPlan,
+) -> io::Result<ProviderEnvironment> {
+    let mut out: Vec<String> = launch
+        .provider_env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let mut protect: Vec<String> = Vec::new();
+    if let Some(profile) = &launch.variant_profile {
+        let folders = crate::profile::subscriptions::variant_environment(
+            context.paths,
+            context.home_dir,
+            context.config,
+            &launch.provider,
+            context.environment,
+            profile,
+        )?;
+        protect.extend(folders.iter().map(|(name, _)| name.clone()));
+        out.extend(
+            folders
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+    }
+    let applied = withhold::apply(context, launch, &mut out, &mut protect)?;
+    if !protect.is_empty() {
+        out.push(super::launch_payload::protected_names_entry(
+            context.environment,
+            &protect,
+        ));
+    }
+    Ok(ProviderEnvironment {
+        entries: out,
+        settle: applied.settle,
+        args: applied.args,
+    })
+}
 /// The effective Hub must already be running. Startup/discovery is owned by the
 /// application caller; the wrapper never silently revives it during reconnect.
 pub async fn run_cli(
@@ -467,13 +579,30 @@ pub async fn run_cli(
             Some(shared.clone())
         }));
     }
-    let mut launch = launch::prepare_launch_with_registry(
+    // A provider that declares version variants (and only such a provider)
+    // has its CLI's version read first: it decides how the model, the effort
+    // and the login are passed. An unknown version launches as written.
+    let version = match launch::version_probe(context.config, provider, &provider_registry) {
+        Some(probe) => launch_version(&context, provider, &probe, cancel).await,
+        None => None,
+    };
+    let mut launch = launch::prepare_launch_with_registry_for_version(
         context.config,
         provider,
         WrapperArgs::parse(args),
         &provider_registry,
+        version.as_deref(),
+        context.environment,
     )
     .map_err(io::Error::other)?;
+    if !launch.version_variant.is_empty() {
+        // Why a chosen model or effort did not reach this version of the CLI
+        // (for example a config environment the user set that is not a JSON
+        // object). Reasons only, never a value.
+        for reason in &launch.diagnostics {
+            eprintln!("wrapper: {reason}");
+        }
+    }
     for reason in &registry_diagnostics {
         eprintln!("wrapper: {reason}");
     }
@@ -489,6 +618,15 @@ pub async fn run_cli(
     let connector = LoopbackConnector::new(port, context.config.token.clone(), write_timeout)?
         .with_local_proof(crate::hub::pin::cli_local_proof(context.config));
     let resolver = CommandResolver::new(context.paths, context.environment, context.cwd);
+    // A version variant's model environment, profile folders and withheld
+    // context go to this provider's own environment only, through the same
+    // path as the session's other values. A withholding profile's arguments go
+    // in front of the launch's own, before the command is described below.
+    let provider_env = provider_environment(&context, &launch)?;
+    if !provider_env.args.is_empty() {
+        let own = std::mem::take(&mut launch.provider_args);
+        launch.provider_args = provider_env.args.iter().cloned().chain(own).collect();
+    }
     // Only describes the launch until registration: `prepare` below resolves
     // the provider again and starts nothing when it cannot be found (U19).
     let command = resolver.describe_provider(
@@ -502,7 +640,13 @@ pub async fn run_cli(
     } else {
         &context.config.hub.terminal_color
     };
-    let child = launch::child_env(context.environment, color, &[]);
+    if let Some(settle) = &provider_env.settle {
+        // Before the CLI starts: what it keeps running for the profile must
+        // carry the profile's current setting (see `withhold`).
+        withhold::settle(&context, &launch, settle, &provider_env.entries, cancel).await?;
+    }
+    let provider_env = provider_env.entries;
+    let child = launch::child_env(context.environment, color, &provider_env);
     let mut process = ProcessPlan {
         executable: command
             .as_ref()
@@ -1524,6 +1668,173 @@ mod tests {
         };
         assert!(!failed_path.exists());
         assert!(process.env.contains_key(std::ffi::OsStr::new(PAYLOAD_ENV)));
+    }
+
+    /// OpenCode v2 with a subscription profile: the interactive session, a
+    /// headless run and the login get the profile's own settings and state
+    /// folders, which a PowerShell profile cannot move; v1 and a session
+    /// without a profile get nothing new. Synthetic folders only; no CLI runs.
+    #[test]
+    fn a_v2_profile_session_gets_its_folders_and_v1_gets_nothing_new() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        let installed = temp.path().join("installed");
+        let home = runtime.join("home");
+        let cwd = runtime.join("project");
+        for directory in [&runtime, &installed, &home, &cwd] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let paths = RuntimePaths::trial(&runtime, 49442, &installed).unwrap();
+        let mut config = Config::defaults(&paths);
+        config.subscriptions.insert(
+            "opencode".into(),
+            vec![crate::config::SubscriptionProfile {
+                id: "work".into(),
+                ..Default::default()
+            }],
+        );
+        let (mut environment, _) = crate::profile::subscriptions::SubscriptionLauncher::new(
+            paths.clone(),
+            home.clone(),
+            runtime.clone(),
+        )
+        .launch(&config, "opencode", "work", &[])
+        .unwrap();
+        let folder = crate::profile::subscriptions::profile_environment(
+            &paths, &home, &config, "opencode", "work",
+        )
+        .unwrap()
+        .1;
+        // What the Hub protects for this session.
+        environment.push(format!(
+            "{}={}",
+            crate::wrapper::launch_payload::PROTECTED_ENV_NAMES_ENV,
+            serde_json::to_string(&["XDG_DATA_HOME", "MANY_AI_CLI_SUBSCRIPTION_ID"]).unwrap()
+        ));
+        // A settings folder of OpenCode's own variable from outside the
+        // profile (the person's, or a trial runtime's): OpenCode 2 would read
+        // its service file there instead, so every profile would share a port.
+        environment.push("OPENCODE_CONFIG_DIR=synthetic-shared-settings".into());
+        let executable = temp.path().join("synthetic-runner.exe");
+        let context = WrapperContext {
+            config: &config,
+            paths: &paths,
+            cwd: &cwd,
+            executable: &executable,
+            environment: &environment,
+            shell: "synthetic-shell",
+            terminal_size: TerminalSize { cols: 80, rows: 24 },
+            home_dir: &home,
+        };
+        let registry = launch::provider_registry_for_config(&config).unwrap();
+        let plan = |version: &str, args: &[&str]| {
+            launch::prepare_launch_with_registry_for_version(
+                &config,
+                "opencode",
+                WrapperArgs::parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()),
+                &registry,
+                Some(version),
+                &environment,
+            )
+            .unwrap()
+        };
+        let value = |entries: &[String], name: &str| {
+            entries
+                .iter()
+                .rev()
+                .find_map(|e| e.strip_prefix(&format!("{name}=")).map(str::to_owned))
+        };
+
+        // v1: only what the launch passed before (nothing here).
+        assert!(
+            provider_environment(&context, &plan("1.19.5", &[]))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(!folder.join("config").exists());
+        assert!(!folder.join("state").exists());
+
+        for args in [
+            &["--model=synthetic-plan/model-one"][..],
+            &["--model=synthetic-plan/model-one", "--headless"],
+            &["--subscription-login"],
+        ] {
+            let out = provider_environment(&context, &plan("opencode v2.5.1", args))
+                .unwrap()
+                .entries;
+            // A profile without the withhold setting passes them, as before.
+            assert!(value(&out, "OPENCODE_DISABLE_CLAUDE_CODE").is_none());
+            assert_eq!(
+                value(&out, "XDG_CONFIG_HOME").as_deref(),
+                Some(folder.join("config").to_string_lossy().as_ref()),
+                "{args:?}"
+            );
+            assert_eq!(
+                value(&out, "XDG_STATE_HOME").as_deref(),
+                Some(folder.join("state").to_string_lossy().as_ref()),
+                "{args:?}"
+            );
+            let settings = folder.join("config").join("opencode");
+            assert_eq!(
+                value(&out, "OPENCODE_CONFIG_DIR").as_deref(),
+                Some(settings.to_string_lossy().as_ref()),
+                "{args:?}"
+            );
+            // The data folder stays the profile folder the Hub set.
+            assert!(value(&out, "XDG_DATA_HOME").is_none(), "{args:?}");
+            let child = launch::child_env(&environment, "off", &out);
+            assert_eq!(
+                value(&child, "XDG_DATA_HOME").as_deref(),
+                Some(folder.to_string_lossy().as_ref())
+            );
+            // The profile's settings folder wins over the one from outside.
+            assert_eq!(
+                value(&child, "OPENCODE_CONFIG_DIR").as_deref(),
+                Some(settings.to_string_lossy().as_ref())
+            );
+            // The payload a PowerShell launch reads protects all of them.
+            let payload = PreparedLaunchPayload::create(
+                &paths,
+                &ResolvedCommand {
+                    executable: r"C:\synthetic\opencode.exe".into(),
+                    args: vec![],
+                    shell_shim: None,
+                },
+                &cwd,
+                false,
+                &child,
+            )
+            .unwrap();
+            let decoded: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(payload.path()).unwrap()).unwrap();
+            let names = decoded["protected_environment_names"].as_array().unwrap();
+            for name in [
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_STATE_HOME",
+                "OPENCODE_CONFIG_DIR",
+            ] {
+                assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+            }
+        }
+        let service: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(folder.join("config").join("opencode").join("service.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(service["port"], 28895);
+
+        // Without the profile in the environment, v2 gets nothing new either.
+        let plain = WrapperContext {
+            environment: &[],
+            ..context
+        };
+        assert!(
+            provider_environment(&plain, &plan("opencode v2.5.1", &[]))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
     }
 }
 

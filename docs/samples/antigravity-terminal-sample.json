@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "antigravity-cli",
+  "display_name": "Antigravity",
+  "description": "Google Antigravity's official agy CLI in a terminal session. A person starts it from the dashboard and types into it; it is never a child, relay, routine, board or handoff target, and the Hub never runs it on its own.",
+  "human_only": true,
+  "launch": {
+    "executable": "agy",
+    "model_args": ["--model", "{model}"],
+    "effort_args": ["--effort", "{effort}"],
+    "effort_levels": ["low", "medium", "high", "xhigh", "max"]
+  },
+  "models": {
+    "allow_custom": true
+  },
+  "permissions": {
+    "modes": {
+      "plan": ["--mode", "plan"],
+      "acceptEdits": ["--mode", "accept-edits"],
+      "auto": ["--mode", "auto"],
+      "bypassPermissions": ["--dangerously-skip-permissions"]
+    },
+    "choices": ["default", "plan", "acceptEdits", "auto", "bypassPermissions"]
+  },
+  "instructions": {
+    "rules_file": "AGENTS.md"
+  },
+  "transcript": {
+    "root": "{home}/.gemini/antigravity-cli/brain",
+    "dir_fallback": true,
+    "dir_label": "Antigravity conversations (one folder per conversation; the log is .system_generated/logs/transcript.jsonl)"
+  },
+  "presentation": {
+    "letter": "G"
+  }
+}

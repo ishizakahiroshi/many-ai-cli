@@ -10,8 +10,8 @@
       "check": "rust/src/hub/tests.rs::current_route_ledger_matches_router probes every route-shaped string literal in rust/src against the router: a path the router answers must be listed here, and every row must still be answered, keep its owner file and keep its main binding in serve.rs."
     },
     "counts": {
-      "http_registrations": 161,
-      "http_source_bound": 161,
+      "http_registrations": 162,
+      "http_source_bound": 162,
       "http_source_binding_missing": 0,
       "dynamic_operation_rows": 45,
       "dynamic_source_bound": 45,
@@ -1077,6 +1077,14 @@
       },
       {
         "path": "/api/auth/launch-code",
+        "rust_owner": "rust/src/hub/pin.rs",
+        "main_binding": "ServiceRouter shared ConfigStore/RuntimePaths",
+        "state": "source_implemented_bound_unaccepted",
+        "source_index_json_pointer": null,
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/auth/tailscale",
         "rust_owner": "rust/src/hub/pin.rs",
         "main_binding": "ServiceRouter shared ConfigStore/RuntimePaths",
         "state": "source_implemented_bound_unaccepted",

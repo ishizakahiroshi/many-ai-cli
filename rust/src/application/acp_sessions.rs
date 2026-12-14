@@ -19,7 +19,12 @@
 //! - A permission request is stored as a pending record. Only
 //!   `answer_permission`, called from the dashboard, answers it. The one other
 //!   way it closes is `cancel`, which the protocol requires and which is not an
-//!   approval.
+//!   approval. The one exception is the person's own launch-time choice:
+//!   `bypass_permissions` answers each request on their behalf with the first
+//!   allow option (a request offering no allow option is closed as cancelled,
+//!   never approved). The choice is recorded in the session's meta event and
+//!   every automatic answer is recorded with `by: bypass_permissions`, so the
+//!   log shows what went through unchecked.
 //! - When the process ends or the stream breaks, the session ends: pending
 //!   requests finish, the running turn is recorded as ended, and nothing is
 //!   restarted or resent.
@@ -162,6 +167,10 @@ pub struct Session {
     turns: mpsc::UnboundedSender<TurnResult>,
     state: Mutex<State>,
     changed: Notify,
+    /// The person chose at launch that every permission request of this
+    /// session is answered on their behalf with the first allow option. The
+    /// request is still recorded; it is just never parked for a manual answer.
+    bypass_permissions: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -178,6 +187,7 @@ pub struct SessionView {
     pub can_resume: bool,
     pub can_close: bool,
     pub accepts_images: bool,
+    pub bypass_permissions: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -245,6 +255,7 @@ impl Session {
             can_resume: self.capabilities.resume_session || self.capabilities.load_session,
             can_close: self.capabilities.close_session,
             accepts_images: self.capabilities.image,
+            bypass_permissions: self.bypass_permissions,
         }
     }
 
@@ -322,7 +333,7 @@ impl Session {
         self.changed.notify_waiters();
     }
 
-    fn handle_event(&self, event: AcpEvent) {
+    fn handle_event(self: &Arc<Self>, event: AcpEvent) {
         match event {
             AcpEvent::Update { session_id, update } => self.record(
                 "update",
@@ -334,13 +345,31 @@ impl Session {
                 tool_call,
                 options,
             }) => {
+                let stored = permission_options(&options);
+                let mut state = self.lock();
+                if self.bypass_permissions {
+                    self.record_locked(
+                        &mut state,
+                        "permission_request",
+                        json!({
+                            "request_key": request_key,
+                            "session_id": session_id,
+                            "tool_call": tool_call,
+                            "options": stored,
+                            "bypass": true,
+                        }),
+                    );
+                    drop(state);
+                    self.changed.notify_waiters();
+                    self.answer_permission_by_bypass(request_key, &options);
+                    return;
+                }
                 let pending = PendingPermission {
                     request_key,
                     tool_call: tool_call.clone(),
-                    options: permission_options(&options),
+                    options: stored,
                     at: now_text(),
                 };
-                let mut state = self.lock();
                 state.pending.insert(request_key, pending.clone());
                 self.record_locked(
                     &mut state,
@@ -372,6 +401,44 @@ impl Session {
             AcpEvent::Malformed(reason) => self.record("notice", json!({"message": reason})),
             AcpEvent::Exited(reason) => self.finish(&reason),
         }
+    }
+
+    /// Answers one permission request without asking the person, because they
+    /// chose bypass at launch. The first allow option wins; when the agent
+    /// offers none the request is closed as cancelled, which the protocol
+    /// treats as a refusal, never as an approval.
+    fn answer_permission_by_bypass(
+        self: &Arc<Self>,
+        request_key: u64,
+        options: &[PermissionOption],
+    ) {
+        let allow = options
+            .iter()
+            .find(|o| o.kind.starts_with("allow"))
+            .map(|o| o.option_id.clone());
+        let (decision, answer) = match &allow {
+            Some(option) => (
+                PermissionDecision::Select(option.clone()),
+                json!({"option_id": option}),
+            ),
+            None => (PermissionDecision::Cancelled, json!({"cancelled": true})),
+        };
+        let Ok(client) = self.client() else {
+            return;
+        };
+        let session = Arc::clone(self);
+        tokio::spawn(async move {
+            match client.answer_permission(request_key, decision).await {
+                Ok(()) => session.record(
+                    "permission_answered",
+                    json!({"request_key": request_key, "answer": answer, "by": "bypass_permissions"}),
+                ),
+                Err(error) => session.record(
+                    "notice",
+                    json!({"message": format!("bypass_permissions could not answer permission request {request_key}: {error}")}),
+                ),
+            }
+        });
     }
 
     fn handle_turn(&self, result: TurnResult) {
@@ -498,12 +565,17 @@ impl AcpSessions {
     /// Opens one session because the person asked for it. With
     /// `resume_agent_session` it reopens that conversation through the agent's
     /// own `session/resume` (or `session/load`) when the agent offers one.
+    /// `bypass_permissions` is the person's own launch-time choice: every
+    /// permission request of this session is then answered on their behalf
+    /// with the first allow option instead of being parked for a manual
+    /// answer.
     pub async fn open(
         &self,
         _human: &VerifiedUiOrigin,
         provider: &str,
         cwd: &str,
         resume_agent_session: Option<&str>,
+        bypass_permissions: bool,
     ) -> Result<SessionView, AcpSessionError> {
         if !declared::is_acp(provider) {
             return Err(AcpSessionError::NotAcp(provider.to_owned()));
@@ -592,6 +664,7 @@ impl AcpSessions {
                     && init.capabilities.load_session,
             }),
             changed: Notify::new(),
+            bypass_permissions,
         });
         session.record(
             "meta",
@@ -601,6 +674,7 @@ impl AcpSessions {
                 "agent_session_id": agent_session_id,
                 "started_at": started_at,
                 "resumed": resume_agent_session.is_some(),
+                "bypass_permissions": bypass_permissions,
                 "agent": {"name": init.agent_name, "version": init.agent_version},
             }),
         );

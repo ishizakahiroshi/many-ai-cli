@@ -356,6 +356,67 @@ opencode/last
     );
     assert!(parsers::defaults(br#"{"anthropic":[{"id":7}]}"#).is_err());
 }
+/// OpenCode v2 prints every provider's models, one `provider/model` line each,
+/// with no details; v1's `opencode/<id>` lines and their JSON keep working.
+#[test]
+fn opencode_v2_model_lines_of_any_provider_are_read() {
+    let parsed = parsers::native(
+        b"synthetic-plan/model-one\nopencode/sample-model\nother.provider/deep/model-two\n\
+          synthetic-plan/model-one\nnot a model line\nhttps://example.invalid/list\n",
+        "opencode",
+    )
+    .unwrap();
+    assert_eq!(
+        parsed
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("synthetic-plan/model-one", "Model One (synthetic-plan)"),
+            ("opencode/sample-model", "Sample Model"),
+            (
+                "other.provider/deep/model-two",
+                "Deep Model Two (other.provider)"
+            ),
+        ]
+    );
+    // v1 output mixed with a v2-style line: both are kept, in order.
+    let mixed = parsers::native(
+        br#"opencode/first
+{"id":"first","name":"First Model","status":"active"}
+synthetic-plan/model-one
+"#,
+        "opencode",
+    )
+    .unwrap();
+    assert_eq!(
+        mixed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["opencode/first", "synthetic-plan/model-one"]
+    );
+}
+#[test]
+fn the_model_list_command_follows_the_installed_version() {
+    let declared = crate::profile::declared::builtin("opencode").unwrap();
+    let v1 = list_definition(&declared, Some("1.19.5")).unwrap();
+    assert_eq!(v1.args, ["models", "opencode", "--verbose"]);
+    assert_eq!(v1.refresh_args, ["--refresh"]);
+    assert_eq!(list_definition(&declared, None).unwrap().args, v1.args);
+    assert_eq!(
+        list_definition(&declared, Some("garbage")).unwrap().args,
+        v1.args
+    );
+    let v2 = list_definition(&declared, Some("opencode v2.5.1")).unwrap();
+    assert_eq!(v2.args, ["models"]);
+    assert!(v2.refresh_args.is_empty());
+    // A provider without variants is unaffected by any version text.
+    let grok = crate::profile::declared::builtin("grok").unwrap();
+    assert_eq!(
+        list_definition(&grok, Some("opencode v2.5.1"))
+            .unwrap()
+            .args,
+        ["models"]
+    );
+}
 #[test]
 fn audit_u7_b1_the_shown_list_command_is_the_one_the_hub_runs() {
     use crate::profile::{declared, registry};
@@ -385,4 +446,100 @@ fn audit_u7_b1_the_shown_list_command_is_the_one_the_hub_runs() {
         Some("synthetic-grok-override")
     );
     assert_eq!(native_command_text("grok"), shipped);
+}
+/// The native catalog runs a declared model list command, never the one of a
+/// provider that only a person drives (declared `human_only`, or ACP). The
+/// executables are synthetic files that the recording runner never starts.
+#[tokio::test]
+async fn the_native_catalog_never_runs_a_person_only_provider() {
+    use crate::hub::cli_version::{
+        CliVersionCommand, CliVersionExecutor, CliVersionFailure, CliVersionProcessOutput,
+    };
+    use crate::profile::{declared, registry};
+    use crate::proto::provider::{
+        Definition, LaunchDefinition, Layers, ModelListDefinition, ModelsDefinition,
+    };
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+    impl CliVersionExecutor for Recording {
+        fn execute(
+            &self,
+            command: CliVersionCommand,
+        ) -> CoreFuture<'_, Result<CliVersionProcessOutput, CliVersionFailure>> {
+            self.0.lock().unwrap().push(command.executable);
+            Box::pin(async {
+                Ok(CliVersionProcessOutput {
+                    output: b"synthetic-model\n".to_vec(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let installed = temp.path().join("installed");
+    let bin = temp.path().join("bin");
+    for dir in [&root, &installed, &bin] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let paths = RuntimePaths::trial(&root, 49375, &installed).unwrap();
+    let definition = |id: &str| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: id.into(),
+            ..Default::default()
+        }),
+        models: Some(ModelsDefinition {
+            list: Some(ModelListDefinition {
+                args: vec!["models".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for id in ["synthetic-person", "synthetic-acp", "synthetic-plain"] {
+        let file = if cfg!(windows) {
+            format!("{id}.exe")
+        } else {
+            id.to_owned()
+        };
+        std::fs::write(bin.join(file), b"synthetic fixture; never executed").unwrap();
+    }
+    let _registry = declared::install_test_registry(registry::Registry::build(
+        Layers {
+            embedded: Some(registry::embedded_definitions().unwrap()),
+            user: Some(vec![
+                Definition {
+                    human_only: true,
+                    ..definition("synthetic-person")
+                },
+                Definition {
+                    connection: "acp".into(),
+                    ..definition("synthetic-acp")
+                },
+                definition("synthetic-plain"),
+            ]),
+            ..Default::default()
+        },
+        &registry::default_adapters(),
+    ));
+    let recording = Arc::new(Recording::default());
+    let io = native::NativeCatalogIo {
+        paths,
+        environment: vec![format!("PATH={}", bin.display()), "PATHEXT=.EXE".into()],
+        cwd: temp.path().into(),
+        locals: Arc::new(super::super::model_cache::LocalModelCache::default()),
+        executor: recording.clone(),
+    };
+    for id in ["synthetic-person", "synthetic-acp"] {
+        assert!(io.native(id, false).await.is_err(), "{id}");
+    }
+    assert!(recording.0.lock().unwrap().is_empty());
+    let _ = io.native("synthetic-plain", true).await;
+    let runs = recording.0.lock().unwrap().clone();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("synthetic-plain"), "{runs:?}");
 }

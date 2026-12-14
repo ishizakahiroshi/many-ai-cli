@@ -229,7 +229,13 @@ impl SpawnLaunchPolicy for ConfigSpawnLaunchPolicy {
         let custom = cfg.is_custom_provider_id(&spec.provider)
             || (!crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&spec.provider.as_str())
                 && spec.provider != "shell");
-        if (custom || spec.provider == "shell") && !spec.subscription_profile_id.trim().is_empty() {
+        // An added AI CLI has profiles only when its definition names the
+        // variable for its config directory.
+        let custom_without_profiles =
+            custom && crate::profile::declared::registered_config_dir_env(&spec.provider).is_none();
+        if (custom_without_profiles || spec.provider == "shell")
+            && !spec.subscription_profile_id.trim().is_empty()
+        {
             return Err(invalid("provider does not support subscription profiles"));
         }
         let api_billing = self.check_api_billing(spec, base_environment)?;
@@ -241,11 +247,12 @@ impl SpawnLaunchPolicy for ConfigSpawnLaunchPolicy {
             (Vec::new(), None)
         } else {
             self.subscriptions
-                .launch(
+                .launch_for(
                     &cfg,
                     &spec.provider,
                     &spec.subscription_profile_id,
                     base_environment,
+                    spec.subscription_login,
                 )
                 .map_err(|error| policy_failure(PolicyFailureStage::Subscription, error))?
         };

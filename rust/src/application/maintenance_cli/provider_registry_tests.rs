@@ -703,6 +703,51 @@ async fn test_refuses_a_provider_without_headless_and_an_unknown_one() {
         .to_string();
     assert!(error.contains("was not found"), "{error}");
 }
+/// `provider test` never runs a provider that only a person drives, even one
+/// that declares a headless mode (an ACP definition may): it stops with the
+/// reason, before anything starts. Its executable does not exist, so an
+/// attempt would fail with "could not run" instead.
+#[tokio::test]
+async fn test_never_runs_a_provider_that_only_a_person_drives() {
+    let f = fixture();
+    let missing = f._temp.path().join("never-created").join("synthetic-agent");
+    crate::profile::store::FileStore::new(&f.paths)
+        .create_new(&Definition {
+            schema_version: 1,
+            id: "synthetic-agent".into(),
+            display_name: "Synthetic agent".into(),
+            connection: "acp".into(),
+            launch: Some(LaunchDefinition {
+                executable: missing.to_string_lossy().into_owned(),
+                headless: Some(HeadlessDefinition {
+                    args: vec!["-p".into()],
+                    format: "text".into(),
+                    prompt_via: "arg".into(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    f.cli_store.reload().unwrap();
+    let error = offline(&f)
+        .test(&TestArgs {
+            id: "synthetic-agent".into(),
+            prompt: "x".into(),
+            timeout_secs: 5,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(crate::profile::declared::HUMAN_ONLY_NOT_RUN),
+        "{error}"
+    );
+    assert!(
+        !error.contains("could not run") && !error.contains("could not start"),
+        "{error}"
+    );
+}
 #[tokio::test]
 async fn test_kills_a_run_that_outlives_the_timeout() {
     let f = fixture();
@@ -841,6 +886,40 @@ fn definition_file(f: &Fixture, extra: serde_json::Value) -> String {
     std::fs::write(f.cwd.join("def.json"), serde_json::to_vec(&value).unwrap()).unwrap();
     "def.json".into()
 }
+/// A definition only a person drives (`human_only`, like the Antigravity
+/// sample) has no headless mode to add and no `provider test` to run: the report
+/// points to the dashboard instead of offering either.
+#[tokio::test]
+async fn add_of_a_person_only_definition_points_to_the_dashboard() {
+    let f = fixture();
+    // An executable that exists (the add looks for it on PATH); it never runs.
+    let (command, _) = echo_tool();
+    let file = definition_file(
+        &f,
+        serde_json::json!({
+            "id": "synthetic-person",
+            "human_only": true,
+            "launch": {"executable": command},
+        }),
+    );
+    let report = online(&f)
+        .add(&AddArgs {
+            definition_file: Some(file),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        report.contains("headless: no (only a person drives it"),
+        "{report}"
+    );
+    assert!(!report.contains("--headless-arg"), "{report}");
+    assert!(!report.contains("provider test"), "{report}");
+    assert!(
+        report.contains("next: start it yourself from the dashboard"),
+        "{report}"
+    );
+}
 #[tokio::test]
 async fn add_from_a_definition_file_registers_it_and_the_flags_win() {
     let f = fixture();
@@ -928,6 +1007,38 @@ async fn add_from_a_definition_file_refuses_bad_input_without_writing() {
         .to_string();
     assert!(error.contains("not valid"), "{error}");
     assert_eq!(user_files(&f), 0);
+}
+#[tokio::test]
+async fn a_conversation_folder_without_find_steps_is_added_only_with_dir_fallback() {
+    let f = fixture();
+    // A root alone says nothing about how to find a file or what to show.
+    let bare = definition_file(
+        &f,
+        serde_json::json!({"transcript": {"root": "{home}/.synthetic-cli/brain"}}),
+    );
+    let error = offline(&f)
+        .add(&AddArgs {
+            definition_file: Some(bare),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("dir_fallback"), "{error}");
+    assert_eq!(user_files(&f), 0);
+    // Asking for the folder itself is a complete declaration.
+    let folder = definition_file(
+        &f,
+        serde_json::json!({"transcript": {"root": "{home}/.synthetic-cli/brain", "dir_fallback": true}}),
+    );
+    offline(&f)
+        .add(&AddArgs {
+            definition_file: Some(folder),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(user_files(&f), 1);
 }
 #[tokio::test]
 async fn test_prints_the_capability_list_and_checks_a_declared_conversation_folder() {

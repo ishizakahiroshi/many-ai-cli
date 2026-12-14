@@ -8,6 +8,9 @@ import * as tabs from '../src/app/session-list-tab-state.js';
 import { buildDeriveBody } from '../src/app/derive-dialog-store.js';
 import { SessionStartupStore } from '../src/app/session-startup.js';
 import { REMOTE_ATTACH_LAUNCH_EVENT, normalizeLaunchChoice, remoteAttachLaunchDetails } from '../src/app/remote-attach-profiles.js';
+import { cacheProviderDeclarations, clearProviderDeclarations } from '../src/app/provider-declarations.js';
+import { setLaunchOptionChoices } from '../src/app/spawn-confirm-store.js';
+import { customSpawnFields } from '../src/app/spawn-custom-fields.js';
 const source=(name:string)=>readFileSync(new URL('../src/app/'+name,import.meta.url),'utf8');
 const compile=(text:string)=>new Bun.Transpiler({loader:'ts'}).transformSync(text.replace(/^import[\s\S]*?;\r?$/gm,'').replace(/^export /gm,''));
 const tick=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
@@ -126,6 +129,7 @@ test('actual spawn click keeps its tab through risk wait, preference save, and n
   spawnSubscriptionRow:{hidden:true},spawnIsolateWorktree:{checked:false},spawnDelegation:{checked:false},spawnRememberApprovalSettings:{checked:true},
   mergeProviderBooleanSetting:(base:any)=>base,mergeApprovalSettings:(base:any,_provider:string,body:any)=>{assert.equal(body.client_request_id,undefined);return base;},
   saveSpawnSettings:async(value:any)=>{defaults=value;tab='during-save';},newSessionPanel:{hidden:false},setSpawnOrchestrationMode:no,
+  promptFromCaller:false,promptField:null,EMPTY_PROMPT_FIELD:null,syncPromptMemory:no,
   window:{launchDetachedPreset:(opts:any)=>{nested=opts;return Promise.resolve();}},alert:(msg:string)=>{throw Error(msg);},t:(key:string)=>key};
  runInNewContext(compile(text.slice(start,end))+'\nglobalThis.spawn=spawnSession;',ctx);await ctx.spawn();
  assert.equal(requestBody.client_request_id,'ordinary-id');assert.equal(nested.sourceTabId,'click-tab');
@@ -166,6 +170,7 @@ test('actual spawn click hands the shell remote-attach choice to its own shells 
   spawnRemoteAttachSelect:{value:'last'},normalizeLaunchChoice,remoteAttachLaunchDetails,REMOTE_ATTACH_LAUNCH_EVENT,REMOTE_LAUNCH_KEY:'remote_attach_launch',
   spawnSubscriptionRow:{hidden:true},spawnIsolateWorktree:{checked:false},spawnDelegation:{checked:false},spawnRememberApprovalSettings:{checked:true},
   mergeProviderBooleanSetting:(base:any)=>base,mergeApprovalSettings:(base:any)=>base,saveSpawnSettings:async()=>{},newSessionPanel:{hidden:false},setSpawnOrchestrationMode:no,
+  promptFromCaller:false,promptField:null,EMPTY_PROMPT_FIELD:null,syncPromptMemory:no,
   window:{launchDetachedPreset:(opts:any)=>{nested=opts;return Promise.resolve();}},alert:(msg:string)=>{throw Error(msg);},t:(key:string)=>key,showToast:no};
  runInNewContext(compile(text.slice(start,end))+'\nglobalThis.spawn=spawnSession;',ctx);await ctx.spawn();await tick();
  assert.equal(nested.presetId,'shell-2x2');assert.equal(nested.remoteAttachChoice,'last');
@@ -252,4 +257,37 @@ test('actual session_end caller keeps a completed headless card and its pane pla
  ctx.apply({type:'session_end',session_id:18,state:'completed'});
  assert.equal(headless.state,'completed');assert.deepEqual(scheduled,[17]);
  assert.deepEqual(removed,[18]);assert.deepEqual(dismissed,[18]);assert.deepEqual(ended,[18]);
+});
+
+// 画面から足した AI（モデルと考える量を起動の引数で受け取る定義）を、新しいセッションの画面から起動する。
+// 実際の spawnSession が組む起動の頼みに、入れたモデルと選んだ考える量が載り、同梱の AI 向けの欄
+// （経路・許可の段）と契約は載らない。この形の頼みを Hub が wrapper の引数へ渡す所は、Rust 側の
+// an_added_ai_gets_the_model_and_effort_the_dashboard_sends が同じ値で続けて確かめる。
+test('actual spawn click for an added AI sends the model and effort the person chose',async()=>{
+ cacheProviderDeclarations([{id:'synthetic-person',human_only:true,model_choice:{items:[],allow_custom:true}}]);
+ setLaunchOptionChoices({effort_levels:{'synthetic-person':['low','high']}});
+ try{
+  const text=launchFormSource(),start=text.indexOf('  async function spawnSession()'),end=text.indexOf('\n  }',start)+4;
+  let requestBody:any;const no=()=>{};
+  const inputs:any={'spawn-provider':{value:'synthetic-person'},'spawn-label':{value:''},'spawn-permission-mode':{value:'default'}};
+  const ctx:any={spawnLaunchSequence:0,captureSpawnTab:()=> 'click-tab',document:{getElementById:(id:string)=>inputs[id]||{value:''}},spawnCwdInput:{value:'/repos/example'},
+   spawnLaunchBlockReason:()=>'',isPathMissing:()=>false,commandMissingProviderIds:new Set(),spawnLaunchBtn:{disabled:false},spawnModelInput:{value:'synthetic-model-name'},
+   updateSpawnLaunchButton:no,getCachedSpawnModelGroups:()=>[],isModelCompatibleWithProvider:()=>{throw Error('an added AI is not checked against the built-in models');},
+   resolveRoute:()=>{throw Error('an added AI gets no route');},isCustomProviderValue:(p:string)=>p==='synthetic-person',customSpawnFields,
+   providerHasPermissionSelect:()=>false,permissionModesFor:()=>[],
+   readSpawnDefaults:()=>({}),hasProviderBooleanSetting:()=>false,spawnInitialPrompt:{value:''},selectedSubscriptionID:()=>'',
+   effortForSpawnBody:()=>{throw Error('the built-in effort path is not used');},selectedEffort:()=> 'high',claudeModelSelection:null,codexModelSelection:null,
+   spawnOrchestrationMode:false,boardHandoff:null,setBoardHandoff:no,beginTrackedSpawn:()=> 'ordinary-id',
+   apiFetch:async(_path:string,init:any)=>{requestBody=JSON.parse(init.body);return {ok:true};},saveCwdHistory:no,
+   getSpawnOpenTarget:()=> 'detached',getSpawnGridLayout:()=> '2x2',spawnDetachedPreset:{value:'shell-2x2'},
+   spawnSubscriptionRow:{hidden:true},spawnIsolateWorktree:{checked:false},spawnDelegation:{checked:false},spawnRememberApprovalSettings:{checked:true},
+   mergeProviderBooleanSetting:(base:any)=>base,mergeApprovalSettings:(base:any)=>base,saveSpawnSettings:async()=>{},newSessionPanel:{hidden:false},setSpawnOrchestrationMode:no,
+   promptFromCaller:false,promptField:null,EMPTY_PROMPT_FIELD:null,syncPromptMemory:no,
+   window:{launchDetachedPreset:()=>Promise.resolve()},alert:(msg:string)=>{throw Error(msg);},t:(key:string)=>key,showToast:no};
+  runInNewContext(compile(text.slice(start,end))+'\nglobalThis.spawn=spawnSession;',ctx);await ctx.spawn();
+  assert.equal(requestBody.provider,'synthetic-person');
+  assert.equal(requestBody.model,'synthetic-model-name');
+  assert.equal(requestBody.effort,'high');
+  for(const key of ['route','permission_mode','subscription_profile_id','sandbox','ask_for_approval','model_selection_mode'])assert.equal(key in requestBody,false,key);
+ }finally{clearProviderDeclarations();setLaunchOptionChoices({effort_levels:{}});}
 });

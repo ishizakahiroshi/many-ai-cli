@@ -892,7 +892,7 @@ async fn work_goes_under_the_plan_its_summary_names() {
         Some(&d),
         &done(
             21,
-            "Fixed the list order. 次: review 計画: docs/plan_a.md 成果: https://example.com/pull/1",
+            "Fixed the list order. 次: review 計画: docs/plan_a.md 成果: https://github.com/example/repo/pull/1",
         ),
     );
     noted(&shelf, "session/100", 1).await;
@@ -902,7 +902,7 @@ async fn work_goes_under_the_plan_its_summary_names() {
     let notes = shelf.events_of("session/100", "note");
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0]["text"], "[完了] Fixed the list order. 次: review");
-    assert_eq!(notes[0]["ref"], "https://example.com/pull/1");
+    assert_eq!(notes[0]["ref"], "https://github.com/example/repo/pull/1");
     assert_eq!(shelf.work_ids(), ["session/100"]);
     assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
     f.cancel.cancel();
@@ -1050,22 +1050,34 @@ async fn a_link_the_board_refuses_does_not_cost_the_note() {
     f.sync.session_started(&d);
     f.sync.turn_done(
         Some(&d),
-        &done(27, "Opened it. 成果: https://example.com/refused/1"),
+        &done(27, "Opened it. 成果: https://github.com/example/refused/1"),
     );
     f.sync.turn_done(
         Some(&d),
-        &done(27, "Plain link. 成果: http://example.com/pull/2"),
+        &done(
+            27,
+            "Plain link. 成果: http://github.com/example/repo/pull/2",
+        ),
     );
-    noted(&shelf, "session/100", 2).await;
+    f.sync.turn_done(
+        Some(&d),
+        &done(27, "Unknown host. 成果: https://evil.example.test/p09"),
+    );
+    noted(&shelf, "session/100", 3).await;
     let notes = shelf.events_of("session/100", "note");
-    assert_eq!(notes.len(), 2);
+    assert_eq!(notes.len(), 3);
     assert_eq!(notes[0]["text"], "[完了] Opened it.");
     assert!(notes[0].get("ref").is_none());
     assert_eq!(
         notes[1]["text"],
-        "[完了] Plain link. 成果: http://example.com/pull/2"
+        "[完了] Plain link. 成果: http://github.com/example/repo/pull/2"
     );
     assert!(notes[1].get("ref").is_none());
+    assert_eq!(
+        notes[2]["text"],
+        "[完了] Unknown host. 成果: https://evil.example.test/p09"
+    );
+    assert!(notes[2].get("ref").is_none());
     f.cancel.cancel();
 }
 
@@ -1133,8 +1145,8 @@ fn declared_plans_are_kept_as_the_board_keeps_a_reference() {
     );
     assert_eq!(plan_ref(full, root).as_deref(), Some("docs/plan_x.md"));
     assert_eq!(
-        plan_ref("https://example.com/issues/3.", root).as_deref(),
-        Some("https://example.com/issues/3")
+        plan_ref("https://github.com/example/repo/issues/3.", root).as_deref(),
+        Some("https://github.com/example/repo/issues/3")
     );
     for refused in [
         "../outside.md",
@@ -1142,26 +1154,31 @@ fn declared_plans_are_kept_as_the_board_keeps_a_reference() {
         "/etc/plan.md",
         "~/plan.md",
         "D:\\elsewhere\\plan.md",
-        "http://example.com/issues/3",
+        "http://github.com/example/repo/issues/3",
+        "https://evil.example.test/p09",
         "https://user:pw@example.com/issues/3",
         // A query or fragment can carry a secret, and the link is cut out of
         // the text before the text is masked.
-        "https://example.com/issues/3?token=abc",
-        "https://example.com/issues/3#access",
+        "https://github.com/example/repo/issues/3?token=abc",
+        "https://github.com/example/repo/issues/3#access",
         "docs//plan.md",
     ] {
         assert_eq!(plan_ref(refused, root), None, "{refused}");
     }
     // A URL holding something `mask_secrets` hides is not sent as a link, and the
     // outcome stays in the (masked) note text instead.
-    let secret_url = format!("https://example.com/pull/{}{}", "ghp_", "a".repeat(24));
+    let secret_url = format!(
+        "https://github.com/example/repo/pull/{}{}",
+        "ghp_",
+        "a".repeat(24)
+    );
     assert_eq!(plan_ref(&secret_url, root), None);
     let found = tails(&format!("Done. 成果: {secret_url}"), root);
     assert_eq!(found.outcome, None);
     assert!(found.rest.contains("成果"), "{}", found.rest);
     // A link cut short with an ellipsis ("…") is not a link: it would open a page
     // that does not exist. It stays in the note text too.
-    let cut = "https://example.com/commit/a57f7…";
+    let cut = "https://github.com/example/repo/commit/a57f7…";
     assert_eq!(plan_ref(cut, root), None);
     let found = tails(&format!("Done. 成果: {cut}"), root);
     assert_eq!(found.outcome, None);

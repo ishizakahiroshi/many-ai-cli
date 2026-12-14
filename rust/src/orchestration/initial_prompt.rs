@@ -407,6 +407,15 @@ impl InitialPromptDriver {
                     .confirm(engine, binding, &signals, &marker, attempt - 1, cancel)
                     .await;
             }
+            // Audit K14: an approval on the screen (a folder-trust question at
+            // startup, recorded or not) would take this Enter as its answer.
+            // Stop and tell the conductor and board instead of typing into it.
+            // The write checks again under the lock in case one appears now.
+            if engine.approval_input_block(binding).is_some() {
+                return Ok(InitialPromptOutcome::Failed {
+                    detail: APPROVAL_BLOCKED_DETAIL.into(),
+                });
+            }
             let receipt = engine
                 .submit(
                     binding,
@@ -420,6 +429,11 @@ impl InitialPromptDriver {
                 .await;
             match input_result(receipt, cancel)? {
                 WriteResult::Deferred => return Ok(InitialPromptOutcome::Deferred),
+                WriteResult::Unconfirmed(detail) if detail == INPUT_BLOCKED_BY_APPROVAL => {
+                    return Ok(InitialPromptOutcome::Failed {
+                        detail: APPROVAL_BLOCKED_DETAIL.into(),
+                    });
+                }
                 WriteResult::Unconfirmed(detail) => {
                     return Ok(InitialPromptOutcome::TransportUnconfirmed { detail });
                 }
@@ -569,7 +583,9 @@ impl InitialPromptDriver {
                 }
             }
             let (details, _) = observation(engine, binding, cancel)?;
-            if details.approval.record.is_some() {
+            // An approval after the echo (recorded or only on the screen, N03)
+            // means the child took the prompt; the Enter would answer it.
+            if details.approval.record.is_some() || engine.approval_input_block(binding).is_some() {
                 return Ok(InitialPromptOutcome::Delivered {
                     evidence: DeliveryEvidence::ApprovalObservedAfterEcho,
                     attempts,
@@ -588,6 +604,15 @@ impl InitialPromptDriver {
                 )
                 .await;
             match input_result(receipt, cancel)? {
+                // The approval appeared between the look above and the write,
+                // which then refused the Enter under the lock.
+                WriteResult::Unconfirmed(detail) if detail == INPUT_BLOCKED_BY_APPROVAL => {
+                    return Ok(InitialPromptOutcome::Delivered {
+                        evidence: DeliveryEvidence::ApprovalObservedAfterEcho,
+                        attempts,
+                        composer_enter_retried: retried,
+                    });
+                }
                 WriteResult::Deferred | WriteResult::Unconfirmed(_) => {
                     return Ok(InitialPromptOutcome::Delivered {
                         evidence: DeliveryEvidence::EchoObservedSubmitUnconfirmed,
@@ -650,6 +675,8 @@ async fn pause(duration: Duration, cancel: &TaskCancellation) -> Result<(), Sess
         _ = tokio::time::sleep(duration.max(Duration::from_millis(1))) => Ok(()),
     }
 }
+/// Audit K14: the first instruction is not typed into an approval.
+const APPROVAL_BLOCKED_DETAIL: &str = "child is showing an approval prompt (such as whether to trust its working folder), so the Hub did not type the initial prompt: its Enter would have answered that prompt. The initial prompt was NOT delivered. Ask the user to open the child session and answer the prompt, then send the instructions again with orchestrate send";
 enum ComposerReady {
     Ready,
     Blocked(String),

@@ -133,6 +133,21 @@ impl SubscriptionService {
             path,
         }))
     }
+    /// Names (never values) of the safety settings this profile lacks; with
+    /// `apply`, copies them from the default settings after the person agreed.
+    pub fn policy(&self, provider: &str, raw: &str, apply: bool) -> Result<Value, ServiceError> {
+        let provider = provider.trim();
+        let resolved = self
+            .resolve(provider, raw)?
+            .ok_or_else(|| ServiceError::bad("subscription id is required"))?;
+        let names = self
+            .launcher
+            .policy_settings(provider, &resolved.profile, &self.environment, apply)
+            .map_err(|error| {
+                ServiceError::new(500, "policy_error", format!("safety settings: {error}"))
+            })?;
+        Ok(json!({"ok":true,"applied":apply,"settings":names}))
+    }
     pub fn list(&self) -> Result<Value, ServiceError> {
         let cfg = self.config.snapshot().map_err(save_error)?.config;
         Ok(
@@ -141,27 +156,60 @@ impl SubscriptionService {
     }
     fn provider_list(&self, cfg: &Config) -> Vec<Value> {
         let mut providers: Vec<String> = cli::PROVIDERS.iter().map(|v| (*v).into()).collect();
-        providers.extend(
-            cfg.subscriptions
-                .keys()
-                .filter(|v| !cli::PROVIDERS.contains(&v.as_str()))
-                .cloned(),
-        );
-        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}let mut seen=BTreeSet::new();let mut entries=vec![];
+        // An AI CLI the person added appears once its definition names the
+        // variable for its config directory.
+        for definition in crate::profile::declared::declared_all() {
+            if !providers.contains(&definition.id)
+                && crate::profile::declared::registered_config_dir_env(&definition.id).is_some()
+            {
+                providers.push(definition.id);
+            }
+        }
+        let known: Vec<String> = cfg
+            .subscriptions
+            .keys()
+            .filter(|v| !providers.contains(v))
+            .cloned()
+            .collect();
+        providers.extend(known);
+        providers.into_iter().map(|provider|{let env=cli::env_key(&provider);let withhold=env.is_some()&&crate::profile::declared::builtin_withholds(&provider);let mut section=json!({"provider":provider,"supported":env.is_some(),"profiles":[]});if let Some(env)=env{section["env_var"]=env.into();}
+   if withhold{section["withhold_supported"]=true.into();}
+   // An added AI CLI: the screen says the risk of several accounts is the person's, and has no status check.
+   if crate::profile::declared::registered_config_dir_env(&provider).is_some(){section["registered"]=true.into();}
+   let mut seen=BTreeSet::new();let mut entries=vec![];
    for profile in cfg.subscriptions.get(&provider).into_iter().flatten(){let id=config::normalize_subscription_id(&profile.id);let mut row=json!({"provider":provider,"id":id,"enabled":profile.is_enabled(),"exists":false});if !profile.name.is_empty(){row["name"]=profile.name.clone().into();}
    if !profile.plan.is_empty(){row["plan"]=profile.plan.clone().into();}
    if let Some(browser_use)=profile.browser_use{row["browser_use"]=(if browser_use{"yes"}else{"no"}).into();}
+   // 渡さないに対応する provider の契約と、手で書かれて渡さないになっている契約だけに出す（画面で外せるように）。
+   if withhold||profile.withholds_user_context(){row["withhold_user_context"]=profile.withholds_user_context().into();}
     let issue=if let Err(error)=config::validate_subscription_provider(&provider){Some(error.to_string())}else if let Err(error)=config::validate_subscription_id(&id){row["id"]=profile.id.clone().into();Some(error.to_string())}else if !seen.insert(id.clone()){Some(format!("duplicate profile id {}",crate::proto::go_quote::quote(&id)))}else{match config::resolve_subscription_profile_dir(&self.paths,&provider,profile,Some(&self.home)){Ok(path)=>{row["profile_dir"]=path.to_string_lossy().into_owned().into();row["exists"]=path.is_dir().into();None},Err(error)=>Some(error.to_string())}};
-    if let Some(issue)=issue{row["issue"]=issue.into();}entries.push(row);
+    if let Some(issue)=issue{row["issue"]=issue.into();}else if cli::env_key(&provider).is_some()&&let Ok(missing)=self.launcher.policy_settings(&provider,profile,&self.environment,false)&&!missing.is_empty(){row["policy_missing"]=missing.into();}entries.push(row);
    }self.usage.mark_same_account(&provider,&mut entries);section["profiles"]=entries.into();section}).collect()
     }
     pub fn add(&self, provider: &str, raw_id: &str, name: &str) -> Result<Value, ServiceError> {
+        self.add_with(provider, raw_id, name, None)
+    }
+    /// [`Self::add`] with the "withhold the person's own skills and global
+    /// instructions" choice. Without one, a provider that declares how to
+    /// withhold them gets a profile that does (the person's decision for new
+    /// profiles); any other provider's profile is left unset (they are passed).
+    pub fn add_with(
+        &self,
+        provider: &str,
+        raw_id: &str,
+        name: &str,
+        withhold: Option<bool>,
+    ) -> Result<Value, ServiceError> {
         let provider = provider.trim();
         if cli::env_key(provider).is_none() {
             return Err(ServiceError::bad(
                 "provider does not support subscription profiles",
             ));
         }
+        let withhold = match withhold {
+            None => crate::profile::declared::builtin_withholds(provider).then_some(true),
+            choice => withhold_value(provider, choice)?,
+        };
         let name = display_name(name);
         let reserved = loop {
             let mut snapshot = self.config.snapshot().map_err(save_error)?;
@@ -200,6 +248,7 @@ impl SubscriptionService {
                     &self.paths.resource(Resource::Subscriptions).join(provider),
                     &used,
                 ),
+                withhold_user_context: withhold,
                 ..Default::default()
             };
             config::resolve_subscription_profile_dir(
@@ -224,49 +273,32 @@ impl SubscriptionService {
                 Err(error) => return Err(save_error(error)),
             }
         };
-        // A policy that needs provisioning is a usable registration: the
-        // person needs its stable directory to install the local policy.
-        // Every launch checks the policy again before returning a child env.
-        let setup =
-            match self
-                .launcher
-                .seed_existing_profile(provider, &reserved, &self.environment)
-            {
-                Ok(_) => None,
-                Err(error)
-                    if error
-                        .get_ref()
-                        .and_then(|e| e.downcast_ref::<crate::profile::seed::SeedError>())
-                        == Some(&crate::profile::seed::SeedError::LocalPolicyRequired) =>
-                {
-                    Some(error.to_string())
-                }
-                Err(error) => {
-                    self.rollback_add(provider, &reserved);
-                    return Err(ServiceError::new(
-                        500,
-                        "profile_dir_error",
-                        format!("create profile dir: {error}"),
-                    ));
-                }
-            };
+        // A missing safety setting still leaves a usable registration: `list`
+        // reports it and the person can copy it from the screen.
+        match self
+            .launcher
+            .seed_existing_profile(provider, &reserved, &self.environment)
+        {
+            Ok(_) => {}
+            Err(error)
+                if error
+                    .get_ref()
+                    .and_then(|e| e.downcast_ref::<crate::profile::seed::SeedError>())
+                    == Some(&crate::profile::seed::SeedError::LocalPolicyRequired) => {}
+            Err(error) => {
+                self.rollback_add(provider, &reserved);
+                return Err(ServiceError::new(
+                    500,
+                    "profile_dir_error",
+                    format!("create profile dir: {error}"),
+                ));
+            }
+        }
         if let Err(error) = self.persist_current() {
             self.rollback_add(provider, &reserved);
             return Err(error);
         }
-        let mut list = self.list()?;
-        if let Some(reason) = setup
-            && let Some(row) = list["providers"]
-                .as_array_mut()
-                .into_iter()
-                .flatten()
-                .find(|group| group["provider"] == provider)
-                .and_then(|group| group["profiles"].as_array_mut())
-                .and_then(|rows| rows.iter_mut().find(|row| row["id"] == reserved.id))
-        {
-            row["issue"] = reason.into();
-        }
-        Ok(list)
+        self.list()
     }
     fn rollback_add(&self, provider: &str, reserved: &SubscriptionProfile) {
         loop {
@@ -315,6 +347,7 @@ impl SubscriptionService {
         name: Option<&str>,
         enabled: Option<bool>,
         browser_use: Option<&str>,
+        withhold: Option<bool>,
     ) -> Result<Value, ServiceError> {
         let provider = provider.trim();
         let id = config::normalize_subscription_id(raw);
@@ -326,6 +359,11 @@ impl SubscriptionService {
             Some("no") => Some(Some(false)),
             Some("unknown") => Some(None),
             Some(_) => return Err(ServiceError::bad("browser_use must be yes, no or unknown")),
+        };
+        // 変えた値は、その契約の次の起動で効く（CLI が持ち続けている物は起動のときに止め直す）。
+        let withhold = match withhold {
+            None => None,
+            choice => Some(withhold_value(provider, choice)?),
         };
         loop {
             let mut snapshot = self.config.snapshot().map_err(save_error)?;
@@ -348,6 +386,9 @@ impl SubscriptionService {
             }
             if let Some(browser_use) = browser_use {
                 profile.browser_use = browser_use;
+            }
+            if let Some(withhold) = withhold {
+                profile.withhold_user_context = withhold;
             }
             match self
                 .config
@@ -621,12 +662,42 @@ impl SubscriptionService {
                 self.usage.set_account(provider, &resolved.id, None);
                 Ok(json!({"ok":true,"session_id":binding.session.0}))
             }
-            _ => Err(ServiceError::new(
-                500,
-                "spawn_error",
-                "login session spawn error: wrapper did not register",
-            )),
+            outcome => {
+                // Say which way it failed. Folding every outcome into one
+                // sentence hid the real reason from the person who clicked.
+                let reason = match outcome {
+                    SpawnWaitOutcome::Failed(reason) if !reason.trim().is_empty() => {
+                        format!("launch failed: {}", reason.trim())
+                    }
+                    SpawnWaitOutcome::Failed(_) => "launch failed (no reason reported)".into(),
+                    SpawnWaitOutcome::TimedOut => {
+                        "wrapper did not register within 20 seconds".into()
+                    }
+                    SpawnWaitOutcome::WaiterCancelled => "request was cancelled".into(),
+                    SpawnWaitOutcome::HubStopped => "Hub is shutting down".into(),
+                    SpawnWaitOutcome::Registered(_) => "unexpected registration".into(),
+                };
+                Err(ServiceError::new(
+                    500,
+                    "spawn_error",
+                    format!("login session spawn error: {reason}"),
+                ))
+            }
         }
+    }
+}
+/// The stored value of a "withhold the person's own skills and global
+/// instructions" choice: withholding only where the provider declares how
+/// (any other profile would then not launch), and an explicit "pass them" only
+/// where it differs from leaving the value unset.
+fn withhold_value(provider: &str, choice: Option<bool>) -> Result<Option<bool>, ServiceError> {
+    let supported = crate::profile::declared::builtin_withholds(provider);
+    match choice {
+        Some(true) if !supported => Err(ServiceError::bad(
+            "this provider cannot launch without your own skills and global instructions",
+        )),
+        Some(value) if supported => Ok(Some(value)),
+        _ => Ok(None),
     }
 }
 fn save_error(error: ConfigError) -> ServiceError {

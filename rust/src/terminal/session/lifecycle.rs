@@ -74,6 +74,16 @@ impl SessionEngine {
         connection: WrapperConnectionId,
         now: Timestamp,
     ) -> Result<Registration, SessionError> {
+        // A terminal provider declared `human_only` starts only from the
+        // signed-in dashboard, whose start issues the one-use proof for that
+        // provider. A terminal that runs `many-ai-cli wrap` directly has none.
+        if request.spawn_proof.is_none()
+            && crate::profile::declared::is_human_only_terminal(&request.message.provider)
+        {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::HUMAN_ONLY_DASHBOARD.into(),
+            ));
+        }
         // Like Go registration, resolve the initial branch before publishing the
         // card, without holding the session-state or admission locks.
         let branch = (self.options.branch_lookup)(request.message.cwd.clone()).await;
@@ -286,6 +296,13 @@ impl SessionEngine {
             } else {
                 (String::new(), String::new())
             };
+        // The profile moved the provider's data folder for this session; its
+        // history is read from there (the variable and folder, never a credential).
+        let (profile_env, profile_dir) = if subscription_id.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (self.options.subscription_dir)(&m.provider, &subscription_id).unwrap_or_default()
+        };
         let start = SessionStart {
             live_session_id: binding.session,
             provider: m.provider.clone(),
@@ -397,6 +414,8 @@ impl SessionEngine {
                 claude_dir: m.claude_dir.clone(),
                 grok_home: m.grok_home.clone(),
                 agent_session_id: m.agent_session_id.clone(),
+                profile_env,
+                profile_dir,
                 ..Default::default()
             },
             transcript_offset: 0,
@@ -429,7 +448,7 @@ impl SessionEngine {
             output_generation: 0,
             usage_probe: m.usage_probe,
             subscription_login: m.subscription_login,
-            native_tail: String::new(),
+            native_scan_pending: false,
             native_prompt_visible: false,
             pending_shell: None,
             usage: None,

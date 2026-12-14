@@ -37,6 +37,7 @@ import {
   loadProviderBackups,
   loadProviderDetail,
   loadProviderHistory,
+  expectedProviderRevision,
   loadProviderRecovery,
   loadProviderRevisionDiff,
   loadProviderSummaries,
@@ -120,6 +121,7 @@ function initProviderManager(): void {
   const idInput = document.getElementById('provider-enrollment-id') as HTMLInputElement | null;
   const labelInput = document.getElementById('provider-enrollment-label') as HTMLInputElement | null;
   const executableInput = document.getElementById('provider-enrollment-executable') as HTMLInputElement | null;
+  const configDirEnvInput = document.getElementById('provider-enrollment-config-dir-env') as HTMLInputElement | null;
   const iconPreview = document.getElementById('provider-enrollment-icon-preview') as HTMLElement | null;
   const iconTextInput = document.getElementById('provider-enrollment-icon-text') as HTMLInputElement | null;
   const iconColorInput = document.getElementById('provider-enrollment-icon-color') as HTMLInputElement | null;
@@ -149,7 +151,7 @@ function initProviderManager(): void {
   const historyResetButton = document.getElementById('provider-history-reset') as HTMLButtonElement | null;
   const historyRevisionsList = document.getElementById('provider-history-revisions');
   const historyBackupsList = document.getElementById('provider-history-backups');
-  if (!list || !addButton || !status || !overlay || !form || !title || !idInput || !labelInput || !executableInput
+  if (!list || !addButton || !status || !overlay || !form || !title || !idInput || !labelInput || !executableInput || !configDirEnvInput
     || !iconPreview || !iconTextInput || !iconColorInput || !iconResetButton
     || !iconImagePickButton || !iconImageRemoveButton || !iconImageFileInput || !iconImageNote
     || !updateEnabledInput || !updateVersionArgsInput || !updateExecutableInput || !updateArgsInput || !updateTimeoutInput || !updateLoginNote || !updateArgsRequiredNote || !updateStatusNote
@@ -356,11 +358,17 @@ function initProviderManager(): void {
       return { ok: false, message: tx('settings_ai_providers_icon_text_invalid', 'Icon letters must be 1 or 2 characters.') };
     }
     const iconForm = { icon_text: iconText, color: iconColorChosen ? iconColorInput.value.toUpperCase() : '' };
+    // The variable that moves this AI CLI's config folder: with it, the AI CLI
+    // can have several accounts under Subscriptions. The field wins over the
+    // advanced JSON, and an empty field removes it.
+    const configDirEnv = configDirEnvInput.value.trim();
+    const baseLaunch: Record<string, unknown> = executable ? { executable } : {};
+    if (configDirEnv) baseLaunch.config_dir_env = configDirEnv;
     const base: Record<string, unknown> = {
       schema_version: 1,
       id: idInput.value.trim(),
       display_name: labelInput.value.trim(),
-      launch: executable ? { executable } : {},
+      launch: baseLaunch,
       update: updateResult.update,
     };
     const advancedRaw = advancedInput.value.trim();
@@ -382,7 +390,7 @@ function initProviderManager(): void {
     const parsedLaunch = (parsedObject.launch && typeof parsedObject.launch === 'object' && !Array.isArray(parsedObject.launch))
       ? parsedObject.launch as Record<string, unknown>
       : {};
-    const baseLaunch = base.launch as Record<string, unknown>;
+    if (!configDirEnv) delete parsedLaunch.config_dir_env;
     const parsedUpdate = (parsedObject.update && typeof parsedObject.update === 'object' && !Array.isArray(parsedObject.update))
       ? parsedObject.update as Record<string, unknown>
       : {};
@@ -431,6 +439,9 @@ function initProviderManager(): void {
     labelInput.value = value?.display_name || '';
     executableInput.value = '';
     executableInput.required = true;
+    // A built-in keeps the folder variable it ships with, so its field is read-only.
+    configDirEnvInput.value = '';
+    configDirEnvInput.disabled = isBuiltin;
     setIconImageState(!!value?.icon_image_version);
     setIconFields();
     applyUpdateFormValues(providerUpdateFormValuesFromUpdate(undefined));
@@ -662,13 +673,14 @@ function initProviderManager(): void {
     executableInput.value = typeof launch.executable === 'string' ? launch.executable : '';
     const candidates = Array.isArray(launch.executable_candidates) ? launch.executable_candidates : [];
     executableInput.required = !(isBuiltin && !executableInput.value && candidates.length > 0);
+    configDirEnvInput.value = typeof launch.config_dir_env === 'string' ? launch.config_dir_env : '';
     setIconFields(definition.presentation);
     applyUpdateFormValues(providerUpdateFormValuesFromUpdate(definition.update));
     renderUpdateStatus(definition.update, isBuiltin, definition.field_origins);
     advancedInput.value = definitionForAdvancedPreview(definition);
     editing = {
       id: provider.id,
-      revision: isBuiltin ? (definition.effective_source?.revision || '') : detail.revision,
+      revision: expectedProviderRevision(provider.id, detail),
       isBuiltin,
       pending: false,
     };
@@ -697,6 +709,7 @@ function initProviderManager(): void {
     idInput.value = draft.id;
     labelInput.value = `${draft.displayName}${tx('settings_ai_providers_copy_suffix', ' (copy)')}`;
     executableInput.value = typeof launch.executable === 'string' ? launch.executable : '';
+    configDirEnvInput.value = typeof launch.config_dir_env === 'string' ? launch.config_dir_env : '';
     // A duplicate always starts as a custom (non-builtin) provider, so
     // renderUpdateStatus's default/changed note stays hidden here — only the
     // login-required note (read from the source's update block) applies.

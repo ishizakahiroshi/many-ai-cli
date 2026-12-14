@@ -106,7 +106,17 @@ pub async fn live_checks(
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from);
-        out.push(match transcript_folder(root, home.as_deref(), &env) {
+        // A shared file falls back to `file_fallback` when a variable it names is unset.
+        let fallback = def
+            .transcript
+            .as_ref()
+            .filter(|t| t.root.is_empty())
+            .map(|t| t.file_fallback.as_str())
+            .filter(|p| !p.is_empty());
+        let folder = transcript_folder(root, home.as_deref(), &env).or_else(|| {
+            fallback.and_then(|pattern| transcript_folder(pattern, home.as_deref(), &env))
+        });
+        out.push(match folder {
             None => checked(
                 "transcript",
                 false,
@@ -134,12 +144,21 @@ pub async fn live_checks(
             }
         });
     }
-    if let (Some(launch), Some(list)) = (
+    let list = def
+        .models
+        .as_ref()
+        .and_then(|m| m.list.as_ref())
+        .filter(|l| !l.args.is_empty());
+    if list.is_some() && crate::profile::declared::human_only_reason(def).is_some() {
+        // Only a person starts this provider: its model list command is not run.
+        out.push(checked(
+            "models",
+            false,
+            crate::profile::declared::HUMAN_ONLY_NOT_RUN.into(),
+        ));
+    } else if let (Some(launch), Some(list)) = (
         def.launch.as_ref().filter(|l| !l.executable.is_empty()),
-        def.models
-            .as_ref()
-            .and_then(|m| m.list.as_ref())
-            .filter(|l| !l.args.is_empty()),
+        list,
     ) {
         let seconds = u64::try_from(list.timeout_seconds)
             .ok()
@@ -232,6 +251,53 @@ mod tests {
         assert!(transcript_folder("{env:MISSING}/x", Some(home_path), &env).is_none());
         assert!(transcript_folder("{home}/a", None, &env).is_none());
         assert!(transcript_folder("relative/a", Some(home_path), &env).is_none());
+    }
+
+    /// `provider test` tries a declared model list command, except for a
+    /// provider that only a person drives: its line says it was not run. The
+    /// executable here is a path that does not exist, so an attempt to start
+    /// it shows as "could not start".
+    #[tokio::test]
+    async fn the_model_list_of_a_person_only_provider_is_not_run() {
+        use crate::proto::provider::{LaunchDefinition, ModelListDefinition, ModelsDefinition};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        let installed = temp.path().join("installed");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        let paths = RuntimePaths::trial(&root, 49374, &installed).unwrap();
+        let missing = temp.path().join("never-created").join("synthetic-cli");
+        let def = |human_only: bool, connection: &str| Definition {
+            id: "synthetic-cli".into(),
+            human_only,
+            connection: connection.into(),
+            launch: Some(LaunchDefinition {
+                executable: missing.to_string_lossy().into_owned(),
+                ..Default::default()
+            }),
+            models: Some(ModelsDefinition {
+                list: Some(ModelListDefinition {
+                    args: vec!["models".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        async fn models(def: &Definition, paths: &RuntimePaths, cwd: &Path) -> CapabilityLine {
+            live_checks(def, paths, &["PATH=".to_owned()], cwd)
+                .await
+                .into_iter()
+                .find(|l| l.key == "models")
+                .unwrap()
+        }
+        for person in [def(true, ""), def(false, "acp")] {
+            let line = models(&person, &paths, temp.path()).await;
+            assert_eq!(line.state, UNAVAILABLE);
+            assert_eq!(line.detail, crate::profile::declared::HUMAN_ONLY_NOT_RUN);
+        }
+        let plain = models(&def(false, ""), &paths, temp.path()).await;
+        assert!(plain.detail.contains("could not start"), "{}", plain.detail);
     }
 
     #[test]

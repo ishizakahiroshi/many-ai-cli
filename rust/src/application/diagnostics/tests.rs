@@ -48,6 +48,9 @@ impl DiagnosticIo for FakeIo {
     fn look_path(&self, name: &str) -> io::Result<String> {
         if name == "codex" {
             Ok("synthetic-codex".into())
+        } else if let Some(rest) = name.strip_prefix("synthetic-") {
+            // A registered provider of a test (never executed: `command` only records).
+            Ok(format!("resolved-{rest}"))
         } else {
             Err(io::Error::new(io::ErrorKind::NotFound, "synthetic absent"))
         }
@@ -292,6 +295,64 @@ fn approval_rules_check_names_live_targets_without_the_rules_only_while_the_hub_
     assert_eq!(checks[0].level, "OK");
     cfg.approval.enabled = false;
     assert!(supplemental::approval_instructions(&f.doctor, &cfg).is_empty());
+}
+/// Only a person starts a provider that only a person drives: the doctor
+/// reports a `human_only` terminal provider and an ACP one as found on PATH,
+/// without running either for its version. An ordinary registered provider is
+/// still run with `--version`.
+#[tokio::test]
+async fn a_person_only_provider_is_found_on_path_but_never_run() {
+    use crate::proto::provider::{Definition, LaunchDefinition, Layers};
+    let definition = |id: &str| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: format!("{id}-bin"),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let person = Definition {
+        human_only: true,
+        ..definition("synthetic-person")
+    };
+    let acp = Definition {
+        connection: "acp".into(),
+        ..definition("synthetic-acp")
+    };
+    let _guard =
+        crate::profile::declared::install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+                user: Some(vec![person, acp, definition("synthetic-plain")]),
+                ..Default::default()
+            },
+            &crate::profile::registry::default_adapters(),
+        ));
+    let f = fixture();
+    let check = f.doctor.providers(&Cancellation::default()).await;
+    assert_eq!(check.level, "OK");
+    for found in [
+        "synthetic-person",
+        "synthetic-acp",
+        "synthetic-plain (synthetic v1)",
+    ] {
+        assert!(check.message.contains(found), "{found}: {}", check.message);
+    }
+    let run: Vec<String> =
+        f.io.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(exe, _, _)| exe.clone())
+            .collect();
+    assert!(run.contains(&"resolved-plain-bin".to_owned()), "{run:?}");
+    assert!(
+        !run.iter()
+            .any(|exe| exe == "resolved-person-bin" || exe == "resolved-acp-bin"),
+        "{run:?}"
+    );
 }
 #[tokio::test]
 async fn cancellation_propagates_without_launching_new_work() {

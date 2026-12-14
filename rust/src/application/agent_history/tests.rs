@@ -59,12 +59,15 @@ struct Fixture {
     _root: tempfile::TempDir,
 }
 fn fixture() -> Fixture {
+    fixture_with(|_| EngineOptions::default())
+}
+fn fixture_with(options: impl FnOnce(&RuntimePaths) -> EngineOptions) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("trial");
     std::fs::create_dir(&runtime).unwrap();
     let paths = RuntimePaths::trial(&runtime, 49331, &root.path().join("installed")).unwrap();
     let core = Arc::new(SessionEngine::new(
-        EngineOptions::default(),
+        options(&paths),
         Arc::new(SessionJournal::new(
             paths.clone(),
             None,
@@ -97,6 +100,15 @@ fn now() -> Timestamp {
     Timestamp::from_unix(1791158400, 0).unwrap()
 }
 async fn register(f: &Fixture, provider: &str, pid: i64, agent_id: &str) -> SessionBinding {
+    register_with(f, provider, pid, agent_id, "").await
+}
+async fn register_with(
+    f: &Fixture,
+    provider: &str,
+    pid: i64,
+    agent_id: &str,
+    subscription_id: &str,
+) -> SessionBinding {
     f.core
         .register(
             RegisterRequest {
@@ -112,6 +124,7 @@ async fn register(f: &Fixture, provider: &str, pid: i64, agent_id: &str) -> Sess
                         .into_owned(),
                     home_dir: f.paths.root().join("actor").to_string_lossy().into_owned(),
                     agent_session_id: agent_id.into(),
+                    subscription_id: subscription_id.into(),
                     cols: 100,
                     rows: 30,
                     ..Default::default()
@@ -658,9 +671,12 @@ fn declared_command_code_and_opencode_lookups_equal_the_hand_written_ones() {
         provider: "opencode".into(),
         ..base.clone()
     };
+    // The hand-written lookup knew only the default folder: no profile and no
+    // XDG_DATA_HOME, whatever the machine running the test has set.
+    let declared_op = declared::declaration("opencode").unwrap();
     let check_op = |identity: &TranscriptSessionIdentity| {
         assert!(same_location(
-            &discovery::location(&f.paths, identity),
+            &declared::location_with(&f.paths, identity, &declared_op, &|_| None),
             &discovery::legacy::opencode_location(&f.paths, identity)
         ));
     };
@@ -672,6 +688,587 @@ fn declared_command_code_and_opencode_lookups_equal_the_hand_written_ones() {
     write(&home.join(".local/share/opencode/opencode.db"), "x");
     check_op(&op);
     assert!(discovery::structured_path(&f.paths, &op).is_none());
+}
+
+fn opencode_identity(home: &Path) -> TranscriptSessionIdentity {
+    TranscriptSessionIdentity {
+        provider: "opencode".into(),
+        cwd: "synthetic/workspace".into(),
+        home_dir: home.to_string_lossy().into_owned(),
+        started_at: "2026-10-05T00:00:00Z".into(),
+        ..Default::default()
+    }
+}
+/// The start of `opencode_identity` in Unix milliseconds.
+fn opencode_start() -> i64 {
+    crate::proto::time::parse_rfc3339("2026-10-05T00:00:00Z")
+        .unwrap()
+        .unix_seconds()
+        * 1000
+}
+/// A synthetic OpenCode store with the v1 tables, the v2 tables, or both (a
+/// store v2 migrated in place), holding only the columns the reader uses.
+fn opencode_store(path: &Path, v1: bool, v2: bool) -> rusqlite::Connection {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = rusqlite::Connection::open(path).unwrap();
+    if v1 {
+        c.execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL, \
+             title TEXT, time_created INTEGER NOT NULL);\
+             CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, \
+             time_created INTEGER NOT NULL, data TEXT NOT NULL);\
+             CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, \
+             session_id TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+    if v2 {
+        c.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, \
+             fork_session_id TEXT, directory TEXT NOT NULL, title TEXT, \
+             time_created INTEGER NOT NULL);\
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, \
+             type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, \
+             data TEXT NOT NULL);\
+             CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, \
+             ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, \
+             time_created INTEGER NOT NULL, data TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+    c
+}
+fn v2_session(c: &rusqlite::Connection, id: &str, parent: Option<&str>, dir: &str, at: i64) {
+    c.execute(
+        "INSERT INTO session_v2(id, parent_id, directory, title, time_created) VALUES(?1,?2,?3,'t',?4)",
+        rusqlite::params![id, parent, dir, at],
+    )
+    .unwrap();
+}
+fn v2_message(
+    c: &rusqlite::Connection,
+    id: &str,
+    session: &str,
+    kind: &str,
+    seq: i64,
+    at: i64,
+    data: &str,
+) {
+    c.execute(
+        "INSERT INTO session_message(id, session_id, type, seq, time_created, data) VALUES(?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![id, session, kind, seq, at, data],
+    )
+    .unwrap();
+}
+fn v2_part(
+    c: &rusqlite::Connection,
+    message: &str,
+    session: &str,
+    ordinal: i64,
+    kind: &str,
+    data: &str,
+) {
+    c.execute(
+        "INSERT INTO session_part(message_id, session_id, ordinal, type, time_created, data) VALUES(?1,?2,?3,?4,0,?5)",
+        rusqlite::params![message, session, ordinal, kind, data],
+    )
+    .unwrap();
+}
+fn v1_conversation(
+    c: &rusqlite::Connection,
+    session: &str,
+    dir: &str,
+    at: i64,
+    prompt: &str,
+    answer: &str,
+) {
+    c.execute(
+        "INSERT INTO session(id, parent_id, directory, title, time_created) VALUES(?1,NULL,?2,'t',?3)",
+        rusqlite::params![session, dir, at],
+    )
+    .unwrap();
+    for (id, role, offset) in [
+        ("msg_a", "user", 0),
+        ("msg_b", "assistant", 1_000),
+        ("msg_s", "system", 2_000),
+    ] {
+        let id = format!("{id}_{session}");
+        c.execute(
+            "INSERT INTO message(id, session_id, time_created, data) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![
+                id,
+                session,
+                at + offset,
+                format!(
+                    r#"{{"role":"{role}","time":{{"created":{}}}}}"#,
+                    at + offset
+                )
+            ],
+        )
+        .unwrap();
+    }
+    for (id, message, offset, data) in [
+        (
+            "prt_1",
+            "msg_a",
+            0,
+            format!(r#"{{"type":"text","text":"{prompt}"}}"#),
+        ),
+        (
+            "prt_2",
+            "msg_a",
+            1,
+            r#"{"type":"text","text":"PRIVATE_SYNTHETIC","synthetic":true}"#.to_owned(),
+        ),
+        (
+            "prt_3",
+            "msg_b",
+            2,
+            r#"{"type":"reasoning","text":"PRIVATE_REASONING"}"#.to_owned(),
+        ),
+        (
+            "prt_4",
+            "msg_b",
+            3,
+            format!(r#"{{"type":"text","text":"{answer}"}}"#),
+        ),
+        ("prt_5", "msg_b", 4, "{broken".to_owned()),
+        (
+            "prt_6",
+            "msg_s",
+            5,
+            r#"{"type":"text","text":"PRIVATE_SYSTEM"}"#.to_owned(),
+        ),
+    ] {
+        c.execute(
+            "INSERT INTO part(id, message_id, session_id, time_created, data) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![format!("{id}_{session}"), format!("{message}_{session}"), session, at + offset, data],
+        )
+        .unwrap();
+    }
+}
+fn texts(
+    messages: &[crate::approval::transcript::parser::AgentChatMessage],
+) -> Vec<(String, String)> {
+    messages
+        .iter()
+        .map(|m| (m.role.clone(), m.text.clone()))
+        .collect()
+}
+
+#[test]
+fn opencode_store_follows_the_sessions_data_folder() {
+    let f = fixture();
+    let t = declared::declaration("opencode").unwrap();
+    let root = f.paths.root();
+    let home = root.join("actor");
+    let identity = opencode_identity(&home);
+    let inherited = root.join("inherited-data");
+    let profile = root.join("profiles").join("work");
+    for dir in [
+        home.join(".local/share"),
+        inherited.clone(),
+        profile.clone(),
+    ] {
+        write(&dir.join("opencode/opencode.db"), "x");
+    }
+    let path = |identity: &TranscriptSessionIdentity, env: &dyn Fn(&str) -> Option<String>| {
+        PathBuf::from(declared::location_with(&f.paths, identity, &t, env).path)
+    };
+    let none = |_: &str| None;
+    let xdg =
+        |name: &str| (name == "XDG_DATA_HOME").then(|| inherited.to_string_lossy().into_owned());
+    // No profile and no variable: the default folder under the home.
+    let default = home.join(".local/share/opencode/opencode.db");
+    assert_eq!(path(&identity, &none), default);
+    // The variable a session without a profile inherited from the Hub.
+    assert_eq!(
+        path(&identity, &xdg),
+        inherited.join("opencode/opencode.db")
+    );
+    // The folder the session's profile set wins over the Hub's environment.
+    let subscribed = TranscriptSessionIdentity {
+        profile_env: "XDG_DATA_HOME".into(),
+        profile_dir: profile.to_string_lossy().into_owned(),
+        ..identity.clone()
+    };
+    assert_eq!(
+        path(&subscribed, &xdg),
+        profile.join("opencode/opencode.db")
+    );
+    assert_eq!(
+        path(&subscribed, &none),
+        profile.join("opencode/opencode.db")
+    );
+    // A profile of another variable does not move this store.
+    let other = TranscriptSessionIdentity {
+        profile_env: "CODEX_HOME".into(),
+        ..subscribed.clone()
+    };
+    assert_eq!(path(&other, &none), default);
+    // The chat reads the same file the location names.
+    assert_eq!(
+        declared::shared_file_with(&f.paths, &subscribed, &t, &xdg),
+        Some(profile.join("opencode/opencode.db"))
+    );
+    assert!(
+        declared::shared_file_with(
+            &f.paths,
+            &TranscriptSessionIdentity {
+                profile_dir: root.join("profiles/absent").to_string_lossy().into_owned(),
+                ..subscribed.clone()
+            },
+            &t,
+            &none
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn opencode_store_reads_the_v2_tables_of_the_matched_session_only() {
+    let f = fixture();
+    let identity = opencode_identity(&f.paths.root().join("actor"));
+    let at = opencode_start();
+    let db = f.paths.root().join("store-v2/opencode.db");
+    let c = opencode_store(&db, false, true);
+    // Only the top-level session of this folder nearest the start matches.
+    v2_session(&c, "ses_main", None, "synthetic/workspace", at + 30_000);
+    v2_session(
+        &c,
+        "ses_child",
+        Some("ses_main"),
+        "synthetic/workspace",
+        at + 31_000,
+    );
+    v2_session(&c, "ses_other", None, "synthetic/elsewhere", at + 10_000);
+    v2_session(&c, "ses_early", None, "synthetic/workspace", at - 60_000);
+    v2_session(&c, "ses_late", None, "synthetic/workspace", at + 700_000);
+    v2_message(
+        &c,
+        "msg_1",
+        "ses_main",
+        "user",
+        1,
+        at + 30_000,
+        r#"{"text":"hello opencode","files":[]}"#,
+    );
+    v2_message(
+        &c,
+        "msg_2",
+        "ses_main",
+        "assistant",
+        2,
+        at + 30_100,
+        r#"{"content":[]}"#,
+    );
+    v2_message(
+        &c,
+        "msg_3",
+        "ses_main",
+        "idle",
+        3,
+        at + 31_000,
+        r#"{"outcome":"succeeded"}"#,
+    );
+    v2_message(
+        &c,
+        "msg_4",
+        "ses_main",
+        "user",
+        4,
+        at + 40_000,
+        r#"{"text":"second ANTHROPIC_API_KEY=synthetic_secret"}"#,
+    );
+    v2_message(
+        &c,
+        "msg_5",
+        "ses_main",
+        "assistant",
+        5,
+        at + 40_100,
+        r#"{"content":[]}"#,
+    );
+    v2_part(
+        &c,
+        "msg_2",
+        "ses_main",
+        0,
+        "reasoning",
+        r#"{"type":"reasoning","text":"PRIVATE_REASONING"}"#,
+    );
+    v2_part(
+        &c,
+        "msg_2",
+        "ses_main",
+        1,
+        "tool",
+        r#"{"type":"tool","name":"shell","state":{"input":{"command":"PRIVATE_TOOL_INPUT"}}}"#,
+    );
+    v2_part(
+        &c,
+        "msg_2",
+        "ses_main",
+        3,
+        "text",
+        r#"{"type":"text","text":"second part"}"#,
+    );
+    v2_part(
+        &c,
+        "msg_2",
+        "ses_main",
+        2,
+        "text",
+        r#"{"type":"text","text":"first part"}"#,
+    );
+    v2_part(
+        &c,
+        "msg_2",
+        "ses_main",
+        4,
+        "text",
+        r#"{"type":"text","text":"PRIVATE_SYNTHETIC","synthetic":true}"#,
+    );
+    v2_part(&c, "msg_2", "ses_main", 5, "text", "{broken");
+    v2_part(
+        &c,
+        "msg_5",
+        "ses_main",
+        0,
+        "tool",
+        r#"{"type":"tool","name":"shell"}"#,
+    );
+    v2_message(
+        &c,
+        "msg_c",
+        "ses_child",
+        "user",
+        1,
+        at + 31_000,
+        r#"{"text":"PRIVATE_CHILD"}"#,
+    );
+    v2_message(
+        &c,
+        "msg_o",
+        "ses_other",
+        "user",
+        1,
+        at + 10_000,
+        r#"{"text":"PRIVATE_OTHER"}"#,
+    );
+    let before = std::fs::read(&db).unwrap();
+    let messages = opencode_store::read_messages(&f.paths, &db, &identity)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        texts(&messages),
+        [
+            ("user".to_owned(), "hello opencode".to_owned()),
+            (
+                "assistant".to_owned(),
+                "first part\n\nsecond part".to_owned()
+            ),
+            ("user".to_owned(), messages[2].text.clone()),
+        ]
+    );
+    assert!(messages[2].text.starts_with("second "));
+    assert_eq!(messages[0].message_id, "msg_1");
+    assert!(!messages[0].ts.is_empty());
+    let all = serde_json::to_string(&messages).unwrap();
+    for hidden in ["PRIVATE", "synthetic_secret"] {
+        assert!(!all.contains(hidden), "{hidden}: {all}");
+    }
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    // The same folder written the other way (OpenCode on Windows uses `/`).
+    if cfg!(windows) {
+        let windows = TranscriptSessionIdentity {
+            cwd: r"synthetic\workspace".into(),
+            ..identity.clone()
+        };
+        assert_eq!(
+            opencode_store::read_messages(&f.paths, &db, &windows)
+                .unwrap()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+    // A second top-level session within a second leaves it unmatched.
+    v2_session(&c, "ses_twin", None, "synthetic/workspace", at + 30_500);
+    assert!(
+        opencode_store::read_messages(&f.paths, &db, &identity)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn opencode_store_reads_v1_tables_and_prefers_v2_after_migration() {
+    let f = fixture();
+    let identity = opencode_identity(&f.paths.root().join("actor"));
+    let at = opencode_start();
+    // A v1 store.
+    let v1 = f.paths.root().join("store-v1/opencode.db");
+    let c1 = opencode_store(&v1, true, false);
+    v1_conversation(
+        &c1,
+        "ses_v1",
+        "synthetic/workspace",
+        at + 20_000,
+        "v1 prompt",
+        "v1 answer",
+    );
+    let messages = opencode_store::read_messages(&f.paths, &v1, &identity)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        texts(&messages),
+        [
+            ("user".to_owned(), "v1 prompt".to_owned()),
+            ("assistant".to_owned(), "v1 answer".to_owned()),
+        ]
+    );
+    assert!(
+        !serde_json::to_string(&messages)
+            .unwrap()
+            .contains("PRIVATE")
+    );
+    // A store v2 migrated: the old tables stay, new conversations go to v2.
+    let both = f.paths.root().join("store-both/opencode.db");
+    let c2 = opencode_store(&both, true, true);
+    v1_conversation(
+        &c2,
+        "ses_old",
+        "synthetic/workspace",
+        at + 20_000,
+        "OLD_V1_PROMPT",
+        "OLD_V1_ANSWER",
+    );
+    v2_session(&c2, "ses_new", None, "synthetic/workspace", at + 25_000);
+    v2_message(
+        &c2,
+        "msg_n",
+        "ses_new",
+        "user",
+        1,
+        at + 25_000,
+        r#"{"text":"new v2 prompt"}"#,
+    );
+    let messages = opencode_store::read_messages(&f.paths, &both, &identity)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        texts(&messages),
+        [("user".to_owned(), "new v2 prompt".to_owned())]
+    );
+    // No conversation tables, or not a database: nothing to show, no error.
+    let empty = f.paths.root().join("store-empty/opencode.db");
+    let _c3 = opencode_store(&empty, false, false);
+    assert!(
+        opencode_store::read_messages(&f.paths, &empty, &identity)
+            .unwrap()
+            .is_none()
+    );
+    let text = f.paths.root().join("store-text/opencode.db");
+    write(&text, "not a database");
+    assert!(
+        opencode_store::read_messages(&f.paths, &text, &identity)
+            .unwrap()
+            .is_none()
+    );
+    // A start time that cannot be read matches nothing.
+    let unknown = TranscriptSessionIdentity {
+        started_at: "bad".into(),
+        ..identity.clone()
+    };
+    assert!(
+        opencode_store::read_messages(&f.paths, &v1, &unknown)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_subscription_session_reads_the_store_in_its_profile_folder() {
+    let f = fixture_with(|paths| {
+        let dir = paths.root().join("profiles").join("work");
+        EngineOptions {
+            subscription_dir: Arc::new(move |provider, id| {
+                (provider == "opencode" && id == "work")
+                    .then(|| ("XDG_DATA_HOME".into(), dir.to_string_lossy().into_owned()))
+            }),
+            ..Default::default()
+        }
+    });
+    let session = register_with(&f, "opencode", 1401, "", "work").await;
+    let identity = f.core.details(session.session).unwrap().transcript;
+    let profile = f.paths.root().join("profiles").join("work");
+    assert_eq!(identity.profile_env, "XDG_DATA_HOME");
+    assert_eq!(PathBuf::from(&identity.profile_dir), profile);
+    // The default store exists too; the profile's one is used.
+    write(
+        &f.paths
+            .root()
+            .join("actor/.local/share/opencode/opencode.db"),
+        "x",
+    );
+    let db = profile.join("opencode/opencode.db");
+    let c = opencode_store(&db, false, true);
+    let started = crate::proto::time::parse_rfc3339(&identity.started_at).unwrap();
+    let at = started.unix_seconds() * 1000 + i64::from(started.subsec_nanos() / 1_000_000);
+    let dir = identity.cwd.replace('\\', "/");
+    v2_session(&c, "ses_work", None, &dir, at + 5_000);
+    v2_message(
+        &c,
+        "msg_1",
+        "ses_work",
+        "user",
+        1,
+        at + 5_000,
+        r#"{"text":"from the profile"}"#,
+    );
+    let location = f.owner.location(session.session);
+    assert!(location.available);
+    assert_eq!(PathBuf::from(&location.path), db);
+    let chat = f.owner.chat(session.session, "50", "", "").unwrap();
+    assert_eq!(chat["available"], true);
+    assert_eq!(chat["total"], 1);
+    assert_eq!(chat["messages"][0]["text"], "from the profile");
+    assert_eq!(chat["messages"][0]["role"], "user");
+    // A session without a profile is not given one.
+    let plain = register(&f, "opencode", 1402, "").await;
+    let identity = f.core.details(plain.session).unwrap().transcript;
+    assert!(identity.profile_env.is_empty() && identity.profile_dir.is_empty());
+}
+
+#[test]
+fn a_root_with_only_dir_fallback_points_at_the_conversation_folder() {
+    // The shape of the Antigravity terminal sample: conversations live in one
+    // folder each and cannot be tied to a session, so the raw-log button opens
+    // the folder that holds them.
+    let f = fixture();
+    let t: crate::proto::provider::TranscriptDefinition = serde_json::from_str(
+        r#"{"root":"{home}/.synthetic-cli/brain","dir_fallback":true,
+        "dir_label":"Synthetic conversations"}"#,
+    )
+    .unwrap();
+    let home = f.paths.root().join("actor");
+    let identity = TranscriptSessionIdentity {
+        provider: "synthetic-folder-cli".into(),
+        cwd: "synthetic/workspace".into(),
+        home_dir: home.to_string_lossy().into_owned(),
+        started_at: "2026-12-13T00:00:00Z".into(),
+        ..Default::default()
+    };
+    let no_env = |_: &str| None;
+    // Before the CLI has written anything, nothing is offered.
+    assert!(!declared::location_with(&f.paths, &identity, &t, &no_env).available);
+    let brain = home.join(".synthetic-cli/brain");
+    std::fs::create_dir_all(brain.join("conversation-a/.system_generated/logs")).unwrap();
+    let found = declared::location_with(&f.paths, &identity, &t, &no_env);
+    assert!(found.available, "{}", found.reason);
+    assert_eq!(PathBuf::from(&found.path), brain);
+    assert_eq!(found.label, "Synthetic conversations");
 }
 
 fn tool_like() -> crate::proto::provider::TranscriptDefinition {

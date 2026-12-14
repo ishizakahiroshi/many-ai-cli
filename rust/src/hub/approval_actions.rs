@@ -231,8 +231,9 @@ impl ApprovalActionHttp {
             .pending_native_approval_actions()
             .into_iter()
             .filter(|item| {
-                // An ACP provider's permissions are answered by a person only.
-                if crate::profile::declared::is_acp(&item.provider) {
+                // The permissions of a provider that only a person drives (ACP,
+                // or declared `human_only`) are answered by a person only.
+                if crate::profile::declared::is_human_only(&item.provider) {
                     return false;
                 }
                 // Preserve Go's OR, even for deny_session with a supplied signature:

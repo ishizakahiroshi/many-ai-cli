@@ -16,6 +16,9 @@ export type ProviderDeclaration = {
   builtin?: boolean;
   // 'pty'（既定）か 'acp'。acp は人が直接操作する接続で、自動の経路からは使えない。
   connection?: string;
+  // 人だけが動かす AI か（acp、または human_only と宣言した端末の AI）。子・relay・定期実行の
+  // 選択肢に出さない。端末の AI は、画面の起動からは起動できる。
+  human_only?: boolean;
   presentation?: {
     icon_text?: string;
     color?: string;
@@ -38,6 +41,10 @@ export type ProviderDeclaration = {
   };
   routines?: { enabled?: boolean; completion_mode?: string };
   context_limit?: number;
+  // 画面から足した AI のうち、起動の引数でモデルを受け取る物（定義の launch.model_args）だけが持つ。
+  // 候補（models.items）と、候補に無い名前も入れてよいか（models.allow_custom）。同梱の AI は持たない
+  // （同梱の AI のモデルの候補は /api/models から来る）。
+  model_choice?: { items?: { id?: string; label?: string }[]; allow_custom?: boolean };
   // 宣言から Hub が計算した「できること／できないこと」（provider-manager-view.ts の capabilityView）。
   capability_report?: { key: string; state: string; detail?: string }[];
 };
@@ -84,12 +91,15 @@ export function hasProviderDeclarations(): boolean {
 export function declaredProviderIds(options?: {
   includeDisabled?: boolean;
   includeAcp?: boolean;
+  // false なら、人だけが動かす AI（acp も含む）を除く。子・relay・定期実行の選択肢用。
+  includeHumanOnly?: boolean;
   // 'hub'（Hub が送った順のまま）か 'order'（presentation.order の順・既定）。
   sort?: 'hub' | 'order';
 }): string[] {
   const list = Array.from(declarations.values()).filter((entry) => (
     (options?.includeDisabled || entry.enabled !== false)
     && (options?.includeAcp !== false || entry.connection !== 'acp')
+    && (options?.includeHumanOnly !== false || !isHumanOnlyEntry(entry))
   ));
   const rank = (entry: ProviderDeclaration): number => {
     const order = entry.presentation?.order;
@@ -203,7 +213,40 @@ export function providerContextLimit(id: unknown): number {
   return typeof limit === 'number' && limit > 0 ? limit : 0;
 }
 
+export type ProviderModelChoice = {
+  items: { id: string; label: string }[];
+  allowCustom: boolean;
+};
+
+// 画面から足した AI の、新しいセッションの画面のモデルの欄。モデルを受け取らない AI と、
+// 候補も自由な入力も無い AI は null（欄を出さない）。同梱の AI は常に null。
+export function providerModelChoice(id: unknown): ProviderModelChoice | null {
+  const choice = providerDeclaration(id)?.model_choice;
+  if (!choice || typeof choice !== 'object') return null;
+  const items = (Array.isArray(choice.items) ? choice.items : [])
+    .map((item) => ({
+      id: typeof item?.id === 'string' ? item.id.trim() : '',
+      label: typeof item?.label === 'string' ? item.label : '',
+    }))
+    .filter((item) => item.id.length > 0)
+    .map((item) => ({ id: item.id, label: item.label || item.id }));
+  const allowCustom = choice.allow_custom === true;
+  if (!allowCustom && items.length === 0) return null;
+  return { items, allowCustom };
+}
+
 // 'pty' の AI CLI か。acp は人が直接操作する別の接続（自動の経路からは使えない）。
 export function providerIsAcp(id: unknown): boolean {
   return providerDeclaration(id)?.connection === 'acp';
+}
+
+function isHumanOnlyEntry(entry: ProviderDeclaration): boolean {
+  return entry.human_only === true || entry.connection === 'acp';
+}
+
+// 人だけが動かす AI か（acp、または human_only と宣言した端末の AI）。子・relay・定期実行・
+// 引き継ぎには使えない（Hub も断る）。端末の AI は、画面の起動の選択肢には出す。
+export function providerIsHumanOnly(id: unknown): boolean {
+  const declaration = providerDeclaration(id);
+  return !!declaration && isHumanOnlyEntry(declaration);
 }

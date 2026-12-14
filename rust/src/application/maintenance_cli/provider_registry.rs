@@ -519,6 +519,8 @@ impl<H: HubApi> Registry<'_, H> {
             one_line(&definition.display_name)
         );
         let launch = definition.launch.clone().unwrap_or_default();
+        let person_only =
+            declared::human_only_reason(&declared::resolve(definition, None)).is_some();
         let mut interactive = vec![launch.executable.clone()];
         interactive.extend(launch.args.clone());
         out.push_str(&format!(
@@ -543,6 +545,12 @@ impl<H: HubApi> Registry<'_, H> {
                     headless.format,
                 ));
             }
+            // Only a person drives it: the Hub refuses a headless definition
+            // and every child, so there is nothing to add.
+            None if person_only => out.push_str(
+                "headless: no (only a person drives it; orchestrate, relay and routines cannot run it)
+",
+            ),
             None => out.push_str(
                 "headless: no (add --headless-arg / --prompt-via to let orchestrate run it as a child)
 ",
@@ -580,11 +588,20 @@ impl<H: HubApi> Registry<'_, H> {
 ",
             );
         }
-        out.push_str(&format!(
-            "next: many-ai-cli provider test {}
+        if person_only {
+            // `provider test` runs the headless mode, which it does not have,
+            // and a terminal that runs `many-ai-cli wrap` cannot start it.
+            out.push_str(
+                "next: start it yourself from the dashboard; a terminal that runs `many-ai-cli wrap` directly cannot start it
 ",
-            definition.id
-        ));
+            );
+        } else {
+            out.push_str(&format!(
+                "next: many-ai-cli provider test {}
+",
+                definition.id
+            ));
+        }
         out
     }
 
@@ -702,6 +719,19 @@ impl<H: HubApi> Registry<'_, H> {
         args: &TestArgs,
         effective: &EffectiveDefinition,
     ) -> io::Result<String> {
+        // Only a person starts a provider that only a person drives (ACP, or
+        // declared `human_only`): `provider test` never runs it.
+        if declared::resolved_for(&effective.definition.id, Some(&effective.definition))
+            .as_ref()
+            .and_then(declared::human_only_reason)
+            .is_some()
+        {
+            return Err(error(format!(
+                "provider {:?} was {}",
+                args.id,
+                declared::HUMAN_ONLY_NOT_RUN
+            )));
+        }
         let launch = prepare_launch_with_definition(
             self.config,
             &args.id,

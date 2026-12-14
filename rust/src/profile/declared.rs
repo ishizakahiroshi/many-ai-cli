@@ -48,14 +48,99 @@ pub fn install_test_registry(registry: crate::profile::registry::Registry) -> Te
 /// Why an automated path may not use a provider reached over ACP.
 pub const ACP_HUMAN_ONLY: &str = "this AI is reached over ACP and is driven by a person only; an automated path (child, relay, routine, board, automatic approval or retry, usage polling, another session) cannot use it";
 
-/// Whether `id` is declared `connection: acp` in the running registry.
+/// Why an automated path may not use a terminal provider declared
+/// `human_only`.
+pub const HUMAN_ONLY: &str = "this AI is declared human_only and is driven by a person only; an automated path (child, relay, routine, board, handoff, automatic approval or retry, input from the Hub, another session) cannot use it";
+
+/// Why a start without the signed-in dashboard's proof may not open a session
+/// of a terminal provider declared `human_only`.
+pub const HUMAN_ONLY_DASHBOARD: &str = "this AI is declared human_only and starts only from the signed-in dashboard; a request that carries only the Hub token, or a terminal that runs `many-ai-cli wrap` directly, cannot start it";
+
+/// Known arguments that make an AI CLI approve every tool call on its own. For
+/// an ACP provider (`acp::spawn`), a person answers the permission requests
+/// over ACP, so a launch whose arguments carry such a flag is refused. A
+/// terminal provider declared `human_only` starts interactively from the
+/// dashboard and may use its own permission modes (including
+/// `bypassPermissions`) when chosen by the person.
+pub const AUTO_APPROVE_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+
+/// Why an ACP launch stops when its arguments carry one of [`AUTO_APPROVE_ARGS`].
+pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only and a person answers its permission prompts; a launch argument that approves every tool call on its own (such as --dangerously-skip-permissions) cannot be passed to it";
+
+/// Why the Hub (or `provider test`) does not run the executable of a provider
+/// that only a person drives on its own: no version read, model list, update
+/// or test run. Only the person's own session starts it.
+pub const HUMAN_ONLY_NOT_RUN: &str = "not run: only a person starts this AI (it is reached over ACP or declared human_only), so the Hub does not run it on its own";
+
+/// The first of [`AUTO_APPROVE_ARGS`] that `args` carry, written alone or as
+/// `flag=value`.
+pub fn auto_approve_arg<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
+    args.iter().find_map(|arg| {
+        let arg = arg.as_ref();
+        AUTO_APPROVE_ARGS.iter().copied().find(|flag| {
+            arg == *flag
+                || arg
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
+    })
+}
+
+/// `Some(HUMAN_ONLY_AUTO_APPROVE)` when `def` is reached over ACP and the
+/// arguments of its launch carry one of [`AUTO_APPROVE_ARGS`]: the definition's
+/// own `launch.args` / `model_args` / `effort_args`, and `added` (the rest of
+/// the effective arguments). Terminal `human_only` providers start only from
+/// the signed-in dashboard and may pass permission flags chosen by the person.
+pub fn human_only_launch_refusal<S: AsRef<str>>(
+    def: &Definition,
+    added: &[S],
+) -> Option<&'static str> {
+    if !connects_over_acp(def) {
+        return None;
+    }
+    let declared = def
+        .launch
+        .as_ref()
+        .map(|l| {
+            l.args
+                .iter()
+                .chain(&l.model_args)
+                .chain(&l.effort_args)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    (auto_approve_arg(&declared).is_some() || auto_approve_arg(added).is_some())
+        .then_some(HUMAN_ONLY_AUTO_APPROVE)
+}
+
+/// Whether `id` is declared `connection: acp` in the running registry (the
+/// connection only: such a provider is never a terminal session).
 pub fn is_acp(id: &str) -> bool {
+    with_declared(id, connects_over_acp).unwrap_or(false)
+}
+
+/// Whether only a person may drive `id`: it is reached over ACP, or it is a
+/// terminal provider declared `human_only`.
+pub fn is_human_only(id: &str) -> bool {
     with_declared(id, |d| !automation_allowed(d)).unwrap_or(false)
 }
 
-/// `Some(reason)` when an automated path must refuse `id`.
-pub fn automation_refusal(id: &str) -> Option<&'static str> {
+/// Whether `id` is a terminal provider declared `human_only` (not ACP): its
+/// sessions start only from the signed-in dashboard.
+pub fn is_human_only_terminal(id: &str) -> bool {
+    with_declared(id, |d| d.human_only && !connects_over_acp(d)).unwrap_or(false)
+}
+
+/// `Some(ACP_HUMAN_ONLY)` when `id` is reached over ACP.
+pub fn acp_refusal(id: &str) -> Option<&'static str> {
     is_acp(id).then_some(ACP_HUMAN_ONLY)
+}
+
+/// `Some(reason)` when an automated path must refuse `id` (see
+/// [`human_only_reason`]).
+pub fn automation_refusal(id: &str) -> Option<&'static str> {
+    with_declared(id, human_only_reason).flatten()
 }
 
 fn current_registry() -> Option<Arc<crate::profile::registry::Registry>> {
@@ -122,13 +207,52 @@ pub fn allowed_tool_args(def: Option<&Definition>, values: &[String]) -> Vec<Str
 }
 
 /// The environment variable that moves a built-in provider's config directory.
-/// Subscription profiles and folder trust stay limited to the built-ins, so this
-/// never reads a registered provider's declaration.
+/// Folder trust stays limited to the built-ins, so this never reads a
+/// registered provider's declaration (subscription profiles use
+/// [`subscription_config_dir_env`]).
 pub fn builtin_config_dir_env(provider: &str) -> Option<String> {
     builtin(provider)
         .and_then(|d| d.launch)
         .map(|l| l.config_dir_env)
         .filter(|e| !e.is_empty())
+}
+
+/// The environment variable a subscription profile of `provider` moves: a
+/// built-in's own, or for an AI CLI the person added, the one its definition
+/// names (`launch.config_dir_env`). Companies differ in whether they allow
+/// more than one account, so the person decides for an added AI CLI, and the
+/// settings screen says the risk is theirs. A built-in never takes the name
+/// from an override, so its profiles keep the variable it ships with. Like
+/// the built-ins, only the folder moves: no credential is read or carried.
+pub fn subscription_config_dir_env(provider: &str) -> Option<String> {
+    if crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) {
+        return builtin_config_dir_env(provider);
+    }
+    registered_config_dir_env(provider)
+}
+
+/// The variable a registered (not built-in) AI CLI declares for its config
+/// directory, read from the running registry. `None` for a built-in, `shell`,
+/// an unknown id, or a definition that names none.
+pub fn registered_config_dir_env(provider: &str) -> Option<String> {
+    if crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) || provider == "shell" {
+        return None;
+    }
+    current_registry()
+        .and_then(|r| {
+            r.declared_ref(provider)
+                .and_then(|d| d.launch.as_ref())
+                .map(|l| l.config_dir_env.clone())
+        })
+        .filter(|e| !e.is_empty())
+}
+
+/// Whether some version of a built-in provider declares how a session of a
+/// subscription profile is kept from the person's own skills and global
+/// instructions (`version_variants[].withhold`). Like the profiles themselves,
+/// limited to the built-ins.
+pub fn builtin_withholds(provider: &str) -> bool {
+    builtin(provider).is_some_and(|d| d.version_variants.iter().any(|v| v.withhold.is_some()))
 }
 
 /// The slash command source a built-in provider ships with.
@@ -169,11 +293,13 @@ pub fn slow_paste(id: &str) -> bool {
 /// The project-root file the Hub keeps its marker rules in while a session of
 /// `id` runs (`instructions.rules_file`). `None` when the provider declares
 /// none, when the name is not a plain Markdown file name, or when the provider
-/// is reached over ACP (its sessions have no terminal that shows a marker).
+/// is reached over ACP (its sessions have no terminal that shows a marker). A
+/// `human_only` terminal provider keeps it: the file is read by the CLI, it is
+/// not input the Hub types.
 pub fn project_rules_file(id: &str) -> Option<String> {
     with_declared(id, |d| {
         let name = d.instructions.as_ref()?.rules_file.as_str();
-        (automation_allowed(d) && crate::profile::validation::rules_file_name(name))
+        (!connects_over_acp(d) && crate::profile::validation::rules_file_name(name))
             .then(|| name.to_owned())
     })
     .flatten()
@@ -273,8 +399,8 @@ fn pick<T: Clone>(own: &Option<T>, fallback: &Option<T>) -> Option<T> {
 }
 
 /// `def` with every declarative section that it leaves empty filled from
-/// `builtin` (`connection`, `permissions`, `approval`, `instructions` and
-/// `models.list` always come from `builtin`, see below). The result is what
+/// `builtin` (`connection`, `human_only`, `permissions`, `approval`, `instructions`,
+/// `version_variants` and `models.list` always come from `builtin`, see below). The result is what
 /// the rest of the Hub reads; `def` itself (and therefore the registry
 /// revision) is never changed. `builtin` is given only for a built-in id.
 pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
@@ -286,8 +412,10 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     };
     // A built-in always connects the way it shipped (a PTY). An override that
     // turned it into an ACP agent would start another executable under the
-    // built-in's name, and would also shut every automated path to it.
+    // built-in's name, and would also shut every automated path to it; the
+    // same holds for `human_only`.
     out.connection = b.connection.clone();
+    out.human_only = b.human_only;
     out.slash_commands = pick(&def.slash_commands, &b.slash_commands);
     out.login = pick(&def.login, &b.login);
     out.links = pick(&def.links, &b.links);
@@ -305,6 +433,9 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     out.permissions = b.permissions.clone();
     out.approval = b.approval.clone();
     out.instructions = b.instructions.clone();
+    // Which arguments, environment, model list and login a version of the CLI
+    // gets decides what reaches it on a person's behalf too.
+    out.version_variants = b.version_variants.clone();
     if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref())
         && launch.config_dir_env.is_empty()
     {
@@ -370,15 +501,36 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     out
 }
 
+/// Whether a definition is reached over ACP (`connection: acp`). Such a
+/// provider is never started as a terminal session.
+pub fn connects_over_acp(def: &Definition) -> bool {
+    matches!(def.connection.as_str(), "acp")
+}
+
+/// Why only a person may drive this provider: `ACP_HUMAN_ONLY` for one reached
+/// over ACP, `HUMAN_ONLY` for a terminal provider declared `human_only`, else
+/// `None`.
+pub fn human_only_reason(def: &Definition) -> Option<&'static str> {
+    if connects_over_acp(def) {
+        Some(ACP_HUMAN_ONLY)
+    } else if def.human_only {
+        Some(HUMAN_ONLY)
+    } else {
+        None
+    }
+}
+
 /// Whether a provider may be driven by an automated path (a child, a relay, a
-/// routine, a board, an automatic approval or retry). Only a PTY provider may.
+/// routine, a board, a handoff, an automatic approval or retry, input from the
+/// Hub). Only a PTY provider that is not declared `human_only` may.
 pub fn automation_allowed(def: &Definition) -> bool {
-    !matches!(def.connection.as_str(), "acp")
+    human_only_reason(def).is_none()
 }
 
 /// The providers a session can be handed to: enabled PTY providers with a
-/// `launch` definition, ordered by `presentation.handoff_order` (0 = after the
-/// others, registry order kept among equals).
+/// `launch` definition that are not `human_only`, ordered by
+/// `presentation.handoff_order` (0 = after the others, registry order kept
+/// among equals).
 pub fn handoff_candidates_of(defs: &[Definition]) -> Vec<String> {
     let mut list: Vec<(usize, &Definition)> = defs
         .iter()
@@ -401,7 +553,8 @@ pub fn handoff_candidates() -> Vec<String> {
 }
 
 /// Whether a routine (scheduled run) may use this provider: an enabled PTY
-/// provider that has a `launch` definition and does not opt out.
+/// provider that has a `launch` definition, is not `human_only`, and does not
+/// opt out.
 pub fn routines_allowed(def: &Definition) -> bool {
     automation_allowed(def)
         && def.enabled.unwrap_or(true)
@@ -426,6 +579,7 @@ mod tests {
     use super::*;
     use crate::profile::registry::{default_adapters, embedded_definitions};
     use crate::profile::validation::validate_definition;
+    use crate::proto::provider::Layers;
 
     #[test]
     fn every_builtin_has_a_declaration_file_that_parses_and_validates() {
@@ -477,6 +631,26 @@ mod tests {
         assert!(!errors(r#"{"root":"{home}/t","find":["index"],"index":{"file":"{home}/s","table":"a b","id_column":"id","cwd_column":"c","time_column":"t"}}"#).is_empty());
         assert!(!errors(r#"{"root":"{home}/t","find":["session_id"],"reader":{"format":"json","messages":"m","role_key":"r","text_key":"t","roles":{"x":"system"}}}"#).is_empty());
         assert!(!errors(r#"{"file":"{home}/a.db","reader":{"format":"jsonl","role_key":"r","text_key":"t","roles":{"u":"user"}}}"#).is_empty());
+        // A shared store with a known layout, and a default for an unset variable.
+        let store = r#"{"file":"{env:SYNTH_DATA}/t/s.db","file_fallback":"{home}/.local/share/t/s.db","reader":{"format":"opencode_sqlite"}}"#;
+        assert!(errors(store).is_empty(), "{:?}", errors(store));
+        assert!(
+            !errors(
+                r#"{"root":"{home}/t","find":["session_id"],"reader":{"format":"opencode_sqlite"}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            !errors(
+                r#"{"file":"{home}/a.db","reader":{"format":"opencode_sqlite","role_key":"r"}}"#
+            )
+            .is_empty()
+        );
+        assert!(
+            !errors(r#"{"root":"{home}/t","find":["session_id"],"file_fallback":"{home}/a.db"}"#)
+                .is_empty()
+        );
+        assert!(!errors(r#"{"file":"{home}/a.db","file_fallback":"/absolute/a.db"}"#).is_empty());
     }
 
     #[test]
@@ -562,6 +736,217 @@ mod tests {
         assert!(!automation_allowed(&def));
     }
 
+    /// The two questions are separate: "reached over ACP" (never a terminal
+    /// session) and "driven by a person only" (ACP, or a terminal provider
+    /// declared `human_only`). Each keeps its own reason.
+    #[test]
+    fn a_human_only_terminal_provider_is_person_only_but_not_acp() {
+        let mut def = Definition {
+            id: "synthetic-person".into(),
+            human_only: true,
+            launch: Some(LaunchDefinition::default()),
+            ..Default::default()
+        };
+        assert!(!connects_over_acp(&def));
+        assert!(!automation_allowed(&def));
+        assert_eq!(human_only_reason(&def), Some(HUMAN_ONLY));
+        assert!(!routines_allowed(&def));
+        assert!(!handoff_candidates_of(std::slice::from_ref(&def)).contains(&def.id));
+        def.connection = "acp".into();
+        assert!(connects_over_acp(&def));
+        assert_eq!(human_only_reason(&def), Some(ACP_HUMAN_ONLY));
+        def.connection = String::new();
+        def.human_only = false;
+        assert_eq!(human_only_reason(&def), None);
+        assert!(routines_allowed(&def));
+        assert!(!HUMAN_ONLY.contains("ACP") && !HUMAN_ONLY_DASHBOARD.contains("ACP"));
+    }
+
+    /// The id lookups read the running registry: a registered `human_only`
+    /// terminal provider is person-only and keeps its project rules file; an
+    /// ACP one is both; a plain registered one is neither.
+    #[test]
+    fn id_lookups_tell_a_human_only_terminal_provider_from_an_acp_one() {
+        let definition = |id: &str| Definition {
+            schema_version: 1,
+            id: id.into(),
+            display_name: "Synthetic".into(),
+            launch: Some(LaunchDefinition {
+                executable: format!("{id}-bin"),
+                ..Default::default()
+            }),
+            instructions: Some(InstructionsDefinition {
+                rules_file: "AGENTS.md".into(),
+            }),
+            ..Default::default()
+        };
+        let person = Definition {
+            human_only: true,
+            ..definition("synthetic-person")
+        };
+        let acp = Definition {
+            connection: "acp".into(),
+            ..definition("synthetic-acp")
+        };
+        let plain = definition("synthetic-plain");
+        let _guard = install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(embedded_definitions().unwrap()),
+                user: Some(vec![person, acp, plain]),
+                ..Default::default()
+            },
+            &default_adapters(),
+        ));
+        assert!(is_human_only("synthetic-person") && !is_acp("synthetic-person"));
+        assert!(is_human_only_terminal("synthetic-person"));
+        assert_eq!(automation_refusal("synthetic-person"), Some(HUMAN_ONLY));
+        assert_eq!(acp_refusal("synthetic-person"), None);
+        assert_eq!(
+            project_rules_file("synthetic-person").as_deref(),
+            Some("AGENTS.md")
+        );
+        assert!(is_human_only("synthetic-acp") && is_acp("synthetic-acp"));
+        assert!(!is_human_only_terminal("synthetic-acp"));
+        assert_eq!(automation_refusal("synthetic-acp"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(acp_refusal("synthetic-acp"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(project_rules_file("synthetic-acp"), None);
+        assert!(!is_human_only("synthetic-plain") && !is_acp("synthetic-plain"));
+        assert_eq!(automation_refusal("synthetic-plain"), None);
+        let candidates = handoff_candidates();
+        assert!(candidates.contains(&"synthetic-plain".to_string()));
+        assert!(!candidates.contains(&"synthetic-person".to_string()));
+        assert!(!candidates.contains(&"synthetic-acp".to_string()));
+    }
+
+    /// Subscription profiles: an added AI CLI has them once its definition
+    /// names the variable for its config directory (the person's choice); one
+    /// that names none has none, and a built-in keeps its shipped variable even
+    /// when an override names another. Folder trust stays with the built-ins.
+    #[test]
+    fn an_added_ai_cli_names_its_profile_folder_variable() {
+        let definition = |id: &str, env: &str| Definition {
+            schema_version: 1,
+            id: id.into(),
+            display_name: "Synthetic".into(),
+            launch: Some(LaunchDefinition {
+                executable: format!("{id}-bin"),
+                config_dir_env: env.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut copilot = builtin("copilot").unwrap();
+        copilot.launch.as_mut().unwrap().config_dir_env = "SYNTHETIC_COPILOT_HOME".into();
+        let _guard = install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(embedded_definitions().unwrap()),
+                user: Some(vec![
+                    definition("synthetic-named", "SYNTHETIC_HOME"),
+                    definition("synthetic-unnamed", ""),
+                ]),
+                overrides: Some(vec![copilot]),
+                ..Default::default()
+            },
+            &default_adapters(),
+        ));
+        assert_eq!(
+            subscription_config_dir_env("synthetic-named").as_deref(),
+            Some("SYNTHETIC_HOME")
+        );
+        assert_eq!(
+            registered_config_dir_env("synthetic-named").as_deref(),
+            Some("SYNTHETIC_HOME")
+        );
+        assert!(builtin_config_dir_env("synthetic-named").is_none());
+        assert!(subscription_config_dir_env("synthetic-unnamed").is_none());
+        assert!(subscription_config_dir_env("synthetic-absent").is_none());
+        assert!(subscription_config_dir_env("shell").is_none());
+        assert!(subscription_config_dir_env("copilot").is_none());
+        assert!(registered_config_dir_env("copilot").is_none());
+        assert_eq!(
+            subscription_config_dir_env("claude").as_deref(),
+            Some("CLAUDE_CONFIG_DIR")
+        );
+    }
+
+    /// A built-in keeps its shipped connection and is never turned person-only
+    /// by an override (that would also shut every automated path to it).
+    #[test]
+    fn an_override_cannot_make_a_builtin_human_only() {
+        for id in BUILTIN_PROVIDER_IDS {
+            let shipped = builtin(id).unwrap();
+            let own = Definition {
+                human_only: true,
+                ..shipped.clone()
+            };
+            assert!(!resolve(&own, Some(&shipped)).human_only, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_human_only_definition_declares_nothing_that_runs_it_without_a_person() {
+        let adapters = default_adapters();
+        let base = r#"{"schema_version":1,"id":"synthetic-person","display_name":"Synthetic","human_only":true"#;
+        let errors = |fragment: &str| -> Vec<String> {
+            let raw = format!("{base}{fragment}}}");
+            let (_, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
+            diagnostics
+                .iter()
+                .filter(|d| d.severity.as_str() == "error")
+                .map(|d| d.field.clone())
+                .collect()
+        };
+        let good = [
+            r#","launch":{"executable":"synthetic-person-bin","model_args":["--model","{model}"]}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"routines":{"enabled":false}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"choices":["default"]},"instructions":{"rules_file":"AGENTS.md"}"#,
+            r#","launch":{"executable":"synthetic-person-bin","permission_args":{"auto":["--auto"]}}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"modes":{"auto":["--mode","auto"],"bypassPermissions":["--dangerously-skip-permissions"]},"choices":["default","auto","bypassPermissions"]}"#,
+            r#","launch":{"executable":"synthetic-person-bin"},"permissions":{"allowed_tools_args":["--allow","{tools}"]}"#,
+        ];
+        for fragment in good {
+            assert!(
+                errors(fragment).is_empty(),
+                "{fragment}: {:?}",
+                errors(fragment)
+            );
+        }
+        let bad = [
+            (
+                r#","launch":{"executable":"synthetic-person-bin","headless":{"args":["-p"]}}"#,
+                "launch.headless",
+            ),
+            (
+                r#","launch":{"executable":"synthetic-person-bin"},"routines":{"enabled":true}"#,
+                "routines",
+            ),
+            (
+                r#","launch":{"executable":"synthetic-person-bin"},"routines":{"completion_mode":"marker"}"#,
+                "routines",
+            ),
+        ];
+        for (fragment, field) in bad {
+            assert!(
+                errors(fragment).iter().any(|f| f == field),
+                "{fragment}: {:?}",
+                errors(fragment)
+            );
+        }
+        // Without `human_only`, the same declarations stay accepted.
+        let raw = r#"{"schema_version":1,"id":"synthetic-plain","display_name":"Synthetic","launch":{"executable":"synthetic-plain-bin"},"permissions":{"modes":{"auto":["--auto"]}},"routines":{"enabled":true}}"#;
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert!(!def.human_only);
+        // The field reads back from a definition file.
+        let raw = format!(r#"{base},"launch":{{"executable":"synthetic-person-bin"}}}}"#);
+        let (def, _) = validate_definition(raw.as_bytes(), &adapters).unwrap();
+        assert!(def.human_only && !automation_allowed(&def));
+    }
+
     #[test]
     fn a_definition_without_declarations_serializes_as_before() {
         // No new key may appear for a definition that does not use them, or the
@@ -571,6 +956,7 @@ mod tests {
             let object = value.as_object().unwrap();
             for key in [
                 "connection",
+                "human_only",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -581,6 +967,7 @@ mod tests {
                 "transcript",
                 "approval",
                 "instructions",
+                "version_variants",
             ] {
                 assert!(!object.contains_key(key), "{}: {key}", manifest.id);
             }
@@ -684,6 +1071,113 @@ mod tests {
         );
         assert!(!automation_allowed(&def));
         assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+    }
+
+    /// The sample terminal definition of the same CLI (`agy` in a terminal
+    /// session). It goes through the same validation as a user-supplied file,
+    /// is a person-only terminal provider (not ACP), declares nothing that runs
+    /// it without a person, and takes an id of its own next to the ACP sample.
+    #[test]
+    fn the_terminal_sample_definition_validates_and_is_person_only() {
+        let raw = include_str!("../../../docs/samples/antigravity-terminal-sample.json");
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert!(def.human_only && !connects_over_acp(&def));
+        assert_eq!(human_only_reason(&def), Some(HUMAN_ONLY));
+        assert!(!automation_allowed(&def) && !routines_allowed(&def));
+        assert!(!handoff_candidates_of(std::slice::from_ref(&def)).contains(&def.id));
+        let launch = def.launch.as_ref().expect("launch");
+        assert_eq!(launch.executable, "agy");
+        assert!(launch.args.is_empty());
+        assert_eq!(launch.model_args, ["--model", "{model}"]);
+        assert_eq!(launch.effort_args, ["--effort", "{effort}"]);
+        assert_eq!(
+            launch.effort_levels,
+            ["low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(launch.headless.is_none() && launch.permission_args.is_empty());
+        // The person types the model name (`agy models` lists them); the
+        // sample names none, so the dashboard's field takes any name.
+        let models = def.models.as_ref().expect("models");
+        assert!(models.allow_custom && models.items.is_empty() && models.list.is_none());
+        let permissions = def.permissions.as_ref().expect("permissions");
+        assert_eq!(
+            permissions.choices,
+            [
+                "default",
+                "plan",
+                "acceptEdits",
+                "auto",
+                "bypassPermissions"
+            ]
+        );
+        assert_eq!(permission_args(Some(&def), "plan").0, ["--mode", "plan"]);
+        assert_eq!(
+            permission_args(Some(&def), "acceptEdits").0,
+            ["--mode", "accept-edits"]
+        );
+        assert_eq!(permission_args(Some(&def), "auto").0, ["--mode", "auto"]);
+        assert_eq!(
+            permission_args(Some(&def), "bypassPermissions").0,
+            ["--dangerously-skip-permissions"]
+        );
+        assert!(def.routines.is_none());
+        assert!(def.version_variants.is_empty() && def.update.is_none());
+        assert_eq!(
+            def.instructions.as_ref().map(|i| i.rules_file.as_str()),
+            Some("AGENTS.md")
+        );
+        assert_eq!(human_only_launch_refusal(&def, &[] as &[&str]), None);
+        assert_eq!(
+            human_only_launch_refusal(&def, &["--dangerously-skip-permissions"]),
+            None
+        );
+        assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+        let acp: Definition =
+            serde_json::from_str(include_str!("../../../docs/samples/acp-agent-sample.json"))
+                .unwrap();
+        assert_ne!(def.id, acp.id);
+    }
+
+    /// A flag that approves every tool call is found written alone or as
+    /// `flag=value`, never inside another word; ACP launches refuse it, while
+    /// terminal `human_only` and ordinary providers allow interactive mode
+    /// choices chosen by the person.
+    #[test]
+    fn an_auto_approve_flag_refuses_only_an_acp_launch() {
+        let flag = AUTO_APPROVE_ARGS[0];
+        assert_eq!(auto_approve_arg(&["--model", "m", flag]), Some(flag));
+        assert_eq!(auto_approve_arg(&[format!("{flag}=true")]), Some(flag));
+        assert_eq!(auto_approve_arg(&[format!("{flag}x")]), None);
+        assert_eq!(auto_approve_arg(&["--model", "m"]), None);
+        let mut def = Definition {
+            id: "synthetic-person".into(),
+            connection: "acp".into(),
+            launch: Some(LaunchDefinition {
+                executable: "synthetic-person-bin".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(human_only_launch_refusal(&def, &[] as &[&str]), None);
+        assert_eq!(
+            human_only_launch_refusal(&def, &[flag]),
+            Some(HUMAN_ONLY_AUTO_APPROVE)
+        );
+        def.launch.as_mut().unwrap().args = vec![format!("{flag}=1")];
+        assert_eq!(
+            human_only_launch_refusal(&def, &[] as &[&str]),
+            Some(HUMAN_ONLY_AUTO_APPROVE)
+        );
+        def.connection.clear();
+        def.human_only = true;
+        assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
+        def.human_only = false;
+        assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
     }
 
     /// The values of the per-provider tables that C2 removed from the code,

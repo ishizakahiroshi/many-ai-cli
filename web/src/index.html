@@ -1044,6 +1044,11 @@
         <label class="settings-label" for="provider-enrollment-executable" data-i18n="settings_ai_providers_executable">Executable or path</label>
         <input id="provider-enrollment-executable" class="ui-input settings-input-text" autocomplete="off" required>
       </div>
+      <div class="settings-row">
+        <label class="settings-label" for="provider-enrollment-config-dir-env" data-i18n="settings_ai_providers_config_dir_env">Config folder variable (for several accounts)</label>
+        <input id="provider-enrollment-config-dir-env" class="ui-input settings-input-text" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="settings-note" data-i18n="settings_ai_providers_config_dir_env_hint">If this AI CLI reads its settings folder from an environment variable, enter its name (for example MY_CLI_HOME). You can then add several accounts for it under Subscriptions. This separates accounts only when the CLI stores the sign-in itself in that folder; a CLI that keeps its sign-in in the OS credential store stays on one account whatever you enter. Check the CLI's own documentation to see which it does. Leave empty if it has none.</div>
       <div class="provider-enrollment-icon">
         <h3 data-i18n="settings_ai_providers_icon_heading">Icon</h3>
         <div class="settings-note" data-i18n="settings_ai_providers_icon_hint">Change the letters and color of this AI's icon. Leave both empty to keep the default. The shape (circle or rounded square) cannot be changed.</div>
@@ -1487,6 +1492,12 @@
             <textarea id="spawn-initial-prompt" class="ui-input spawn-input spawn-textarea" rows="3"
                       data-i18n-placeholder="spawn_initial_prompt_placeholder"
                       placeholder="e.g. &lt;path to plan.md&gt; do this"></textarea>
+            <!-- 起動先（provider）ごとの opt-in。記憶は spawn-prompt-memory.ts。 -->
+            <label class="spawn-remember-approval-label spawn-remember-prompt-label"
+                   data-i18n-tooltip="spawn_remember_prompt_tooltip">
+              <input id="spawn-remember-prompt" type="checkbox">
+              <span data-i18n="spawn_remember_prompt_label">Remember this instruction (this launch target only)</span>
+            </label>
           </div>
 
           <!-- C2: Detached 設定セクション -->

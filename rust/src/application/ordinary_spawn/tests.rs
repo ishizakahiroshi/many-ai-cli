@@ -119,6 +119,8 @@ impl CoreEffectSink for Boundary {
 }
 struct Fixture {
     paths: RuntimePaths,
+    /// The providers the service sees (embedded plus the fixture's own).
+    registry: Registry,
     service: Arc<OrdinarySpawnService>,
     capture: Arc<Capture>,
     policy: Arc<Policy>,
@@ -242,23 +244,81 @@ impl Fixture {
         let registry = Registry::build(
             Layers {
                 embedded: Some(embedded_definitions().unwrap()),
-                user: Some(vec![crate::proto::provider::Definition {
-                    schema_version: 1,
-                    id: "fixture-acp".into(),
-                    display_name: "Fixture ACP".into(),
-                    connection: "acp".into(),
-                    launch: Some(crate::proto::provider::LaunchDefinition {
-                        executable: "fixture-acp-bin".into(),
+                user: Some(vec![
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-acp".into(),
+                        display_name: "Fixture ACP".into(),
+                        connection: "acp".into(),
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-acp-bin".into(),
+                            ..Default::default()
+                        }),
                         ..Default::default()
-                    }),
-                    ..Default::default()
-                }]),
+                    },
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-person".into(),
+                        display_name: "Fixture Person".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-person-bin".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    // A person's own terminal AI added with a model, effort,
+                    // and permission mode mapping, like the Antigravity sample.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "synthetic-person".into(),
+                        display_name: "Synthetic Person".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "synthetic-person-bin".into(),
+                            model_args: vec!["--model".into(), "{model}".into()],
+                            effort_args: vec!["--effort".into(), "{effort}".into()],
+                            effort_levels: vec!["low".into(), "high".into()],
+                            ..Default::default()
+                        }),
+                        permissions: Some(crate::proto::provider::PermissionsDefinition {
+                            modes: std::collections::BTreeMap::from([
+                                ("plan".into(), vec!["--mode".into(), "plan".into()]),
+                                (
+                                    "bypassPermissions".into(),
+                                    vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                                ),
+                            ]),
+                            choices: vec![
+                                "default".into(),
+                                "plan".into(),
+                                "bypassPermissions".into(),
+                            ],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    // Its definition passes a flag that approves every tool call.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "fixture-person-auto".into(),
+                        display_name: "Fixture Person Auto".into(),
+                        human_only: true,
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "fixture-person-bin".into(),
+                            args: vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ]),
                 ..Default::default()
             },
             &default_adapters(),
         );
         let policy = Arc::new(Policy::default());
         let hooks = Arc::new(Hooks::default());
+        let snapshot = registry.clone();
         let tasks = crate::hub::task_owner::HubTaskOwner::new(tokio::runtime::Handle::current());
         let retained = Arc::new(RetainedWorktrees::new(
             crate::files::safe_fs::Dir::open_or_create_private_components(
@@ -287,6 +347,7 @@ impl Fixture {
         Self {
             _root: root,
             paths,
+            registry: snapshot,
             service: Arc::new(service),
             capture,
             policy,
@@ -363,12 +424,23 @@ impl Fixture {
         &self,
         body: OrdinarySpawnRequest,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
+        self.spawn_with(body, false).await
+    }
+    /// A start with the dashboard's proof (`from_ui`) or with the Hub token
+    /// alone.
+    async fn spawn_with(
+        &self,
+        body: OrdinarySpawnRequest,
+        from_ui: bool,
+    ) -> Result<Option<OrchestrationId>, SpawnError> {
+        let epoch = self.service.core.auth_epoch();
+        let verified = VerifiedConfirmationRequest::after_server_authentication(epoch)
+            .with_ui_origin(from_ui.then(|| VerifiedUiOrigin::after_server_verification(epoch)));
+        assert_eq!(verified.from_ui(), from_ui);
         self.service
             .spawn(
                 body,
-                &VerifiedConfirmationRequest::after_server_authentication(
-                    self.service.core.auth_epoch(),
-                ),
+                &verified,
                 &HttpWaitCancellation::default(),
                 UNIX_EPOCH + Duration::from_secs(1767323045),
                 0,
@@ -970,4 +1042,242 @@ async fn an_acp_provider_is_refused_as_a_terminal_session() {
     let error = f.spawn(body).await.unwrap_err();
     assert_eq!((error.status, error.code), (400, "acp_provider"));
     assert!(f.capture.requests.lock().unwrap().is_empty());
+    // The dashboard's proof does not change that.
+    let mut body = f.body();
+    body.provider = "fixture-acp".into();
+    let error = f.spawn_with(body, true).await.unwrap_err();
+    assert_eq!((error.status, error.code), (400, "acp_provider"));
+}
+
+/// A terminal provider declared `human_only` starts as a terminal session, but
+/// only from the signed-in dashboard, and only as the person's own session.
+#[tokio::test]
+async fn a_human_only_provider_starts_only_from_the_dashboard() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let person = || {
+        let mut body = f.body();
+        body.provider = "fixture-person".into();
+        body.isolate_worktree = Some(false);
+        body
+    };
+    // The Hub token alone (the CLI, another AI, a script) is refused.
+    let error = f.spawn_with(person(), false).await.unwrap_err();
+    assert_eq!(
+        (error.status, error.code, error.detail),
+        (
+            403,
+            "dashboard_required",
+            crate::profile::declared::HUMAN_ONLY_DASHBOARD
+        )
+    );
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // With the dashboard's proof it starts, with the person's own first prompt.
+    let mut body = person();
+    body.client_request_id = "request_person-1".into();
+    f.spawn_with(body, true).await.unwrap();
+    let request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(request.spec.provider, "fixture-person");
+    assert_eq!(
+        request.spec.registration_metadata.initial_prompt,
+        "synthetic injection"
+    );
+    assert!(matches!(request.kind, WrappedStartKind::OrdinaryAi { .. }));
+    // Not a handoff from another session, not headless, even from the
+    // dashboard. (This fixture has no conductor owner, so a conductor start is
+    // checked on the rule itself below.)
+    let refusals: [fn(&mut OrdinarySpawnRequest); 2] = [
+        |body| body.handoff_from = 7,
+        |body| body.execution_mode = "headless".into(),
+    ];
+    for change in refusals {
+        let mut body = person();
+        change(&mut body);
+        let error = f.spawn_with(body, true).await.unwrap_err();
+        assert_eq!(
+            (error.status, error.code, error.detail),
+            (
+                403,
+                "automation_refused",
+                crate::profile::declared::HUMAN_ONLY
+            )
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    let declared = crate::proto::provider::Definition {
+        id: "fixture-person".into(),
+        human_only: true,
+        launch: Some(crate::proto::provider::LaunchDefinition {
+            executable: "fixture-person-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut conductor = person();
+    conductor.orchestration = true;
+    assert_eq!(
+        human_only_start(&conductor, true, &declared)
+            .unwrap_err()
+            .code,
+        "automation_refused"
+    );
+    assert_eq!(
+        human_only_start(&conductor, false, &declared).unwrap_err(),
+        DASHBOARD_REQUIRED
+    );
+    assert!(human_only_start(&person(), true, &declared).is_ok());
+    // A terminal `human_only` definition with an auto-approve flag still
+    // requires the signed-in dashboard, and starts once the person asks from
+    // the dashboard.
+    let auto_person = || {
+        let mut req = person();
+        req.provider = "fixture-person-auto".into();
+        req
+    };
+    assert_eq!(
+        f.spawn_with(auto_person(), false).await.unwrap_err(),
+        DASHBOARD_REQUIRED
+    );
+    f.spawn_with(auto_person(), true).await.unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
+    // An ordinary provider still starts with the Hub token alone.
+    let mut body = f.body();
+    body.isolate_worktree = Some(false);
+    f.spawn_with(body, false).await.unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 2);
+}
+
+/// A start from the dashboard for an AI the person added, followed in the order
+/// it runs: the request the new-session form sends, the Hub's start, the Hub's
+/// policy, the wrapper's command line and the command the wrapper runs.
+#[tokio::test]
+async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request_body = |model: &str, effort: &str, permission_mode: &str| -> OrdinarySpawnRequest {
+        let json = serde_json::json!({
+            "provider": "synthetic-person",
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+            "model": model,
+            "effort": effort,
+            "permission_mode": permission_mode,
+        });
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    f.spawn_with(
+        request_body("synthetic-model-name", "high", "bypassPermissions"),
+        true,
+    )
+    .await
+    .unwrap();
+    let mut request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (
+            request.spec.model.as_str(),
+            request.spec.effort.as_str(),
+            request.spec.permission_mode.as_str(),
+        ),
+        ("synthetic-model-name", "high", "bypassPermissions")
+    );
+    // The Hub's own policy over the same providers resolves the start once.
+    let visible = |path: &Path| -> PathBuf {
+        let text = path.to_string_lossy().into_owned();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    };
+    let root = visible(f.paths.root());
+    let vendor = root.join("vendor-home");
+    std::fs::create_dir_all(&vendor).unwrap();
+    struct Unchanged;
+    impl crate::application::spawn_policy::PathEnvironment for Unchanged {
+        fn sanitize(&self, environment: &[String]) -> std::io::Result<Vec<String>> {
+            Ok(environment.to_vec())
+        }
+    }
+    let registry = f.registry.clone();
+    let policy = crate::application::spawn_policy::ConfigSpawnLaunchPolicy::new(
+        f.paths.clone(),
+        Arc::new(ConfigStore::new(f.paths.clone(), Config::defaults(&f.paths)).unwrap()),
+        crate::application::spawn_policy::SpawnPolicyDependencies {
+            registry: Arc::new(move || Ok(registry.clone())),
+            local_models: Arc::new(|| Ok(Default::default())),
+            path_environment: Arc::new(Unchanged),
+            vendor_home: vendor,
+            hub_cwd: root.clone(),
+            seeded: Arc::new(|_| {}),
+            trusted: Arc::new(|_, _| {}),
+        },
+    )
+    .unwrap();
+    request.policy = policy.resolve(&request.spec, &[]).unwrap();
+    request.spec.registration_proof = Some(SpawnRegistrationProof::issue().unwrap());
+    let options = crate::application::wrapped_spawn::WrapperSpawnOptions {
+        paths: f.paths.clone(),
+        executable: root.join("synthetic-wrapper.exe"),
+        application_home: root.clone(),
+        environment: vec![],
+        hub_port: 49181,
+        parent_shell: String::new(),
+        pending_capacity: 1,
+        reap_timeout: Duration::from_secs(1),
+    };
+    let argv = crate::application::wrapped_spawn::ordinary_start_argv(&options, &policy, &request)
+        .unwrap();
+    let wrap = argv.iter().position(|v| v == "wrap").unwrap();
+    assert_eq!(argv[wrap + 1], "synthetic-person");
+    let wrapper: Vec<String> = argv[wrap + 2..]
+        .iter()
+        .map(|v| v.to_string_lossy().into_owned())
+        .collect();
+    let parsed = crate::wrapper::launch::WrapperArgs::parse(&wrapper);
+    assert_eq!(parsed.parse_error, None);
+    assert_eq!(
+        (parsed.model.as_str(), parsed.effort.as_str()),
+        ("synthetic-model-name", "high")
+    );
+    // The wrapper spells both the way the definition says.
+    let plan = crate::wrapper::launch::prepare_launch_with_registry(
+        &Config::defaults(&f.paths),
+        "synthetic-person",
+        parsed,
+        &f.registry,
+    )
+    .unwrap();
+    assert!(
+        plan.provider_args
+            .windows(2)
+            .any(|v| v == ["--model", "synthetic-model-name"])
+    );
+    assert!(
+        plan.provider_args
+            .windows(2)
+            .any(|v| v == ["--effort", "high"])
+    );
+    assert!(
+        plan.provider_args
+            .iter()
+            .any(|v| v == crate::profile::declared::AUTO_APPROVE_ARGS[0])
+    );
+    // A value that would be read as a flag, or a level the definition does not
+    // list, is refused before anything runs (the checks the built-ins have).
+    for (model, effort, detail) in [
+        ("-synthetic", "", "invalid model value"),
+        ("synthetic-model-name", "-high", "invalid effort"),
+        ("synthetic-model-name", "max", "invalid effort"),
+    ] {
+        let error = f
+            .spawn_with(request_body(model, effort, ""), true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.detail),
+            (400, detail),
+            "{model} {effort}"
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // An added AI without an effort mapping still takes no level.
+    let mut body = request_body("", "high", "");
+    body.provider = "fixture-person".into();
+    let error = f.spawn_with(body, true).await.unwrap_err();
+    assert_eq!((error.status, error.detail), (400, "invalid effort"));
 }

@@ -18,6 +18,9 @@ pub enum Unavailable {
     NotConfigured,
     LoginMayBeRequired,
     UpdateExecutableMissing(String),
+    /// Only a person starts this provider (ACP, or declared `human_only`): the
+    /// Hub does not run it, nor its updater, on its own.
+    HumanOnly,
 }
 impl Unavailable {
     pub fn code(&self) -> &'static str {
@@ -26,6 +29,7 @@ impl Unavailable {
             Self::UpdateDisabled => "update_disabled",
             Self::NotConfigured => "update_not_configured",
             Self::LoginMayBeRequired => "login_may_be_required",
+            Self::HumanOnly => "human_only",
         }
     }
 }
@@ -122,6 +126,14 @@ pub fn plan_update(
     cwd: &Path,
     mut resolve: impl FnMut(&str) -> Option<PathBuf>,
 ) -> Result<UpdatePlan, Unavailable> {
+    // Before anything is looked up: a built-in reads as it shipped.
+    if crate::profile::declared::resolved_for(&definition.id, Some(definition))
+        .as_ref()
+        .and_then(crate::profile::declared::human_only_reason)
+        .is_some()
+    {
+        return Err(Unavailable::HumanOnly);
+    }
     let launch = definition
         .launch
         .as_ref()

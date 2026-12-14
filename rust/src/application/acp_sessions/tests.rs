@@ -83,12 +83,16 @@ pub(crate) fn fixture_for(
 
 impl Fixture {
     pub async fn open(&self) -> SessionView {
+        self.open_with(false).await
+    }
+    pub async fn open_with(&self, bypass_permissions: bool) -> SessionView {
         self.sessions
             .open(
                 &human(),
                 self.provider,
                 self.folder.path().to_str().unwrap(),
                 None,
+                bypass_permissions,
             )
             .await
             .expect("open")
@@ -224,6 +228,57 @@ async fn a_permission_request_waits_for_a_person_and_is_never_answered_by_the_hu
 }
 
 #[tokio::test]
+async fn a_bypass_session_answers_requests_with_the_first_allow_option_and_parks_nothing() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    assert!(session.bypass_permissions);
+    f.sessions
+        .prompt(&human(), session.id, "permission")
+        .await
+        .unwrap();
+    let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    // Nothing is parked for the person: the request was recorded and answered
+    // on their behalf, without any dashboard input.
+    assert!(view.pending_permissions.is_empty());
+    let request = view
+        .events
+        .iter()
+        .find(|e| e.kind == "permission_request")
+        .expect("request recorded");
+    assert_eq!(request.data["bypass"], true);
+    let answered = view
+        .events
+        .iter()
+        .find(|e| e.kind == "permission_answered")
+        .expect("answer recorded");
+    assert_eq!(answered.data["by"], "bypass_permissions");
+    assert_eq!(answered.data["answer"]["option_id"], "allow-once");
+    let answer = f.mock(0).find(|m| m["id"] == 900).expect("answer sent");
+    assert_eq!(answer["result"]["outcome"]["optionId"], "allow-once");
+}
+
+#[tokio::test]
+async fn without_bypass_the_same_request_is_parked_for_the_person() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(false).await;
+    assert!(!session.bypass_permissions);
+    f.sessions
+        .prompt(&human(), session.id, "permission")
+        .await
+        .unwrap();
+    let view = f
+        .until(session.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    assert_eq!(view.pending_permissions.len(), 1);
+    let request = view
+        .events
+        .iter()
+        .find(|e| e.kind == "permission_request")
+        .expect("request recorded");
+    assert!(request.data.get("bypass").is_none());
+}
+
+#[tokio::test]
 async fn an_unknown_permission_request_is_refused() {
     let f = fixture(MockConfig::default());
     let session = f.open().await;
@@ -294,6 +349,7 @@ async fn a_conversation_is_resumed_through_the_agents_own_resume() {
             "synthetic-acp",
             f.folder.path().to_str().unwrap(),
             Some("sess_a"),
+            false,
         )
         .await
         .unwrap();
@@ -324,6 +380,7 @@ async fn a_loaded_conversation_marks_its_history_as_replay() {
             "synthetic-acp",
             f.folder.path().to_str().unwrap(),
             Some("sess_a"),
+            false,
         )
         .await
         .unwrap();
@@ -358,6 +415,7 @@ async fn an_agent_without_resume_or_load_cannot_reopen_a_conversation() {
             "synthetic-acp",
             f.folder.path().to_str().unwrap(),
             Some("sess_a"),
+            false,
         )
         .await
         .unwrap_err();
@@ -453,6 +511,7 @@ async fn a_missing_sign_in_creates_no_session_and_is_not_retried() {
             "synthetic-acp",
             f.folder.path().to_str().unwrap(),
             None,
+            false,
         )
         .await
         .unwrap_err();
@@ -477,14 +536,14 @@ async fn only_an_acp_provider_in_an_existing_folder_opens() {
     for provider in ["claude", "no-such-provider"] {
         let error = f
             .sessions
-            .open(&human(), provider, folder, None)
+            .open(&human(), provider, folder, None, false)
             .await
             .unwrap_err();
         assert!(matches!(error, AcpSessionError::NotAcp(_)));
     }
     let error = f
         .sessions
-        .open(&human(), "synthetic-acp", "relative/folder", None)
+        .open(&human(), "synthetic-acp", "relative/folder", None, false)
         .await
         .unwrap_err();
     assert!(matches!(error, AcpSessionError::BadRequest(_)));
@@ -622,6 +681,7 @@ async fn the_antigravity_sample_runs_end_to_end_and_every_automatic_path_refuses
             id,
             f.folder.path().to_str().unwrap(),
             Some("sess_a"),
+            false,
         )
         .await
         .unwrap();
@@ -638,8 +698,9 @@ async fn the_antigravity_sample_runs_end_to_end_and_every_automatic_path_refuses
 
     // 5. Every automatic path refuses it.
     let registered = RegisteredProviders::from_registry(&registry);
-    assert!(
-        registered.is_acp(id),
+    assert_eq!(
+        registered.human_only_refusal(id),
+        Some(declared::ACP_HUMAN_ONLY),
         "children and relay roles are refused"
     );
     assert!(!registered.is_valid(id));

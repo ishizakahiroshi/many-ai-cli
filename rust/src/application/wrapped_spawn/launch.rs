@@ -439,8 +439,19 @@ fn prepare_resolved(
             [one] => one.starts_with("--effort="),
             _ => false,
         };
+        // A provider that declares version variants spells the effort the
+        // way its installed version takes it, and only the wrapper sees that
+        // executable: it gets the accepted level as its own `--effort`.
+        let versioned = !effort.is_empty()
+            && !spec.effort.is_empty()
+            && crate::profile::declared::with_declared(&spec.provider, |d| {
+                !d.version_variants.is_empty()
+            })
+            .unwrap_or(false);
         if own {
             args.extend(effort.iter().cloned().map(Into::into));
+        } else if versioned {
+            args.extend(["--effort".into(), spec.effort.clone().into()]);
         } else {
             provider_tail.extend(effort.iter().cloned().map(Into::into));
         }
@@ -534,6 +545,20 @@ fn prepare_resolved(
     }
     add_environment(&mut environment, &resolved.route_environment)?;
     add_environment(&mut environment, &resolved.subscription_environment)?;
+    // An AI the person added has no subscription profiles, and the profile id
+    // in the environment is the contract its session shows. One inherited from
+    // the Hub's own environment (a Hub started inside another AI's profile
+    // session) would label it with that other AI's contract, so it is dropped.
+    let subscription_id_env = crate::profile::subscriptions::SUBSCRIPTION_ID_ENV;
+    let drop_inherited_profile = registered
+        && !resolved.subscription_environment.iter().any(|entry| {
+            entry
+                .split_once('=')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(subscription_id_env))
+        });
+    if drop_inherited_profile {
+        environment.remove(&environment_key(subscription_id_env));
+    }
     // The wrapper may explicitly load a PowerShell profile before it starts
     // the provider. Carry only selected environment names (never their values)
     // so that route/account keys outside standard vendor namespaces can also
@@ -615,6 +640,9 @@ fn prepare_resolved(
     }
     overrides.insert(STARTUP_JOB_ENV.into(), None);
     overrides.insert(SPAWN_PROOF_ENV.into(), None);
+    if drop_inherited_profile {
+        overrides.insert(subscription_id_env.into(), None);
+    }
     for (key, value) in environment.into_values() {
         overrides.insert(key.into(), Some(value.into()));
     }

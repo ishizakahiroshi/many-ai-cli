@@ -19,7 +19,7 @@ export const ORCHESTRATION_ROLE_DEFS = [
 export function orchestrationCliOptions(): readonly OrchestrationCLIOption[] {
   return [
     { value: '', labelKey: 'spawn_role_cli_none' },
-    ...declaredProviderIds({ sort: 'hub', includeAcp: false })
+    ...declaredProviderIds({ sort: 'hub', includeHumanOnly: false })
       .filter((id) => providerIsBuiltin(id))
       .map((id) => ({ value: id, label: providerLongLabel(id) })),
   ];

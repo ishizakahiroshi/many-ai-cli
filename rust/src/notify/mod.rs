@@ -37,15 +37,20 @@ static OUTBOUND_SECRETS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)(discord(?:app)?\.com/api/webhooks/)[A-Za-z0-9_\-/]+",
         // An Authorization header, whatever its scheme (Basic, token, ...).
         r#"(?i)((?:proxy-)?authorization["']?[\t ]*[:=][\t ]*["']?)(?:[A-Za-z][A-Za-z0-9_\-]*[\t ]+)?[^\t\n\f\r "',;]+"#,
+        // URL userinfo credentials (`https://user:pass@host`, `postgres://u:p@host`).
+        // Group 1 is the scheme prefix, group 2 is the `@` delimiter kept intact.
+        r#"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^\t\n\f\r "'/@]+(@)"#,
+        // Cookie / Set-Cookie headers often hold multiple `;`-separated values.
+        r#"(?i)((?:set-)?cookie["']?[\t ]*[:=][\t ]*["']?)[^\r\n"']+"#,
         // `NAME=value` / `name: value` / `"name":"value"` where the name ends
-        // in a secret word (GH_TOKEN, x-api-key, client_secret, Set-Cookie).
+        // in a secret word (GH_TOKEN, x-api-key, client_secret, DB_PASS, DB_PWD).
         // A value starting with `:` or `=` is a path (`a::b`) or `==`.
-        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|pwd|credentials?|cookie|key|auth|signature|sig)["']?[\t ]*[:=][\t ]*["']?)[^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*"#,
+        r#"(?i)([A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|[A-Za-z0-9_\-]+pwd|credentials?|key|auth|signature|sig)["']?[\t ]*[:=][\t ]*["']?)[^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*"#,
         // `--token value` / `--password value`. A value that looks like a
         // path, a variable, a redirection, or the next option is kept.
-        r#"(?i)((?:^|[\t "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+["']?)[^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]*"#,
-        // `-u user:password` / `--user=user:password` (curl and similar).
-        r#"((?:^|[\t ])(?:-u|--user)(?:[\t ]+|=)["']?[^\t\n\f\r "':]+:)[^\t\n\f\r "']+"#,
+        r#"(?i)((?:^|[\t "'=])--?[A-Za-z0-9_\-]*(?:token|secret|passw(?:or)?d|passphrase|(?:^|[_\-])pass|pwd|credentials?|cookie|key|auth|signature|sig)[\t ]+["']?)[^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]*"#,
+        // `-u user:password` / `-uuser:password` / `--user=user:password` (curl and similar).
+        r#"((?:^|[\t ])(?:-u[\t ]*|--user(?:[\t ]+|=))["']?[^\t\n\f\r "':]+:)[^\t\n\f\r "']+"#,
     ]
     .iter()
     .map(|p| Regex::new(p).expect("fixed outbound secret regex"))
@@ -64,6 +69,28 @@ fn looks_random(run: &str) -> bool {
     let hex = run.bytes().all(|byte| byte.is_ascii_hexdigit());
     digit && ((upper && lower) || (hex && run.len() >= 32 && (upper || lower)))
 }
+/// Bare `PWD=value` (masked only when `value` is not a filesystem path) and
+/// inline `-p<password>` (masked only when not purely numeric like a port).
+static BARE_PWD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)((?:^|[\t "',;{])pwd["']?[\t ]*[:=][\t ]*["']?)([^\t\n\f\r "',;&:=][^\t\n\f\r "',;&]*)"#)
+        .expect("fixed bare pwd regex")
+});
+static INLINE_DASH_P: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"((?:^|[\t ])-p)([^\t\n\f\r "',;&|<>\-/~.$][^\t\n\f\r "',;&|<>]{2,})"#)
+        .expect("fixed inline -p regex")
+});
+
+fn looks_like_fs_path(value: &str) -> bool {
+    value.starts_with('/')
+        || value.starts_with('~')
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || (value.len() >= 3
+            && value.as_bytes()[0].is_ascii_alphabetic()
+            && value.as_bytes()[1] == b':'
+            && matches!(value.as_bytes()[2], b'/' | b'\\'))
+}
+
 /// Mask a notification body before it is sent to an ntfy server or webhook.
 fn mask_outbound(value: &str) -> String {
     let mut out = mask_secrets(value);
@@ -71,16 +98,39 @@ fn mask_outbound(value: &str) -> String {
         out = regex
             .replace_all(&out, |captures: &regex::Captures<'_>| {
                 let complete = captures.get(0).expect("matched regex has capture zero");
+                let suffix = captures.get(2).map_or("", |m| {
+                    &complete.as_str()[m.start() - complete.start()..m.end() - complete.start()]
+                });
                 match captures.get(1) {
                     Some(prefix) => format!(
-                        "{}***",
+                        "{}***{suffix}",
                         &complete.as_str()[..prefix.end() - complete.start()]
                     ),
-                    None => "***".to_owned(),
+                    None => format!("***{suffix}"),
                 }
             })
             .into_owned();
     }
+    out = BARE_PWD
+        .replace_all(&out, |captures: &regex::Captures<'_>| {
+            let val = &captures[2];
+            if looks_like_fs_path(val) {
+                captures[0].to_owned()
+            } else {
+                format!("{}***", &captures[1])
+            }
+        })
+        .into_owned();
+    out = INLINE_DASH_P
+        .replace_all(&out, |captures: &regex::Captures<'_>| {
+            let val = &captures[2];
+            if val.bytes().all(|b| b.is_ascii_digit()) {
+                captures[0].to_owned()
+            } else {
+                format!("{}***", &captures[1])
+            }
+        })
+        .into_owned();
     LONG_RUN
         .replace_all(&out, |captures: &regex::Captures<'_>| {
             let run = &captures[0];

@@ -30,12 +30,26 @@ pub(super) fn declaration(provider: &str) -> Option<TranscriptDefinition> {
     crate::profile::declared::with_declared(provider, |d| d.transcript.clone()).flatten()
 }
 
-fn safe_id(id: &str) -> bool {
+pub(super) fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The value `{env:NAME}` had for this session: the folder its subscription
+/// profile set for that variable, otherwise `env` (the Hub's environment, which
+/// a session without a profile inherits).
+fn session_env(
+    identity: &TranscriptSessionIdentity,
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if !identity.profile_dir.is_empty() && identity.profile_env.eq_ignore_ascii_case(name) {
+        return Some(identity.profile_dir.clone());
+    }
+    env(name)
 }
 
 /// Resolve a path pattern for this session. `None` when a part it needs
@@ -58,7 +72,7 @@ pub(super) fn expand(
             let value = if token == "home" {
                 non_empty(&identity.home_dir)?
             } else if let Some(name) = token.strip_prefix("env:") {
-                non_empty(&env(name)?)?
+                non_empty(&session_env(identity, name, env)?)?
             } else if token == "cwd_slug:alnum" {
                 trim_cwd(&identity.cwd)?;
                 slug_alnum(&identity.cwd)
@@ -304,6 +318,41 @@ pub(super) fn find(
     find_with(paths, identity, t, &process_env)
 }
 
+/// The shared `file` for this session: `file`, or `file_fallback` when `file`
+/// cannot be resolved (a variable it names is unset). Not checked on disk.
+fn shared_path(
+    identity: &TranscriptSessionIdentity,
+    t: &TranscriptDefinition,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    if t.file.is_empty() {
+        return None;
+    }
+    expand(&t.file, identity, env).or_else(|| {
+        (!t.file_fallback.is_empty())
+            .then(|| expand(&t.file_fallback, identity, env))
+            .flatten()
+    })
+}
+
+/// The shared `file` of this session when it exists.
+pub(super) fn shared_file_with(
+    paths: &RuntimePaths,
+    identity: &TranscriptSessionIdentity,
+    t: &TranscriptDefinition,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    shared_path(identity, t, env).filter(|path| existing_file(paths, path))
+}
+
+pub(super) fn shared_file(
+    paths: &RuntimePaths,
+    identity: &TranscriptSessionIdentity,
+    t: &TranscriptDefinition,
+) -> Option<PathBuf> {
+    shared_file_with(paths, identity, t, &process_env)
+}
+
 pub(super) fn location_with(
     paths: &RuntimePaths,
     identity: &TranscriptSessionIdentity,
@@ -316,7 +365,7 @@ pub(super) fn location_with(
     let unavailable = text(&t.unavailable_reason, "Transcript location is unavailable");
     let not_found = text(&t.not_found_reason, "Transcript not found yet");
     if !t.file.is_empty() {
-        let Some(path) = expand(&t.file, identity, env) else {
+        let Some(path) = shared_path(identity, t, env) else {
             return Location::missing_owned(unavailable);
         };
         return if existing_file(paths, &path) {
@@ -348,7 +397,7 @@ pub(super) fn location(
     location_with(paths, identity, t, &process_env)
 }
 
-fn cap(text: &str) -> String {
+pub(super) fn cap(text: &str) -> String {
     let text = text.trim();
     if text.len() <= TEXT_MAX {
         return text.to_owned();

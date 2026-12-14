@@ -122,10 +122,11 @@ impl ApprovalActions for SessionEngine {
                 if s.binding != request.binding.session || !s.connected {
                     return Err(ApprovalActionError::StaleWrapper);
                 }
-                // Permission answers for an ACP provider come from a person on
-                // the dashboard only: no rule, batch, one-tap link or policy.
+                // Permission answers for a provider that only a person drives
+                // (ACP, or declared `human_only`) come from a person on the
+                // dashboard only: no rule, batch, one-tap link or policy.
                 if !matches!(request.origin, NativeActionOrigin::User)
-                    && crate::profile::declared::is_acp(&s.snapshot.provider)
+                    && crate::profile::declared::is_human_only(&s.snapshot.provider)
                 {
                     return Err(ApprovalActionError::HumanOnly);
                 }

@@ -11,6 +11,7 @@ import {
   providerInterruptKey,
   providerIsAcp,
   providerIsBuiltin,
+  providerIsHumanOnly,
   providerLongLabel,
   providerPermissionChoices,
   providerShortLabel,
@@ -20,7 +21,7 @@ import {
 } from '../src/app/provider-declarations';
 import { BUILTIN_DECLARATIONS_SEED, seedBuiltinProviderDeclarations } from '../src/app/provider-declarations-seed';
 import { orchestrationCliOptions } from '../src/app/orchestration-roles';
-import { isRegisteredChildProvider } from '../src/app/spawn-confirm-store';
+import { isRegisteredChildProvider, registeredChildProviderChoices } from '../src/app/spawn-confirm-store';
 import { defaultApprovalSettings, selectedApprovalSettings } from '../src/app/spawn-approval-memory';
 import { shouldBypassCursorHideFilterForProvider } from '../src/app/cursor-hide-filter';
 
@@ -155,8 +156,29 @@ describe('a registered AI CLI is handled by the same functions', () => {
   test('an ACP provider is kept out of the automatic lists', () => {
     cacheProviderDeclarations([...BUILTIN_DECLARATIONS_SEED, { ...REGISTERED, id: 'by-hand', connection: 'acp' }]);
     expect(providerIsAcp('by-hand')).toBe(true);
+    expect(providerIsHumanOnly('by-hand')).toBe(true);
     expect(declaredProviderIds({ includeAcp: false })).not.toContain('by-hand');
+    expect(declaredProviderIds({ includeHumanOnly: false })).not.toContain('by-hand');
     expect(declaredProviderIds()).toContain('by-hand');
+  });
+
+  test('a human_only terminal provider is kept out of the automatic lists but stays a terminal AI', () => {
+    cacheProviderDeclarations([
+      ...BUILTIN_DECLARATIONS_SEED,
+      REGISTERED,
+      { ...REGISTERED, id: 'synthetic-person', human_only: true },
+    ]);
+    expect(providerIsHumanOnly('synthetic-person')).toBe(true);
+    expect(providerIsAcp('synthetic-person')).toBe(false);
+    expect(providerIsHumanOnly('synthetic-cli')).toBe(false);
+    expect(declaredProviderIds({ includeHumanOnly: false })).not.toContain('synthetic-person');
+    expect(declaredProviderIds({ includeHumanOnly: false })).toContain('synthetic-cli');
+    expect(declaredProviderIds({ includeAcp: false })).toContain('synthetic-person');
+    const children = registeredChildProviderChoices([
+      { id: 'synthetic-cli', display_name: 'Synthetic' },
+      { id: 'synthetic-person', display_name: 'Person' },
+    ]).map((choice) => choice.value);
+    expect(children).toEqual(['synthetic-cli']);
   });
 });
 

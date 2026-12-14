@@ -2,6 +2,7 @@
 mod declared;
 mod discovery;
 mod grok;
+mod opencode_store;
 #[cfg(test)]
 mod tests;
 pub use discovery::Location as AgentLogLocation;
@@ -192,13 +193,27 @@ impl AgentHistory {
                 .filter(|v| *v >= -1)
                 .ok_or_else(|| Error::bad("invalid cursor"))?
         };
-        let Some(path) = declared::find(&self.paths, identity, t) else {
-            return Ok(empty_chat(true));
-        };
-        let messages = declared::read_messages(&self.paths, &path, reader).map_err(|_| {
+        let unreadable = |_| {
             (self.warning)("agent_chat_read");
             Error::missing("agent transcript not readable")
-        })?;
+        };
+        let messages = if reader.format == "opencode_sqlite" {
+            // One store shared by every session: the session is matched inside it.
+            let Some(path) = declared::shared_file(&self.paths, identity, t) else {
+                return Ok(empty_chat(true));
+            };
+            let Some(messages) =
+                opencode_store::read_messages(&self.paths, &path, identity).map_err(unreadable)?
+            else {
+                return Ok(empty_chat(true));
+            };
+            messages
+        } else {
+            let Some(path) = declared::find(&self.paths, identity, t) else {
+                return Ok(empty_chat(true));
+            };
+            declared::read_messages(&self.paths, &path, reader).map_err(unreadable)?
+        };
         let (messages, start, total) =
             declared::page(messages, limit, (cursor >= 0).then_some(cursor as usize));
         Ok(

@@ -567,7 +567,12 @@ struct Tails {
     /// look like a tail ("成果: 試験が通った") stay in the text.
     rest: String,
 }
+#[cfg(test)]
 fn tails(summary: &str, root: &Path) -> Tails {
+    tails_for(summary, root, None)
+}
+
+fn tails_for(summary: &str, root: &Path, board_url: Option<&str>) -> Tails {
     static PLAN: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?:^|\s)計画[:：]\s*(\S+)").unwrap());
     static OUTCOME: LazyLock<regex::Regex> =
@@ -583,12 +588,12 @@ fn tails(summary: &str, root: &Path) -> Tails {
     let plan = take(&PLAN, &|raw| {
         // A path has a separator or an extension; plain words are not a plan.
         (raw.contains(['/', '\\', '.']))
-            .then(|| plan_ref(raw, root))
+            .then(|| plan_ref_for(raw, root, board_url))
             .flatten()
     });
     let outcome = take(&OUTCOME, &|raw| {
         let url = unwrapped(raw);
-        https_ok(url).then(|| url.to_owned())
+        https_ok_for(url, board_url).then(|| url.to_owned())
     });
     Tails {
         plan,
@@ -624,11 +629,45 @@ fn commit_hashes(summary: &str) -> Vec<String> {
     found
 }
 
-/// What the board accepts as a link: `https://host/...` without user info,
-/// query or fragment, and without anything `mask_secrets` would hide. The link
-/// is cut out of the summary text before that text is masked, so it has to be
-/// checked here; a URL refused here stays in the (masked) note text instead.
+/// Hosts allowed for board links extracted from model-written summaries
+/// (`成果:` / `計画:`). Audit N33 (P09): prevents untrusted model output from
+/// attaching arbitrary external URLs as clickable board `ref` links.
+const ALLOWED_LINK_HOSTS: &[&str] = &[
+    "github.com",
+    "gist.github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "codeberg.org",
+];
+
+fn link_host_allowed(host: &str, board_url: Option<&str>) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if ALLOWED_LINK_HOSTS.iter().any(|allowed| host == *allowed) {
+        return true;
+    }
+    board_url
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .and_then(|u| {
+            (u.scheme() == "https")
+                .then(|| {
+                    u.host_str()
+                        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                })
+                .flatten()
+        })
+        .is_some_and(|board_host| board_host == host)
+}
+
+/// What the board accepts as a link: `https://host/...` on an allowed host,
+/// without user info, query or fragment, and without anything `mask_secrets`
+/// would hide. The link is cut out of the summary text before that text is
+/// masked, so it has to be checked here; a URL refused here stays in the
+/// (masked) note text instead.
 fn https_ok(url: &str) -> bool {
+    https_ok_for(url, None)
+}
+
+fn https_ok_for(url: &str, board_url: Option<&str>) -> bool {
     url.starts_with("https://")
         && url.chars().count() <= REF_MAX
         && !url
@@ -638,7 +677,8 @@ fn https_ok(url: &str) -> bool {
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\' || c == '…')
         && mask_secrets(url) == url
         && reqwest::Url::parse(url).is_ok_and(|u| {
-            u.host_str().is_some()
+            u.host_str()
+                .is_some_and(|host| link_host_allowed(host, board_url))
                 && u.username().is_empty()
                 && u.password().is_none()
                 && u.query().is_none()
@@ -649,10 +689,15 @@ fn https_ok(url: &str) -> bool {
 /// A declared plan in the form the board keeps as `source_ref`: an https URL,
 /// or a path relative to the repository with `/` separators. A path written in
 /// full is accepted when it lies inside `root`.
+#[cfg(test)]
 fn plan_ref(raw: &str, root: &Path) -> Option<String> {
+    plan_ref_for(raw, root, None)
+}
+
+fn plan_ref_for(raw: &str, root: &Path, board_url: Option<&str>) -> Option<String> {
     let raw = unwrapped(raw.trim());
     if raw.starts_with("https://") {
-        return https_ok(raw).then(|| raw.to_owned());
+        return https_ok_for(raw, board_url).then(|| raw.to_owned());
     }
     let mut path = raw.replace('\\', "/");
     let base = root.to_string_lossy().replace('\\', "/");
@@ -1409,7 +1454,7 @@ impl BoardSync {
 
     async fn note(&self, session: LiveSessionId, seat: &Seat, kind: &str, summary: &str) {
         let target = &seat.target;
-        let tails = tails(summary, &seat.root);
+        let tails = tails_for(summary, &seat.root, Some(&target.url));
         let mut piece = lock(&self.pieces)
             .get(&session)
             .cloned()

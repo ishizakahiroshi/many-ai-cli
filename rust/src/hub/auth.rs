@@ -325,6 +325,25 @@ pub fn require_host(request: &Request, config: &Config, port: i64) -> Result<(),
         Err(Response::error(403, "forbidden", "host not allowed"))
     }
 }
+/// The browser's half of the dashboard's proof (the signed UI cookie is the
+/// other half): same-origin Fetch Metadata and an allowed Origin. Browsers
+/// leave Origin out of a same-origin GET or HEAD (Fetch Standard), so a read
+/// without Origin passes on the Fetch Metadata alone; a read that names an
+/// Origin must name an allowed one, and every other method must name one.
+pub fn dashboard_fetch(request: &Request, port: i64, hosts: &[String]) -> bool {
+    if !request
+        .header("Sec-Fetch-Site")
+        .trim()
+        .eq_ignore_ascii_case("same-origin")
+    {
+        return false;
+    }
+    let origin = request.header("Origin").trim();
+    if origin.is_empty() {
+        return matches!(request.method.as_str(), "GET" | "HEAD");
+    }
+    allowed_origin(origin, port, hosts, request_authority(request))
+}
 pub fn require_origin(request: &Request, config: &Config, port: i64) -> Result<(), Response> {
     let origin = request.header("Origin").trim();
     let allowed = if !origin.is_empty() {

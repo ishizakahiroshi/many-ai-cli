@@ -40,6 +40,78 @@ impl SpawnError {
         }
     }
 }
+/// A request that does not carry the signed-in dashboard's proof (the Hub
+/// token alone: the CLI, another AI, a script) may not start a terminal
+/// provider declared `human_only`.
+pub(crate) const DASHBOARD_REQUIRED: SpawnError = SpawnError {
+    status: 403,
+    code: "dashboard_required",
+    detail: crate::profile::declared::HUMAN_ONLY_DASHBOARD,
+};
+/// An ACP definition carries an argument that approves every tool call on its
+/// own: the start is refused before anything runs (`human_only_launch_refusal`).
+pub(crate) const AUTO_APPROVE_REFUSED: SpawnError = SpawnError {
+    status: 403,
+    code: "auto_approve_refused",
+    detail: crate::profile::declared::HUMAN_ONLY_AUTO_APPROVE,
+};
+/// A start of a terminal provider declared `human_only` is the person's own
+/// interactive session, asked for by the signed-in dashboard: not a conductor,
+/// not a handoff from another session, and not a headless run. Interactive
+/// permission modes chosen by the person remain allowed.
+fn human_only_start(
+    body: &OrdinarySpawnRequest,
+    from_ui: bool,
+    declared: &crate::proto::provider::Definition,
+) -> Result<(), SpawnError> {
+    if !from_ui {
+        return Err(DASHBOARD_REQUIRED);
+    }
+    if crate::profile::declared::human_only_launch_refusal(declared, &[] as &[&str]).is_some() {
+        return Err(AUTO_APPROVE_REFUSED);
+    }
+    if body.orchestration
+        || body.handoff_from != 0
+        || config::is_headless_execution_mode(&body.execution_mode)
+    {
+        return Err(SpawnError {
+            status: 403,
+            code: "automation_refused",
+            detail: crate::profile::declared::HUMAN_ONLY,
+        });
+    }
+    Ok(())
+}
+/// Whether a start may carry this thinking-effort level. A built-in checks it
+/// against its shipped levels, as before. A provider the person added maps the
+/// level through its own definition (`launch.effort_args`, limited to
+/// `launch.effort_levels` when it lists them) and keeps the built-ins' shape
+/// rule, so a value that would be read as a flag (`-…`) never reaches its
+/// command line. Without a mapping it takes no level.
+fn valid_effort(
+    provider: &str,
+    effort: &str,
+    definition: Option<&crate::proto::provider::EffectiveDefinition>,
+) -> bool {
+    if effort.is_empty() {
+        return true;
+    }
+    let registered =
+        !crate::proto::provider::BUILTIN_PROVIDER_IDS.contains(&provider) && provider != "shell";
+    if !registered {
+        return config::validate_effort(provider, effort).is_ok();
+    }
+    let Some(definition) = definition else {
+        return false;
+    };
+    definition
+        .definition
+        .launch
+        .as_ref()
+        .is_some_and(|l| !l.effort_args.is_empty())
+        && crate::core_provider_launch::interactive::valid_effort_level_shape(effort)
+        && crate::profile::registry::effort_args(definition, effort).is_ok()
+}
 pub trait OrdinarySpawnHooks: Send + Sync {
     /// Required registration delivery owner; execute only after core accepts
     /// metadata, never against an unregistered label or an invented session ID.
@@ -158,6 +230,7 @@ impl OrdinarySpawnService {
         body.validate()?;
         let service = self.clone();
         let waiter = waiter.clone();
+        let from_ui = verified.from_ui();
         // Dropping TaskWaiter detaches only the HTTP observer. The retained Hub
         // request lane drains the owned worktree/native workflow at shutdown.
         let permit = self
@@ -165,7 +238,11 @@ impl OrdinarySpawnService {
             .request_permit()
             .map_err(|_| unavailable("Hub is stopping"))?;
         permit
-            .start(async move { service.spawn_owned(body, waiter, now, offset).await })
+            .start(async move {
+                service
+                    .spawn_owned(body, from_ui, waiter, now, offset)
+                    .await
+            })
             .wait()
             .await
             .unwrap_or({
@@ -179,6 +256,7 @@ impl OrdinarySpawnService {
     async fn spawn_owned(
         &self,
         mut body: OrdinarySpawnRequest,
+        from_ui: bool,
         waiter: HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
@@ -196,16 +274,22 @@ impl OrdinarySpawnService {
         {
             return Err(SpawnError::bad("invalid provider"));
         }
+        let declared = registry.declared(&body.provider);
         // A provider reached over ACP is never started as a terminal session.
-        if registry
-            .declared(&body.provider)
-            .is_some_and(|d| !crate::profile::declared::automation_allowed(&d))
+        if declared
+            .as_ref()
+            .is_some_and(crate::profile::declared::connects_over_acp)
         {
             return Err(SpawnError {
                 status: 400,
                 code: "acp_provider",
                 detail: "this AI is reached over ACP and cannot start as a terminal session",
             });
+        }
+        // A terminal provider declared `human_only` starts only as a person's
+        // own session from the signed-in dashboard.
+        if let Some(declared) = declared.as_ref().filter(|d| d.human_only) {
+            human_only_start(&body, from_ui, declared)?;
         }
         let lease = self
             .core
@@ -230,12 +314,7 @@ impl OrdinarySpawnService {
                 offset,
                 lease.id,
                 &mut ownership,
-                definition.as_ref().is_some_and(|d| {
-                    d.definition
-                        .launch
-                        .as_ref()
-                        .is_some_and(|l| l.headless.is_some())
-                }),
+                definition.as_ref(),
             )
             .await;
         let (spec, policy, kind) = match prepared {
@@ -286,8 +365,14 @@ impl OrdinarySpawnService {
         offset: i32,
         attempt: SpawnAttemptId,
         ownership: &mut PreparationOwnership,
-        headless: bool,
+        definition: Option<&crate::proto::provider::EffectiveDefinition>,
     ) -> Result<(WrappedSpawnSpec, ResolvedSpawnPolicy, WrappedStartKind), SpawnError> {
+        let headless = definition.is_some_and(|d| {
+            d.definition
+                .launch
+                .as_ref()
+                .is_some_and(|l| l.headless.is_some())
+        });
         let cfg = self
             .config
             .snapshot()
@@ -296,8 +381,9 @@ impl OrdinarySpawnService {
         body.effort = body.effort.trim().to_owned();
         body.execution_mode = config::normalize_execution_mode(&body.execution_mode);
         body.permission_preset = config::normalize_permission_preset(&body.permission_preset);
-        config::validate_effort(&body.provider, &body.effort)
-            .map_err(|_| SpawnError::bad("invalid effort"))?;
+        if !valid_effort(&body.provider, &body.effort, definition) {
+            return Err(SpawnError::bad("invalid effort"));
+        }
         config::validate_permission_preset(&body.permission_preset)
             .map_err(|_| SpawnError::bad("invalid permission_preset"))?;
         body.execution_mode = config::resolve_execution_mode(

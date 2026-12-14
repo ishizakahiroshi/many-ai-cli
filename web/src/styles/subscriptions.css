@@ -69,6 +69,20 @@
 }
 .subs-browser-label { font-size: var(--fs-2xs); opacity: 0.8; }
 .subs-browser-select { width: auto; min-width: 0; }
+/* 「本人の skill と全体の指示を渡さない」。ブラウザ操作の欄と同じ並びの小さな補助欄。
+   追加欄では、名前の入力と「追加」の間に置く。 */
+.subs-withhold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.subs-withhold-label { font-size: var(--fs-2xs); }
+/* 何が隠れて何が残るかの説明。行を詰めず、provider の枠の下で独立して読めるようにする。 */
+.subs-withhold-note { margin-top: 6px; line-height: 1.55; }
 .subs-status {
   font-size: var(--fs-xs);
   color: var(--muted);

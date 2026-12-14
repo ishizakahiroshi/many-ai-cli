@@ -501,3 +501,130 @@ async fn an_acp_provider_is_refused_by_the_grid() {
     );
     assert!(capture.requests.lock().unwrap().is_empty());
 }
+
+/// A terminal provider declared `human_only` opens in a grid only when the
+/// dashboard's proof came with the start.
+#[tokio::test]
+async fn a_human_only_provider_opens_in_a_grid_only_from_the_dashboard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    let home = tmp.path().join("home");
+    let trial = tmp.path().join("trial");
+    let installed = tmp.path().join("installed");
+    for path in [&cwd, &home, &trial, &installed] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let paths = RuntimePaths::trial(&trial, 49184, &installed).unwrap();
+    let capture = Arc::new(Capture {
+        requests: Mutex::new(vec![]),
+        fail_at: 0,
+    });
+    let core = Arc::new(SessionEngine::new(
+        EngineOptions::default(),
+        Arc::new(SessionJournal::new(
+            paths,
+            None,
+            JournalOptions {
+                session_enabled: false,
+                max_bytes: 0,
+            },
+        )),
+        Arc::new(Boundary),
+        Arc::new(Boundary),
+        capture.clone(),
+        CoreEventBus::new(16).unwrap(),
+    ));
+    let registry = Registry::build(
+        Layers {
+            embedded: Some(embedded_definitions().unwrap()),
+            user: Some(vec![
+                crate::proto::provider::Definition {
+                    schema_version: 1,
+                    id: "fixture-person".into(),
+                    display_name: "Fixture Person".into(),
+                    human_only: true,
+                    launch: Some(crate::proto::provider::LaunchDefinition {
+                        executable: "fixture-person-bin".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                crate::proto::provider::Definition {
+                    schema_version: 1,
+                    id: "fixture-person-auto".into(),
+                    display_name: "Fixture Person Auto".into(),
+                    human_only: true,
+                    launch: Some(crate::proto::provider::LaunchDefinition {
+                        executable: "fixture-person-bin".into(),
+                        args: vec![format!(
+                            "{}=1",
+                            crate::profile::declared::AUTO_APPROVE_ARGS[0]
+                        )],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        },
+        &default_adapters(),
+    );
+    let tasks = crate::hub::task_owner::HubTaskOwner::new(tokio::runtime::Handle::current());
+    let service = Arc::new(GridSpawn::new(Dependencies {
+        core: core.clone(),
+        registry: Arc::new(move || Ok(registry.clone())),
+        hub_cwd: cwd,
+        home,
+        environment: vec![],
+        tasks: tasks.handle(),
+    }));
+    let body = || GridRequest {
+        preset: "ai+shell".into(),
+        provider: "fixture-person".into(),
+        count: 2,
+        ..Default::default()
+    };
+    let epoch = core.auth_epoch();
+    let token_only = VerifiedConfirmationRequest::after_server_authentication(epoch);
+    let error = service.spawn(body(), &token_only).await.err().unwrap();
+    assert_eq!(
+        (error.status, error.code, error.detail),
+        (
+            403,
+            "dashboard_required",
+            crate::profile::declared::HUMAN_ONLY_DASHBOARD
+        )
+    );
+    assert!(capture.requests.lock().unwrap().is_empty());
+    let dashboard = VerifiedConfirmationRequest::after_server_authentication(epoch)
+        .with_ui_origin(Some(VerifiedUiOrigin::after_server_verification(epoch)));
+    // A terminal `human_only` definition with an auto-approve flag still
+    // requires the signed-in dashboard, and opens once asked from the
+    // dashboard.
+    let auto = || {
+        let mut req = body();
+        req.provider = "fixture-person-auto".into();
+        req
+    };
+    assert_eq!(
+        service.spawn(auto(), &token_only).await.err().unwrap(),
+        crate::application::ordinary_spawn::DASHBOARD_REQUIRED
+    );
+    assert!(capture.requests.lock().unwrap().is_empty());
+    let auto_result = service.spawn(auto(), &dashboard).await.unwrap();
+    assert_eq!(auto_result.count, 2);
+    let result = service.spawn(body(), &dashboard).await.unwrap();
+    assert_eq!(result.count, 2);
+    {
+        let requests = capture.requests.lock().unwrap();
+        assert_eq!(requests[0].spec.provider, "fixture-person-auto");
+        assert_eq!(requests[2].spec.provider, "fixture-person");
+    }
+    // A shell-only grid never asks about a provider.
+    let shells = GridRequest {
+        preset: "shell".into(),
+        count: 1,
+        ..Default::default()
+    };
+    assert!(service.spawn(shells, &token_only).await.is_ok());
+}

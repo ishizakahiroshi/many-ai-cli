@@ -11,6 +11,32 @@ struct FrameReservationGuard<'a> {
     engine: &'a SessionEngine,
     reservation: Option<InputReservation>,
 }
+/// Why a session of `provider` refuses input of this origin, and whether the
+/// provider is reached over ACP. A provider that only a person drives takes
+/// input from the authenticated dashboard only (typing, an approval button,
+/// the person's own approval answer). A `human_only` terminal session also
+/// takes its first prompt (`InitialPrompt`): it can only have been started
+/// from the signed-in dashboard, so that prompt is what the person typed in
+/// the start form. ACP takes none. `None` for every other provider.
+fn human_only_input_refusal(
+    provider: &str,
+    authority: &InputAuthority,
+) -> Option<(&'static str, bool)> {
+    if matches!(
+        authority,
+        InputAuthority::Ui(_)
+            | InputAuthority::UiApproval { .. }
+            | InputAuthority::NativeApproval(_)
+    ) {
+        return None;
+    }
+    let (reason, acp) = crate::profile::declared::with_declared(provider, |d| {
+        crate::profile::declared::human_only_reason(d)
+            .map(|reason| (reason, crate::profile::declared::connects_over_acp(d)))
+    })
+    .flatten()?;
+    (acp || !matches!(authority, InputAuthority::InitialPrompt)).then_some((reason, acp))
+}
 impl Session {
     fn ui_approval_matches(&self, identity: &CandidateIdentity) -> bool {
         !identity.key.is_empty()
@@ -33,12 +59,8 @@ impl Session {
     /// answers one prompt, the next that reads the same (same question and
     /// options) gets no record, yet it would take the Enter all the same.
     pub(super) fn guarded_input_block(&self) -> Option<&'static str> {
-        if self.approval.record().is_some()
-            || self.native_prompt_visible
-            || self.snapshot.activity.awaiting_approval
-            || self.snapshot.activity.awaiting_user
-        {
-            Some(INPUT_BLOCKED_BY_APPROVAL)
+        if let Some(detail) = self.approval_input_block() {
+            Some(detail)
         } else if !self.connected
             || self.input.initial_prompt_phase()
             || self.input.pending_len() != 0
@@ -48,6 +70,19 @@ impl Session {
         } else {
             None
         }
+    }
+    /// The approval half of `guarded_input_block`: an open approval (with or
+    /// without a record) would take the Hub's Enter as its answer. The first
+    /// instruction (`InitialPrompt`) checks only this half, because it is the
+    /// input the startup gate is waiting for. Audit K14: it skipped the check,
+    /// so its paste and Enter could confirm a startup prompt such as a
+    /// folder-trust question.
+    pub(super) fn approval_input_block(&self) -> Option<&'static str> {
+        (self.approval.record().is_some()
+            || self.native_prompt_visible
+            || self.snapshot.activity.awaiting_approval
+            || self.snapshot.activity.awaiting_user)
+            .then_some(INPUT_BLOCKED_BY_APPROVAL)
     }
 }
 impl Drop for FrameReservationGuard<'_> {
@@ -68,6 +103,16 @@ impl SessionEngine {
             Ok(session) => session.guarded_input_block(),
             Err(_) => Some(INPUT_NOT_READY),
         }
+    }
+    /// `INPUT_BLOCKED_BY_APPROVAL` while this session shows an approval that
+    /// the first instruction's Enter would answer, else `None`. For the
+    /// driver's decision before it types; the write checks again under the lock.
+    pub fn approval_input_block(&self, binding: SessionBinding) -> Option<&'static str> {
+        let mut state = lock(&self.state);
+        state
+            .session(binding)
+            .ok()
+            .and_then(|session| session.approval_input_block())
     }
     pub(super) fn input_ticket(
         &self,
@@ -91,16 +136,15 @@ impl SessionEngine {
         let s = state.session(binding)?;
         // A session of a provider reached over ACP takes input only from the
         // authenticated dashboard (a person); never from the Hub's own paths.
-        if !matches!(
-            authority,
-            InputAuthority::Ui(_)
-                | InputAuthority::UiApproval { .. }
-                | InputAuthority::NativeApproval(_)
-        ) && crate::profile::declared::is_acp(&s.snapshot.provider)
+        // A `human_only` terminal session is refused its Hub input where it
+        // enters (`submit`, by origin), because the dashboard's own typing and
+        // the queue it waits in are delivered here as `Internal`; only the
+        // Hub's guarded text, which never comes from a person, is refused here
+        // as well.
+        if let Some((reason, acp)) = human_only_input_refusal(&s.snapshot.provider, authority)
+            && (acp || matches!(authority, InputAuthority::GuardedInternal))
         {
-            return Err(SessionError::InvalidRequest(
-                crate::profile::declared::ACP_HUMAN_ONLY.into(),
-            ));
+            return Err(SessionError::InvalidRequest(reason.into()));
         }
         if !s.connected {
             return Err(SessionError::Transport("wrapper not connected".into()));
@@ -123,7 +167,29 @@ impl SessionEngine {
         {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
+        if matches!(authority, InputAuthority::InitialPrompt)
+            && let Some(detail) = s.approval_input_block()
+        {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
         Ok(())
+    }
+    /// The first instruction's frames (paste, Enter and the extra Enter) are
+    /// re-checked under the state lock through the synchronous dispatch, so an
+    /// approval that appeared after the driver looked still stops them (K14).
+    fn dispatch_initial_prompt(
+        &self,
+        binding: SessionBinding,
+        dispatch: &mut dyn FnMut() -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        let mut state = lock(&self.state);
+        let session = state.session(binding)?;
+        if let Some(detail) = session.approval_input_block() {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
+        let result = dispatch();
+        drop(state);
+        result
     }
     /// Re-checks under the state lock through the synchronous dispatch, so an
     /// approval recorded meanwhile stops the frame (paste, Enter or its resend).
@@ -257,6 +323,14 @@ impl SessionEngine {
                     binding,
                     message,
                     Box::new(move |dispatch| self.dispatch_guarded_internal(binding, dispatch)),
+                )
+                .await
+        } else if matches!(authority, InputAuthority::InitialPrompt) {
+            self.transport
+                .send_guarded(
+                    binding,
+                    message,
+                    Box::new(move |dispatch| self.dispatch_initial_prompt(binding, dispatch)),
                 )
                 .await
         } else {
@@ -483,6 +557,13 @@ impl SessionEngine {
         {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
+        // The first instruction must not close an open approval as a new turn
+        // either (K14); only the approval half applies to it.
+        if matches!(request.authority, InputAuthority::InitialPrompt)
+            && let Some(detail) = s.approval_input_block()
+        {
+            return Err(SessionError::InvalidRequest(detail.into()));
+        }
         let mut effects = CoreEffects::default();
         let mut post = CoreEffects::default();
         let mut summary_update = None;
@@ -694,6 +775,27 @@ impl InputQueue for SessionEngine {
                 };
                 return receipt;
             }
+            // A `human_only` terminal session takes no input from the Hub's own
+            // paths. Refused here, by the input's origin, before it could touch
+            // the session's turn state, wait in its queue or be held for a
+            // retry (the dashboard's typing is delivered onward as `Internal`,
+            // so the delivery check cannot tell the two apart). An ACP session
+            // keeps its check at delivery (`input_valid`), as before.
+            let provider = lock(&self.state)
+                .sessions
+                .get(&binding.session)
+                .filter(|s| s.binding == binding)
+                .map(|s| s.snapshot.provider.clone());
+            if let Some((reason, false)) = provider
+                .as_deref()
+                .and_then(|provider| human_only_input_refusal(provider, &request.authority))
+            {
+                receipt.disposition = InputDisposition::Failed {
+                    unsent_remainder: request.bytes,
+                    detail: reason.into(),
+                };
+                return receipt;
+            }
             let now = now.checked_add(enqueued_at.elapsed()).unwrap_or(now);
             // Go holds an authorization read guard over accepted handleInput,
             // including persistence/Git capture and deferred Enter. Revocation
@@ -821,16 +923,24 @@ impl InputQueue for SessionEngine {
                 session.awaiting_submit_enter = false;
             }
             if !result.remainder.is_empty() {
+                let held = match &result.error {
+                    Some(SessionError::InvalidRequest(detail)) if guarded_input_held(detail) => {
+                        Some(detail.clone())
+                    }
+                    _ => None,
+                };
                 // Revoked/cancelled work is never silently resurrected on reconnect,
-                // and orchestration text stopped by an approval is never replayed
-                // later without that check (the caller retries instead).
+                // and orchestration text or a first instruction stopped by an
+                // approval is never replayed later without that check (the
+                // caller retries or reports instead; K14).
                 if !matches!(
                     request.authority,
                     InputAuthority::UiApproval { .. } | InputAuthority::GuardedInternal
                 ) && !matches!(
                     result.error,
                     Some(SessionError::AuthenticationExpired | SessionError::Cancelled)
-                ) {
+                ) && held.is_none()
+                {
                     let mut state = lock(&self.state);
                     if let Some(s) = state
                         .sessions
@@ -844,18 +954,14 @@ impl InputQueue for SessionEngine {
                         }
                     }
                 }
-                let held = match &result.error {
-                    Some(SessionError::InvalidRequest(detail)) if guarded_input_held(detail) => {
-                        Some(detail.clone())
-                    }
-                    _ => None,
-                };
+                let queued = held.is_none();
                 receipt.disposition = InputDisposition::Failed {
                     unsent_remainder: result.remainder,
                     detail: held.unwrap_or_else(|| format!("{:?}", result.error)),
                 };
-                // Guarded text is never queued, so there is no "deferred" notice.
-                if !matches!(request.authority, InputAuthority::GuardedInternal) {
+                // Guarded text and held input are never queued, so there is no
+                // "deferred" notice.
+                if !matches!(request.authority, InputAuthority::GuardedInternal) && queued {
                     let effects = self
                         .broadcast_ui(deferred_message(binding.session, DeferredReason::Wrapper));
                     if let Err(e) = self.apply_effects(effects).await {

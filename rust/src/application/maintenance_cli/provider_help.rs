@@ -106,6 +106,11 @@ IF YOU ARE AN AI AGENT ASKED TO ADD A NEW CLI
   never extract or relay its sign-in token. A sample for Antigravity is docs/samples/acp-agent-sample.json
   in the repository (add it only when the user asks: provider add --definition <file>). Report what
   the vendor's current terms say and the URL; the user decides whether to use it.
+  A terminal CLI declared \"human_only\": true is driven by a person only in the same way: it starts
+  only from the dashboard, is never a child, relay, routine, board or headless target, and the Hub
+  never runs it on its own (no version check, update or provider test). Set it only when the user
+  asks, and never remove it from a definition. A sample for Antigravity in a terminal is
+  docs/samples/antigravity-terminal-sample.json.
   Things you must not do: print, read aloud or ask for the Hub token (the command reads it
   itself); answer a first-run \"do you trust this folder\" or a login prompt of the new CLI
   (the user answers those in the dashboard session); keep retrying with different flags if

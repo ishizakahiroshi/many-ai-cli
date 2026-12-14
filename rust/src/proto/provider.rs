@@ -177,6 +177,17 @@ pub struct Definition {
         skip_serializing_if = "String::is_empty"
     )]
     pub connection: String,
+    /// A terminal (PTY) provider that only a person drives. Like `connection:
+    /// acp`, no automated path may use it (child, relay, routine, board,
+    /// handoff, automatic approval, Hub input); unlike it, it runs as a
+    /// terminal session, started only from the signed-in dashboard. Such a
+    /// definition declares no headless mode, routines or permission modes.
+    #[serde(
+        rename = "human_only",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_false"
+    )]
+    pub human_only: bool,
     #[serde(rename = "slash_commands", skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<SlashCommandsDefinition>,
     #[serde(rename = "permissions", skip_serializing_if = "Option::is_none")]
@@ -197,6 +208,371 @@ pub struct Definition {
     pub approval: Option<ApprovalDefinition>,
     #[serde(rename = "instructions", skip_serializing_if = "Option::is_none")]
     pub instructions: Option<InstructionsDefinition>,
+    /// Versions of the CLI that take a few launch values differently (see
+    /// [`VersionVariantDefinition`]). The first one whose pattern matches the
+    /// CLI's version line applies; none matching (or no version known) keeps
+    /// the definition as written.
+    #[serde(
+        rename = "version_variants",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub version_variants: Vec<VersionVariantDefinition>,
+}
+
+/// One version of a CLI whose launch differs from the definition's own values.
+/// Rust only. Which one applies is read from the first non-empty line the CLI
+/// prints for its version arguments (`update.version_args`, else `--version`);
+/// a CLI whose version is unknown or matches no pattern launches as written.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VersionVariantDefinition {
+    /// Short name for diagnostics (`v2`).
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    /// Regular expression matched against the version line.
+    #[serde(
+        rename = "version_pattern",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub version_pattern: String,
+    #[serde(rename = "launch", skip_serializing_if = "Option::is_none")]
+    pub launch: Option<VariantLaunchDefinition>,
+    /// Only `list` is read: the command that prints this version's model list.
+    #[serde(rename = "models", skip_serializing_if = "Option::is_none")]
+    pub models: Option<VariantModelsDefinition>,
+    /// The login arguments of this version.
+    #[serde(rename = "login", skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginDefinition>,
+    /// What this version keeps in folders of its own inside a subscription
+    /// profile (see [`VariantProfileDefinition`]).
+    #[serde(rename = "profile", skip_serializing_if = "Option::is_none")]
+    pub profile: Option<VariantProfileDefinition>,
+    /// How the Hub asks this version whether a subscription profile is signed
+    /// in (see [`VariantStatusDefinition`]).
+    #[serde(rename = "status", skip_serializing_if = "Option::is_none")]
+    pub status: Option<VariantStatusDefinition>,
+    /// How this version is kept from reading the person's own skills and
+    /// global instructions, for a subscription profile set to withhold them
+    /// (see [`VariantWithholdDefinition`]).
+    #[serde(rename = "withhold", skip_serializing_if = "Option::is_none")]
+    pub withhold: Option<VariantWithholdDefinition>,
+}
+
+/// What a session of a subscription profile that withholds the person's own
+/// skills and global instructions gets from this version. Applies only to a
+/// session that runs with such a profile; any other launch is not changed. A
+/// profile set to withhold whose CLI version declares none of this does not
+/// launch (it would pass them).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantWithholdDefinition {
+    /// Environment variables set to these values.
+    #[serde(
+        rename = "env",
+        deserialize_with = "go_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub env: BTreeMap<String, String>,
+    /// Entries added to a list inside the JSON object one environment variable
+    /// carries (see [`WithholdConfigEnvDefinition`]).
+    #[serde(rename = "config_env", skip_serializing_if = "Option::is_none")]
+    pub config_env: Option<WithholdConfigEnvDefinition>,
+    /// The command (arguments of the CLI) that stops what the CLI keeps
+    /// running with the values it started with, such as a background service,
+    /// run with the profile's folders when the profile's setting changed since
+    /// the Hub last launched it. Empty: nothing keeps running.
+    #[serde(
+        rename = "restart_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub restart_args: Vec<String>,
+    /// Arguments added in front of the CLI's own for an interactive or
+    /// headless session of the profile (not the sign-in), such as a flag that
+    /// makes the CLI run a server of the session's own. Without it, a session
+    /// could join a background service that another session started with what
+    /// it passes (one opened before the setting changed starts it again after
+    /// the restart above), and the variables here would not reach it.
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// `args` is not added when the launch's arguments already hold one of
+    /// these, as written or as `<this>=<value>`: the launch already runs that
+    /// way, or the user chose how the CLI runs.
+    #[serde(
+        rename = "args_unless",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args_unless: Vec<String>,
+}
+
+/// Each object of `append` (string values) goes to the end of the list at JSON
+/// key `json_key` in the JSON object of environment variable `name`. A value
+/// the user already set there is kept and added to; when it is not a JSON
+/// object, or the key holds something other than a list, nothing can be added
+/// and the session does not launch. The same variable may also carry the
+/// model (`launch.model_env`); both go into one object.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WithholdConfigEnvDefinition {
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    #[serde(
+        rename = "json_key",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub json_key: String,
+    #[serde(
+        rename = "append",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub append: Vec<BTreeMap<String, String>>,
+}
+
+/// The sign-in status check of a version: the arguments the Hub runs it with
+/// (with the profile's folders), and how its output is read. It counts as
+/// signed in only when it exits 0, prints something on standard output, and
+/// prints none of `error_phrases` (an argument the CLI did not take prints its
+/// usage and may still exit 0) and none of `logged_out_phrases`. The output
+/// (an account, often an email address) is never kept, logged or returned.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantStatusDefinition {
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// Text that means "not signed in" (letter case ignored).
+    #[serde(
+        rename = "logged_out_phrases",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub logged_out_phrases: Vec<String>,
+    /// Text, on either output stream, that means the command did not run as
+    /// asked (matched as written); the status is then unknown.
+    #[serde(
+        rename = "error_phrases",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub error_phrases: Vec<String>,
+}
+
+/// The folders a version of a CLI gets inside a subscription profile, besides
+/// the one `launch.config_dir_env` already points there. Applies only to a
+/// session that runs with a profile; any other launch is not changed. Nothing
+/// from the person's own folders is copied into them: they start empty, except
+/// for the service file the Hub writes when the version declares one.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantProfileDefinition {
+    /// Each one is an environment variable set to a child folder of the
+    /// profile folder.
+    #[serde(
+        rename = "dirs",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub dirs: Vec<ProfileDirDefinition>,
+    #[serde(rename = "service", skip_serializing_if = "Option::is_none")]
+    pub service: Option<ProfileServiceDefinition>,
+}
+
+/// Environment variable `env` names `<profile folder>/<dir>`, or
+/// `<profile folder>/<dir>/<folder>` when `folder` is given. Two entries may
+/// share a `dir` with different `folder`s: a CLI whose own variable replaces
+/// a folder that another variable implies (OpenCode 2 reads its settings from
+/// `OPENCODE_CONFIG_DIR` instead of `<XDG_CONFIG_HOME>/opencode` when that is
+/// set) gets the same folder through both.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileDirDefinition {
+    #[serde(
+        rename = "env",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub env: String,
+    /// One plain folder name (no path).
+    #[serde(
+        rename = "dir",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub dir: String,
+    /// An optional folder inside `dir` (one plain name).
+    #[serde(
+        rename = "folder",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub folder: String,
+}
+
+/// The settings file of a background service the CLI starts on its own, which
+/// listens on a port given in that file. Two profiles (or a profile and the
+/// person's own CLI) that use the same port stop each other, so the Hub writes
+/// this file before the first launch with a profile: a port from
+/// `port_first..=port_last` that no other profile of the provider has in its
+/// file, and, with `secret_field`, a random secret of `secret_bytes` bytes
+/// (base64url, no padding). A file that is already there is never touched. The
+/// secret is not logged, returned or shown.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileServiceDefinition {
+    /// The `dirs` entry (its `dir`) the file lives under.
+    #[serde(
+        rename = "dir",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub dir: String,
+    /// An optional folder between that one and the file (one plain name).
+    #[serde(
+        rename = "folder",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub folder: String,
+    /// The file name (one plain name).
+    #[serde(
+        rename = "file",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub file: String,
+    /// The JSON key of the port.
+    #[serde(
+        rename = "port_field",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub port_field: String,
+    #[serde(
+        rename = "port_first",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub port_first: i64,
+    #[serde(
+        rename = "port_last",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub port_last: i64,
+    /// The JSON key of the secret; empty writes none.
+    #[serde(
+        rename = "secret_field",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub secret_field: String,
+    #[serde(
+        rename = "secret_bytes",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub secret_bytes: i64,
+}
+
+/// How a version takes the chosen model and effort. A field left empty keeps
+/// the definition's own launch value.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantLaunchDefinition {
+    /// Replaces `launch.model_args`.
+    #[serde(
+        rename = "model_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub model_args: Vec<String>,
+    /// Replaces `launch.effort_args`.
+    #[serde(
+        rename = "effort_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub effort_args: Vec<String>,
+    /// The effort goes into the model value instead of its own arguments, as
+    /// this template says (`{model}#{effort}`). Without a model the effort is
+    /// not passed.
+    #[serde(
+        rename = "model_effort",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub model_effort: String,
+    /// An interactive launch hands the model value over in an environment
+    /// variable instead of arguments (a headless run keeps the arguments).
+    #[serde(rename = "model_env", skip_serializing_if = "Option::is_none")]
+    pub model_env: Option<ModelEnvDefinition>,
+}
+
+/// The model value goes into the JSON object in environment variable `name`,
+/// as key `json_key`. A value the user already set there is kept: when it is a
+/// JSON object only that key is replaced; otherwise the model is not passed.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelEnvDefinition {
+    #[serde(
+        rename = "name",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub name: String,
+    #[serde(
+        rename = "json_key",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub json_key: String,
+    /// Arguments added to the launch when the model did go in that variable,
+    /// such as a flag that makes the CLI read its environment for this session
+    /// instead of joining a server that was started with another one. Nothing
+    /// is added when the model is not passed (none chosen, a value the user set
+    /// that is not a JSON object) or for a headless run.
+    #[serde(
+        rename = "args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args: Vec<String>,
+    /// `args` is not added when the user's own arguments already hold one of
+    /// these, as written or as `<this>=<value>`: the user chose how the CLI
+    /// runs (the model still goes in the variable).
+    #[serde(
+        rename = "args_unless",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub args_unless: Vec<String>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VariantModelsDefinition {
+    #[serde(rename = "list", skip_serializing_if = "Option::is_none")]
+    pub list: Option<ModelListDefinition>,
 }
 
 /// Where the Hub hands a provider the approval and done marker rules.
@@ -393,13 +769,24 @@ pub struct TranscriptDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub root: String,
-    /// One file shared by every session (location only, never read as a chat).
+    /// One file shared by every session. It is read as a chat only by a reader
+    /// that knows the file's layout (`reader.format: opencode_sqlite`).
     #[serde(
         rename = "file",
         deserialize_with = "null_default",
         skip_serializing_if = "String::is_empty"
     )]
     pub file: String,
+    /// Used instead of `file` when `file` cannot be resolved for the session
+    /// (a variable it names is unset), e.g. the default behind an XDG variable.
+    /// A `{env:NAME}` part resolves to the folder the session's subscription
+    /// profile set for that variable before the Hub's own environment.
+    #[serde(
+        rename = "file_fallback",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub file_fallback: String,
     /// File extension without the dot (`json` by default).
     #[serde(
         rename = "extension",
@@ -545,7 +932,8 @@ pub struct TranscriptIndex {
 /// How to read the file as a chat. `format` is `json` (one document; `messages`
 /// is the dotted path of the array) or `jsonl` (one message per line). `roles`
 /// maps the role value in the file to `user` or `assistant`; other roles are
-/// skipped.
+/// skipped. `opencode_sqlite` reads the shared `file` as OpenCode's SQLite
+/// store (its v2 tables when present, else the v1 ones) and needs no keys.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptReader {

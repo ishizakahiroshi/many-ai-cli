@@ -295,6 +295,25 @@ impl SettingsFormat {
         defaults: &DocumentMut,
         keep_local: impl Fn(&str) -> bool,
     ) -> Result<(), SeedError> {
+        if self
+            .toml_policy_gaps(source, local, defaults, keep_local)
+            .is_empty()
+        {
+            Ok(())
+        } else {
+            Err(SeedError::LocalPolicyRequired)
+        }
+    }
+    /// Every required setting the profile lacks or holds differently. The launch
+    /// check, the settings screen and the consented copy all read this one list.
+    pub(crate) fn toml_policy_gaps(
+        self,
+        source: &DocumentMut,
+        local: &DocumentMut,
+        defaults: &DocumentMut,
+        keep_local: impl Fn(&str) -> bool,
+    ) -> Vec<PolicyGap> {
+        let mut gaps = Vec::new();
         for (key, item) in source.iter() {
             if matches!(self, Self::Codex)
                 && key == "hooks"
@@ -308,7 +327,10 @@ impl SettingsFormat {
                             .and_then(|h| h.get(event))
                             .is_some_and(|current| same_policy(current, required))
                     {
-                        return Err(SeedError::LocalPolicyRequired);
+                        gaps.push(PolicyGap {
+                            path: vec![key.to_owned(), event.to_owned()],
+                            value: required.clone(),
+                        });
                     }
                 }
             }
@@ -331,13 +353,10 @@ impl SettingsFormat {
                 Self::Grok => matches!(key, "permissions" | "sandbox" | "approval_policy"),
                 Self::Claude => false,
             };
-            if key == "windows"
+            let broken_windows = key == "windows"
                 && defaults.contains_key(key)
-                && local.get(key).is_some_and(|v| v.as_table_like().is_none())
-            {
-                return Err(SeedError::LocalPolicyRequired);
-            }
-            if policy
+                && local.get(key).is_some_and(|v| v.as_table_like().is_none());
+            let missing = policy
                 && (!defaults.contains_key(key) || keep_local(key))
                 && !local.get(key).is_some_and(|old| {
                     if let Some(preference) = defaults.get(key) {
@@ -345,12 +364,92 @@ impl SettingsFormat {
                     } else {
                         same_policy(old, item)
                     }
-                })
-            {
-                return Err(SeedError::LocalPolicyRequired);
+                });
+            if broken_windows || missing {
+                gaps.push(PolicyGap {
+                    path: vec![key.to_owned()],
+                    value: item.clone(),
+                });
             }
         }
-        Ok(())
+        gaps
+    }
+}
+
+/// One required setting, as a key path and the value the default config holds.
+/// The value may be private, so it is never shown; `names` is what a person sees.
+pub(crate) struct PolicyGap {
+    pub(crate) path: Vec<String>,
+    pub(crate) value: Item,
+}
+
+impl PolicyGap {
+    /// Setting names only, down to the leaves of a table.
+    pub(crate) fn names(&self) -> Vec<String> {
+        fn walk(prefix: String, item: &Item, out: &mut Vec<String>) {
+            match item.as_table_like().filter(|table| !table.is_empty()) {
+                Some(table) => {
+                    for (key, child) in table.iter() {
+                        walk(format!("{prefix}.{key}"), child, out);
+                    }
+                }
+                None => out.push(prefix),
+            }
+        }
+        let mut out = Vec::new();
+        walk(self.path.join("."), &self.value, &mut out);
+        out
+    }
+}
+
+/// The shipped Codex rules for the default and profile texts: the gaps, plus the
+/// document the missing settings are to be written into.
+pub(crate) fn codex_policy(
+    default_text: &str,
+    profile_text: Option<&str>,
+    options: &SyncOptions,
+) -> Result<(Vec<PolicyGap>, DocumentMut), SeedError> {
+    let mut source = default_text
+        .parse::<DocumentMut>()
+        .map_err(|_| SeedError::MalformedDefault)?;
+    strip_temporary_hooks(&mut source);
+    let defaults = SettingsFormat::Codex.toml_defaults(&source);
+    let profile = profile_text
+        .unwrap_or("")
+        .parse::<DocumentMut>()
+        .map_err(|_| SeedError::MalformedProfile)?;
+    let owned = effective_owned(options);
+    let gaps = SettingsFormat::Codex.toml_policy_gaps(&source, &profile, &defaults, |key| {
+        profile_text.is_some() && (!options.enabled || owned.contains(key))
+    });
+    // A profile without a config starts from the portable preferences.
+    let base = if profile_text.is_some() {
+        profile
+    } else {
+        defaults
+    };
+    Ok((gaps, base))
+}
+
+/// Writes only the listed settings; everything else in `profile` stays.
+pub(crate) fn fill_toml_gaps(profile: &mut DocumentMut, gaps: &[PolicyGap]) {
+    for gap in gaps {
+        match gap.path.as_slice() {
+            [key] => {
+                profile.insert(key, gap.value.clone());
+            }
+            [table, key] => {
+                if profile.get(table).and_then(Item::as_table_like).is_none() {
+                    let mut parent = toml_edit::Table::new();
+                    parent.set_implicit(true);
+                    profile.insert(table, Item::Table(parent));
+                }
+                if let Some(parent) = profile.get_mut(table).and_then(Item::as_table_like_mut) {
+                    parent.insert(key, gap.value.clone());
+                }
+            }
+            _ => {}
+        }
     }
 }
 

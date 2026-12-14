@@ -411,6 +411,20 @@ impl WrapperTransport for Transport {
             Ok(())
         })
     }
+    // Same boundary as the Hub socket: the guard (which holds the engine's
+    // state lock) decides right before dispatch. This fixture's send redraws
+    // through the engine, so it runs once the guard has allowed the frame.
+    fn send_guarded<'a>(
+        &'a self,
+        binding: SessionBinding,
+        message: proto::Message,
+        guard: InputSendGuard<'a>,
+    ) -> CoreFuture<'a, Result<(), SessionError>> {
+        Box::pin(async move {
+            guard(&mut || Ok(()))?;
+            self.send(binding, message).await
+        })
+    }
 }
 
 struct Callbacks {
@@ -1304,5 +1318,97 @@ async fn post_echo_approval_prevents_orchestration_composer_enter_retry() {
             ..
         }
     ));
+    assert!(fixture.transport.frames.lock().unwrap().is_empty());
+}
+
+/// A startup question the Hub records as an approval: an Enter on it picks
+/// "Yes" (the folder becomes trusted).
+const TRUST_PROMPT: &str = "\x1b[2J\x1b[HDo you trust the files in this folder?\r\n\r\n❯ 1. Yes, proceed\r\n  2. No, exit\r\n";
+
+/// Audit K14: a provider without a screen declaration (types its first
+/// instruction after registration) showed a folder-trust question, and the
+/// driver pasted the prompt and pressed Enter twice per attempt into it.
+#[tokio::test(start_paused = true)]
+async fn first_instruction_is_not_typed_into_a_startup_approval() {
+    let fixture = Fixture::new("grok", 0).await;
+    fixture.transport.echo.store(false, Ordering::SeqCst);
+    fixture.transport.redraw.store(false, Ordering::SeqCst);
+    fixture
+        .transport
+        .draw(fixture.binding, TRUST_PROMPT.as_bytes().to_vec());
+    assert!(
+        fixture
+            .engine
+            .details(fixture.binding.session)
+            .unwrap()
+            .approval
+            .record
+            .is_some()
+    );
+    let result = fixture.run().await;
+    match &result.outcome {
+        InitialPromptOutcome::Failed { detail } => {
+            assert!(detail.contains("approval prompt"), "{detail}");
+            assert!(detail.contains("NOT delivered"), "{detail}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(fixture.transport.frames.lock().unwrap().is_empty());
+    assert_eq!(fixture.callbacks.parents.lock().unwrap().len(), 1);
+    let board = std::fs::read_to_string(fixture.root.path().join("board.md")).unwrap();
+    assert!(board.contains("initial prompt NOT delivered"), "{board}");
+    assert!(
+        fixture
+            .engine
+            .details(fixture.binding.session)
+            .unwrap()
+            .approval
+            .record
+            .is_some()
+    );
+}
+
+/// The write refuses the first instruction while an approval is open, keeps
+/// the approval open (no new-turn closure), and does not queue the prompt for
+/// the flush after the startup gate, which would type it later unchecked.
+#[tokio::test(start_paused = true)]
+async fn first_instruction_write_refuses_an_open_approval_and_queues_nothing() {
+    let fixture = Fixture::new("grok", 0).await;
+    fixture.transport.echo.store(false, Ordering::SeqCst);
+    fixture.transport.redraw.store(false, Ordering::SeqCst);
+    fixture
+        .transport
+        .draw(fixture.binding, TRUST_PROMPT.as_bytes().to_vec());
+    let cancel = TaskCancellation::default();
+    let receipt = fixture
+        .engine
+        .submit(
+            fixture.binding,
+            InputRequest {
+                bytes: format!("\x1b[200~{PROMPT}\x1b[201~\r").into_bytes(),
+                authority: InputAuthority::InitialPrompt,
+            },
+            Timestamp::now(),
+            &cancel,
+        )
+        .await;
+    match receipt.disposition {
+        InputDisposition::Failed { detail, .. } => {
+            assert_eq!(detail, INPUT_BLOCKED_BY_APPROVAL);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        fixture
+            .engine
+            .details(fixture.binding.session)
+            .unwrap()
+            .approval
+            .record
+            .is_some()
+    );
+    assert!(fixture.engine.clear_initial_gate_scoped(fixture.binding));
+    let effects = fixture.engine.flush(fixture.binding, &cancel).await;
+    fixture.callbacks.sink.apply(effects).await.unwrap();
     assert!(fixture.transport.frames.lock().unwrap().is_empty());
 }

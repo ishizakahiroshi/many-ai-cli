@@ -274,6 +274,18 @@ fn buttons(labels: &[String]) -> Vec<ApprovalOption> {
         })
         .collect()
 }
+/// How many lines of real text may follow the options before the numbered
+/// lines stop being "the prompt waiting at the bottom". It is the same figure as
+/// the gap that splits two option clusters (4): a footer ("Esc to cancel",
+/// key hints) fits, a screen that went on working below an old prompt does not.
+const MAX_TEXT_BELOW: usize = 4;
+/// Lines under `row` that carry real text (box-drawing and blank lines do not).
+fn text_below(lines: &[String], row: usize) -> usize {
+    lines[row + 1..]
+        .iter()
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .count()
+}
 fn options(
     rules: &ApprovalDefinition,
     lines: &[String],
@@ -304,22 +316,27 @@ fn options(
     {
         return feedback;
     }
-    let (mut best_start, mut best_end, mut cur) = (0, 0, 0);
+    // Split the numbered lines into clusters (a gap of more than 4 lines starts
+    // a new one) and take the BOTTOM-most cluster of two or more options: the
+    // prompt that is waiting is the last thing a CLI draws. The largest cluster
+    // anywhere on screen picked an older prompt that a redraw or the scrollback
+    // left above the live one.
+    let mut starts = vec![0];
     for i in 1..parsed.len() {
         if parsed[i].1 - parsed[i - 1].1 > 4 {
-            if i - cur > best_end - best_start {
-                best_start = cur;
-                best_end = i - 1;
-            }
-            cur = i;
+            starts.push(i);
         }
     }
-    if parsed.len() - cur > best_end - best_start {
-        best_start = cur;
-        best_end = parsed.len() - 1;
+    let (mut best_start, mut best_end) = (0, 0);
+    for (n, &start) in starts.iter().enumerate().rev() {
+        let end = starts.get(n + 1).map_or(parsed.len(), |&next| next) - 1;
+        if end > start {
+            (best_start, best_end) = (start, end);
+            break;
+        }
     }
     let cluster = &parsed[best_start..=best_end];
-    if cluster.len() < 2 {
+    if cluster.len() < 2 || text_below(lines, cluster.last().unwrap().1) > MAX_TEXT_BELOW {
         return None;
     }
     let mut seen = HashSet::new();
@@ -630,6 +647,25 @@ mod tests {
     }
     fn found(r: &ApprovalDefinition, text: &str) -> Option<NativeApproval> {
         detect_with("synthetic-tool", r, &lines(text), &[])
+    }
+    #[test]
+    fn the_bottom_most_option_cluster_wins_over_a_larger_older_one() {
+        let none = ApprovalDefinition::default();
+        let screen = "Do you want to proceed? OLD\n❯ 1. Yes\n  2. No\n  3. Maybe\n\nhistory a\nhistory b\nhistory c\nhistory d\nhistory e\nhistory f\nDo you want to proceed? NOW\n❯ 1. Allow\n  2. Deny";
+        let a = found(&none, screen).unwrap();
+        assert_eq!(a.question, "Do you want to proceed? NOW");
+        assert_eq!(a.options.len(), 2);
+    }
+    #[test]
+    fn a_prompt_followed_by_ordinary_output_is_not_a_prompt() {
+        let none = ApprovalDefinition::default();
+        let old = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let work =
+            "Reading a.rs\nReading b.rs\nReading c.rs\nReading d.rs\nReading e.rs\nReading f.rs";
+        assert!(found(&none, &format!("{old}{work}")).is_none());
+        // A short footer under the options is still part of the prompt.
+        let footer = "\nEsc to cancel\nTab to amend";
+        assert!(found(&none, &format!("{old}{footer}")).is_some());
     }
     #[test]
     fn a_provider_that_declares_nothing_gets_the_plain_numbered_detection() {

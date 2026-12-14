@@ -64,6 +64,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 kind: "string",
             },
             Field {
+                name: "human_only",
+                kind: "bool",
+            },
+            Field {
                 name: "slash_commands",
                 kind: "*SlashCommandsDefinition",
             },
@@ -103,7 +107,223 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "instructions",
                 kind: "*InstructionsDefinition",
             },
+            Field {
+                name: "version_variants",
+                kind: "[]VersionVariantDefinition",
+            },
         ],
+    },
+    Schema {
+        name: "VersionVariantDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "version_pattern",
+                kind: "string",
+            },
+            Field {
+                name: "launch",
+                kind: "*VariantLaunchDefinition",
+            },
+            Field {
+                name: "models",
+                kind: "*VariantModelsDefinition",
+            },
+            Field {
+                name: "login",
+                kind: "*LoginDefinition",
+            },
+            Field {
+                name: "profile",
+                kind: "*VariantProfileDefinition",
+            },
+            Field {
+                name: "status",
+                kind: "*VariantStatusDefinition",
+            },
+            Field {
+                name: "withhold",
+                kind: "*VariantWithholdDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantWithholdDefinition",
+        fields: &[
+            Field {
+                name: "env",
+                kind: "map[string]string",
+            },
+            Field {
+                name: "config_env",
+                kind: "*WithholdConfigEnvDefinition",
+            },
+            Field {
+                name: "restart_args",
+                kind: "[]string",
+            },
+            Field {
+                name: "args",
+                kind: "[]string",
+            },
+            Field {
+                name: "args_unless",
+                kind: "[]string",
+            },
+        ],
+    },
+    Schema {
+        name: "WithholdConfigEnvDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "json_key",
+                kind: "string",
+            },
+            Field {
+                name: "append",
+                kind: "[]map[string]string",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantStatusDefinition",
+        fields: &[
+            Field {
+                name: "args",
+                kind: "[]string",
+            },
+            Field {
+                name: "logged_out_phrases",
+                kind: "[]string",
+            },
+            Field {
+                name: "error_phrases",
+                kind: "[]string",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantProfileDefinition",
+        fields: &[
+            Field {
+                name: "dirs",
+                kind: "[]ProfileDirDefinition",
+            },
+            Field {
+                name: "service",
+                kind: "*ProfileServiceDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "ProfileDirDefinition",
+        fields: &[
+            Field {
+                name: "env",
+                kind: "string",
+            },
+            Field {
+                name: "dir",
+                kind: "string",
+            },
+            Field {
+                name: "folder",
+                kind: "string",
+            },
+        ],
+    },
+    Schema {
+        name: "ProfileServiceDefinition",
+        fields: &[
+            Field {
+                name: "dir",
+                kind: "string",
+            },
+            Field {
+                name: "folder",
+                kind: "string",
+            },
+            Field {
+                name: "file",
+                kind: "string",
+            },
+            Field {
+                name: "port_field",
+                kind: "string",
+            },
+            Field {
+                name: "port_first",
+                kind: "int",
+            },
+            Field {
+                name: "port_last",
+                kind: "int",
+            },
+            Field {
+                name: "secret_field",
+                kind: "string",
+            },
+            Field {
+                name: "secret_bytes",
+                kind: "int",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantLaunchDefinition",
+        fields: &[
+            Field {
+                name: "model_args",
+                kind: "[]string",
+            },
+            Field {
+                name: "effort_args",
+                kind: "[]string",
+            },
+            Field {
+                name: "model_effort",
+                kind: "string",
+            },
+            Field {
+                name: "model_env",
+                kind: "*ModelEnvDefinition",
+            },
+        ],
+    },
+    Schema {
+        name: "ModelEnvDefinition",
+        fields: &[
+            Field {
+                name: "name",
+                kind: "string",
+            },
+            Field {
+                name: "json_key",
+                kind: "string",
+            },
+            Field {
+                name: "args",
+                kind: "[]string",
+            },
+            Field {
+                name: "args_unless",
+                kind: "[]string",
+            },
+        ],
+    },
+    Schema {
+        name: "VariantModelsDefinition",
+        fields: &[Field {
+            name: "list",
+            kind: "*ModelListDefinition",
+        }],
     },
     Schema {
         name: "SlashCommandsDefinition",
@@ -245,6 +465,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
             },
             Field {
                 name: "file",
+                kind: "string",
+            },
+            Field {
+                name: "file_fallback",
                 kind: "string",
             },
             Field {
@@ -929,6 +1153,46 @@ impl GoWire for ApprovalSuppress {
 }
 impl GoWire for ModelListDefinition {
     const GO_TYPE: &'static str = "ModelListDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VersionVariantDefinition {
+    const GO_TYPE: &'static str = "VersionVariantDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantLaunchDefinition {
+    const GO_TYPE: &'static str = "VariantLaunchDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ModelEnvDefinition {
+    const GO_TYPE: &'static str = "ModelEnvDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantModelsDefinition {
+    const GO_TYPE: &'static str = "VariantModelsDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantProfileDefinition {
+    const GO_TYPE: &'static str = "VariantProfileDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ProfileDirDefinition {
+    const GO_TYPE: &'static str = "ProfileDirDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for ProfileServiceDefinition {
+    const GO_TYPE: &'static str = "ProfileServiceDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantStatusDefinition {
+    const GO_TYPE: &'static str = "VariantStatusDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for VariantWithholdDefinition {
+    const GO_TYPE: &'static str = "VariantWithholdDefinition";
+    const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
+}
+impl GoWire for WithholdConfigEnvDefinition {
+    const GO_TYPE: &'static str = "WithholdConfigEnvDefinition";
     const SCHEMAS: &'static [Schema] = PROVIDER_SCHEMAS;
 }
 impl GoWire for AdapterRefs {

@@ -10,11 +10,13 @@ import { activateSession, providerIconHtml } from './session-list.js';
 import { appConfirm, appConfirmOllamaEncoding } from './settings.js';
 import { browserUseHint, loadSubscriptions, onSubscriptionsChanged, selectableProfiles } from './subscriptions.js';
 import { hasProviderCapability, loadProviderSummaries } from './provider-store.js';
-import { permissionLabelText, providerIsAcp, providerIsBuiltin, providerPermissionChoices } from './provider-declarations.js';
+import { onProviderDeclarationsChanged, permissionLabelText, providerIsAcp, providerIsBuiltin, providerModelChoice, providerPermissionChoices } from './provider-declarations.js';
+import { customSpawnFields, subscriptionForSpawnBody } from './spawn-custom-fields.js';
 import { commandMissingIds, isAiLaunchProvider, spawnLaunchBlockReason } from './cli-availability.js';
 import { reconcileSpawnProviderOptions } from './spawn-provider-options.js';
 import { orchestrationCliOptions, ORCHESTRATION_ROLE_DEFS } from './orchestration-roles.js';
 import { DEFAULT_APPROVAL_FORM_SETTINGS, hasProviderBooleanSetting, isApprovalSettingsMemoryEnabled, mergeApprovalSettings, mergeProviderBooleanSetting, restoreApprovalSettings, restoreProviderBooleanSetting, type ProviderBooleanSettingName } from './spawn-approval-memory.js';
+import { EMPTY_PROMPT_FIELD, rememberedPrompt, switchPromptField, withRememberedPrompt, type PromptField } from './spawn-prompt-memory.js';
 import { compareCwdByBasename, filterCwdSubdirItems, joinCwdChild, splitCwdPath, splitCwdTypeahead } from './cwd-path.js';
 import { effortForSpawnBody, effortLevelsFor, permissionModesFor, resolveSpawnEffortSelection, setLaunchOptionChoices } from './spawn-confirm-store.js';
 import {
@@ -128,6 +130,11 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   const spawnDelegation = document.getElementById('spawn-delegation') as HTMLInputElement | null;
   // plan_session-handoff-board_c4_prompted-spawn.md C2: 最初に渡す指示（任意）。
   const spawnInitialPrompt = document.getElementById('spawn-initial-prompt') as HTMLTextAreaElement | null;
+  const spawnRememberPrompt = document.getElementById('spawn-remember-prompt') as HTMLInputElement | null;
+  // 欄の中身がどこから来たか（起動先ごとの記憶 / その場の入力 / 呼び出し元が入れた文）。
+  let promptField: PromptField = EMPTY_PROMPT_FIELD;
+  let promptShownFor = '';
+  let promptFromCaller = false;
   const spawnModelInput = document.getElementById('spawn-model');
   const spawnModelDatalist = document.getElementById('spawn-model-datalist');
   const spawnModelClearBtn = document.getElementById('spawn-model-clear');
@@ -380,9 +387,48 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     void persistEffortSelection();
   });
 
+  // ---- 最初に渡す指示の記憶（起動先ごと。spawn-prompt-memory.ts）----
+  // 呼び出し元（メモの「ここから起動」など）が入れた文は一回きりなので、
+  // 差し替えも保存もしない。
+  function syncPromptMemory(provider: string, reload = false): void {
+    if (!spawnInitialPrompt || !spawnRememberPrompt) return;
+    const remembered = rememberedPrompt(readSpawnDefaults(), provider);
+    spawnRememberPrompt.disabled = promptFromCaller;
+    if (promptFromCaller) {
+      spawnRememberPrompt.checked = false;
+      return;
+    }
+    if (!reload && provider === promptShownFor) return;
+    promptShownFor = provider;
+    spawnRememberPrompt.checked = remembered !== null;
+    const next = switchPromptField(promptField, spawnInitialPrompt.value, remembered);
+    promptField = next.field;
+    spawnInitialPrompt.value = next.value;
+  }
+
+  async function persistPromptMemory(): Promise<void> {
+    if (!spawnInitialPrompt || !spawnRememberPrompt || promptFromCaller) return;
+    const text = spawnRememberPrompt.checked ? spawnInitialPrompt.value : null;
+    promptField = { ...promptField, fromMemory: text !== null };
+    setUserPref('spawn.defaults', withRememberedPrompt(readSpawnDefaults(), spawnProviderEl.value, text));
+    await flushUserPrefsPut();
+  }
+  spawnRememberPrompt?.addEventListener('change', () => {
+    void persistPromptMemory();
+  });
+  spawnInitialPrompt?.addEventListener('change', () => {
+    if (spawnRememberPrompt?.checked) void persistPromptMemory();
+  });
+
+  // 起動の頼みに載せる契約。いま選んでいる AI の契約の選択肢に無い値（欄が前に選んでいた別の AI の
+  // まま残っていた等）は返さない（subscriptionForSpawnBody）。
   function selectedSubscriptionID(): string {
     if (!spawnSubscriptionRow || spawnSubscriptionRow.hidden || !spawnSubscriptionSelect) return '';
-    return spawnSubscriptionSelect.value || '';
+    const provider = (spawnProviderEl as HTMLSelectElement).value;
+    return subscriptionForSpawnBody(
+      spawnSubscriptionSelect.value || '',
+      provider === 'shell' ? [] : selectableProfiles(provider).map((p) => p.id),
+    );
   }
 
   // C3 (plan_spawn-form-per-provider-memory.md): サブスクリプション選択を変更した時点で
@@ -649,6 +695,20 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   }
 
   function populateModelDatalist() {
+    // 画面から足した AI は、同梱の AI のモデルの一覧ではなく、その定義の候補（models.items）だけ。
+    if (isCustomProviderValue(spawnProviderEl.value)) {
+      const datalist = spawnModelDatalist as HTMLDataListElement | null;
+      if (!datalist) return;
+      datalist.innerHTML = '';
+      for (const item of providerModelChoice(spawnProviderEl.value)?.items || []) {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.setAttribute('label', item.label);
+        opt.textContent = item.label;
+        datalist.appendChild(opt);
+      }
+      return;
+    }
     fillModelDatalist(
       spawnModelDatalist as HTMLDataListElement | null,
       getCachedSpawnModelGroups(),
@@ -1236,8 +1296,9 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     const isShell = (p === 'shell');
     const modelRow = document.querySelector<HTMLElement>('.spawn-model-row');
     // custom provider には built-in の model 引数を一切渡さない決定
-    // （plan_custom-provider-spawn-execution.md 決定事項2）。欄ごと隠す。
-    if (modelRow) modelRow.hidden = isShell || isCustomProviderValue(p);
+    // （plan_custom-provider-spawn-execution.md 決定事項2）。定義が起動の引数でモデルを受け取る
+    // ときだけ（Hub の宣言の model_choice）、その定義の候補で欄を出す。
+    if (modelRow) modelRow.hidden = isShell || (isCustomProviderValue(p) && !providerModelChoice(p));
     const claudeOpts = document.getElementById('spawn-claude-opts');
     if (claudeOpts) claudeOpts.hidden = (p !== 'claude');
     const codexOpts = document.getElementById('spawn-codex-opts');
@@ -1255,7 +1316,11 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     spawnProviderInlineHelp.setNote(selectedNote);
     syncPermissionModeOptions(p);
     syncEffortField(p);
+    // 契約の欄も選んだ AI に合わせる（AI が変わっていれば、その AI の保存値から組み直す）。
+    // 登録した直後の切り替えなど、change を通らない道で前の AI の契約が残らないように。
+    refreshSubscriptionSelector();
     refreshRemoteAttachLaunchRow(false);
+    syncPromptMemory(p);
   }
 
   function applySpawnApprovalSettings(provider: string, defaults: Record<string, unknown>): void {
@@ -1313,6 +1378,11 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
       updateSpawnProviderIcon();
       syncSpawnProviderFields(id);
     });
+  });
+  // 宣言（画面から足した AI のモデルの候補など）が届き直したら、モデルの欄と候補を合わせ直す。
+  onProviderDeclarationsChanged(() => {
+    syncSpawnProviderFields(spawnProviderEl.value);
+    populateModelDatalist();
   });
   // custom provider の削除も一覧の突き合わせをやり直す。除去自体は
   // injectCustomProviderOptions 内の freshIds 突き合わせが行う（このリスナーは
@@ -1415,6 +1485,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     // いじった一時的な選択ではなく保存値が正）。
     refreshSubscriptionSelector({ restoreSaved: true });
     refreshRemoteAttachLaunchRow(true);
+    syncPromptMemory(provider, true);
   }
 
   function currentApprovalSettings(provider: string): Record<string, string> {
@@ -1467,6 +1538,12 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   spawnOpenCodeFullAllow?.addEventListener('change', queueApprovalSettingsPersistence);
 
   function loadSpawnSettings() {
+    // 呼び出し元が入れた文は、開き直したら持ち越さない（記憶やその場の入力へ戻す）。
+    if (promptFromCaller && spawnInitialPrompt) {
+      spawnInitialPrompt.value = '';
+      promptFromCaller = false;
+      promptField = EMPTY_PROMPT_FIELD;
+    }
     if (spawnRememberApprovalSettings) spawnRememberApprovalSettings.checked = true;
     applySpawnApprovalSettings(spawnProviderEl.value, {});
     try {
@@ -2247,8 +2324,10 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         } catch (_) {}
       })();
     }
-    if (spawnInitialPrompt) {
-      spawnInitialPrompt.value = opts.prompt || '';
+    if (spawnInitialPrompt && opts.prompt) {
+      spawnInitialPrompt.value = opts.prompt;
+      promptFromCaller = true;
+      syncPromptMemory(spawnProviderEl.value);
       spawnInitialPrompt.dispatchEvent(new Event('input', { bubbles: true }));
     }
     newSessionPanel.hidden = false;
@@ -2887,14 +2966,19 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     try {
       const model = spawnModelInput.value.trim();
       const label = document.getElementById('spawn-label').value.trim();
-      if (model && !isModelCompatibleWithProvider(getCachedSpawnModelGroups(), provider, model)) {
+      // 画面から足した AI は、同梱の AI のモデルの一覧ではなく、その定義の候補で見る。
+      const custom = isCustomProviderValue(provider);
+      const customFields = custom ? customSpawnFields(provider, model, selectedEffort()) : null;
+      if (model && (customFields
+        ? customFields.modelRefused
+        : !isModelCompatibleWithProvider(getCachedSpawnModelGroups(), provider, model))) {
         setSpawnModelValue('');
         clearModelSelectionState();
         showToast(t('spawn_model_provider_mismatch'));
         updateSpawnLaunchButton();
         return;
       }
-      const route = resolveRoute(provider, model);
+      const route = custom ? '' : resolveRoute(provider, model);
 
       // Ollama route の場合: Windows + PowerShell + 非 UTF-8 環境を検出して警告
       let utf8Session = false;
@@ -2915,11 +2999,13 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         } catch (_) {}
       }
 
-      // Shell と custom provider は model / route / permission 系フィールドを送らない
-      // （custom は plan_custom-provider-spawn-execution.md 決定事項2）。
-      const skipsAIFields = provider === 'shell' || isCustomProviderValue(provider);
+      // Shell と custom provider は同梱の AI 向けの model / route / permission 系フィールドを送らない
+      // （custom は plan_custom-provider-spawn-execution.md 決定事項2）。custom でも、定義が起動の
+      // 引数で受け取るモデルと、定義が挙げた考える量は送る（customSpawnFields）。
+      const skipsAIFields = provider === 'shell' || custom;
       const bodyObj: any = { provider, cwd, label };
       if (!skipsAIFields) bodyObj.model = model;
+      if (customFields) Object.assign(bodyObj, customFields.fields);
       if (utf8Session) bodyObj.utf8_session = true;
       // C2 (plan_spawn-form-per-provider-memory.md): この provider の記憶がある場合だけ
       // 明示的に true/false を送る。記憶が無い provider ではキーごと省略し、config の
@@ -2940,9 +3026,11 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
       if (initialPrompt) bodyObj.initial_prompt = initialPrompt;
       if (!skipsAIFields && route) bodyObj.route = route;
       // 「Default CLI login」を選んだときはキーごと送らない（従来リクエストと同一）。
+      // その AI の契約でない値は selectedSubscriptionID が返さない。
       const subscriptionID = selectedSubscriptionID();
       if (subscriptionID) bodyObj.subscription_profile_id = subscriptionID;
       // 欄が隠れている（写像が無い provider）か「指定なし」ならキーごと送らない。
+      // custom の考える量は customFields が載せた。
       const effortLevel = skipsAIFields ? '' : effortForSpawnBody(provider, selectedEffort());
       if (effortLevel) bodyObj.effort = effortLevel;
       if (provider === 'claude') {
@@ -3009,7 +3097,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         bodyObj.risk_confirmed = riskConfirmed;
         bodyObj.sandbox = sandbox;
         bodyObj.ask_for_approval = approval;
-      } else if (provider === 'grok' || provider === 'copilot' || provider === 'cursor-agent' || provider === 'command-code' || (isCustomProviderValue(provider) && permissionModesFor(provider).length > 0)) {
+      } else if (provider === 'grok' || provider === 'copilot' || provider === 'cursor-agent' || provider === 'command-code' || (isCustomProviderValue(provider) && providerHasPermissionSelect(provider))) {
         const permMode = spawnPermissionMode ? spawnPermissionMode.value : 'default';
         if (permMode === 'bypassPermissions') {
           const riskConfirmed = await appConfirm({
@@ -3128,8 +3216,12 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
           codexModelSelection === submittedCodexSelection && claudeModelSelection === submittedClaudeSelection;
         if (sameForm && (!startupPlaced || newSessionPanel.hidden)) {
           document.getElementById('spawn-label').value = '';
-          // 一度届けたら消す。label と同じく「次回また送られる」を避ける一回性の欄。
+          // 一度届けたら消す。「覚える」がオンの起動先だけ、覚えた指示へ戻る。
           if (spawnInitialPrompt) spawnInitialPrompt.value = '';
+          promptFromCaller = false;
+          promptField = EMPTY_PROMPT_FIELD;
+          // この直前の saveSpawnSettings がローカルの記憶は同期で書き終えている。
+          syncPromptMemory(provider, true);
           codexModelSelection  = null;
           claudeModelSelection = null;
           newSessionPanel.hidden = true;

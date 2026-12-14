@@ -338,9 +338,30 @@ impl SessionHooks {
             // than run unsandboxed; a command is never retried outside it; and
             // a sandboxed command still needs a rule, so the tier's list stays
             // the limit. Claude Code versions that predate a key ignore it.
+            //
+            // Audit K04 / K13: add defense-in-depth deny rules against writing
+            // Git metadata (`.git`) and reading/writing the Hub's private root.
+            let hub_root = paths.root().to_string_lossy().replace('\\', "/");
+            let hub_root_trimmed = hub_root.trim_end_matches('/');
+            let deny_rules = vec![
+                "Edit(.git)".to_owned(),
+                "Write(.git)".to_owned(),
+                "Edit(.git/**)".to_owned(),
+                "Write(.git/**)".to_owned(),
+                "Edit(**/.git)".to_owned(),
+                "Write(**/.git)".to_owned(),
+                "Edit(**/.git/**)".to_owned(),
+                "Write(**/.git/**)".to_owned(),
+                format!("Read({hub_root_trimmed}/**)"),
+                format!("Edit({hub_root_trimmed}/**)"),
+                format!("Write({hub_root_trimmed}/**)"),
+            ];
             doc.insert(
                 "permissions".into(),
-                json!({"blockWritesOutsideWorkingDirectories": true}),
+                json!({
+                    "blockWritesOutsideWorkingDirectories": true,
+                    "deny": deny_rules,
+                }),
             );
             if !native_windows {
                 // Go's build cache outside the working folder is not
@@ -355,7 +376,10 @@ impl SessionHooks {
                         "failIfUnavailable": true,
                         "allowUnsandboxedCommands": false,
                         "autoAllowBashIfSandboxed": false,
-                        "filesystem": {"allowWrite": [cache.to_string_lossy()]},
+                        "filesystem": {
+                            "allowWrite": [cache.to_string_lossy()],
+                            "denyRead": [paths.root().to_string_lossy()],
+                        },
                     }),
                 );
                 env.push(("GOCACHE".into(), cache.into_os_string()));
@@ -371,10 +395,14 @@ impl SessionHooks {
             "json",
             &bytes,
         )?;
-        Ok(ClaudeLaunch {
-            args: vec!["--settings".into(), path.to_string_lossy().into_owned()],
-            env,
-        })
+        let mut args = vec!["--settings".into(), path.to_string_lossy().into_owned()];
+        if bounded {
+            // Audit K05 (P02): prevent untrusted repository `.claude/settings*.json`
+            // (project/local hooks and permissions.allow) from loading in bounded runs.
+            args.push("--setting-sources".into());
+            args.push("user".into());
+        }
+        Ok(ClaudeLaunch { args, env })
     }
     pub fn delegation(
         &mut self,
@@ -744,9 +772,21 @@ mod tests {
         let settings = body(&launch);
         assert!(settings.get("statusLine").is_none());
         assert_eq!(
+            launch.args.get(2).map(String::as_str),
+            Some("--setting-sources")
+        );
+        assert_eq!(launch.args.get(3).map(String::as_str), Some("user"));
+        assert_eq!(
             settings["permissions"]["blockWritesOutsideWorkingDirectories"],
             true
         );
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.iter().any(|v| v == "Edit(.git/**)"));
+        assert!(deny.iter().any(|v| v == "Write(.git/**)"));
+        assert!(deny.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.starts_with("Read(") && s.ends_with("/**)"))
+        }));
         let sandbox = &settings["sandbox"];
         assert_eq!(sandbox["enabled"], true);
         assert_eq!(sandbox["failIfUnavailable"], true);
@@ -762,6 +802,10 @@ mod tests {
         assert_eq!(
             sandbox["filesystem"]["allowWrite"],
             json!([cache.to_string_lossy()])
+        );
+        assert_eq!(
+            sandbox["filesystem"]["denyRead"],
+            json!([paths.root().to_string_lossy()])
         );
         assert!(cache.is_dir());
         assert!(cache.starts_with(paths.resource(Resource::UsageHooks)));

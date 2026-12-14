@@ -7,9 +7,9 @@
     "go": "1.26.8",
     "go_archive_sha256": "d0f743b33e8d8945e6b1f432edd15785c70507121d6e2a723b21285eddf8b57b",
     "go_source": "https://go.dev/dl/?mode=json&include=all",
-    "bun": "1.4.4",
-    "bun_archive_sha256": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
-    "bun_release": "https://github.com/oven-sh/bun/releases/tag/bun-v1.4.4"
+    "bun": "1.4.5",
+    "bun_archive_sha256": "94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb",
+    "bun_release": "https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5"
   },
   "dependencies": [
     {

@@ -429,6 +429,71 @@ fn builtin_first_edit_empty_revision_disable_and_stale_conflict() {
     assert_eq!(current.enabled, Some(false));
     assert_eq!(current.display_name, "Edited Claude");
 }
+/// The terminal sample that only a person drives (`human_only`) is added the
+/// way `provider add --definition` sends it (the Hub token only), then edited
+/// and removed. Each step backs the definition up and reads the backup back:
+/// that read must accept a `human_only` definition, which may not declare a
+/// headless mode.
+#[test]
+fn a_person_only_definition_is_added_edited_and_removed_with_its_backups() {
+    let (_temp, paths, store) = setup();
+    let sample: Definition = serde_json::from_str(include_str!(
+        "../../../../docs/samples/antigravity-terminal-sample.json"
+    ))
+    .unwrap();
+    assert!(sample.human_only);
+    let id = sample.id.clone();
+    let created = token_only(
+        &request(
+            "POST",
+            "/api/providers",
+            serde_json::to_value(&sample).unwrap(),
+        ),
+        &store,
+        &paths,
+    );
+    assert_eq!(
+        created.status,
+        201,
+        "{}",
+        String::from_utf8_lossy(&created.body)
+    );
+    let registered = store.snapshot().unwrap().registry.lookup(&id).unwrap();
+    assert!(registered.definition.human_only);
+    let mut desired = sample.clone();
+    desired.display_name = "Changed".into();
+    let changed = token_only(
+        &request(
+            "PATCH",
+            &format!("/api/providers/{id}"),
+            json!({"expected_revision":store.snapshot().unwrap().registry.revision(),"definition":desired}),
+        ),
+        &store,
+        &paths,
+    );
+    assert_eq!(
+        changed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&changed.body)
+    );
+    let mut delete = request("DELETE", &format!("/api/providers/{id}"), json!(null));
+    delete.query = format!(
+        "expected_revision={}",
+        store.snapshot().unwrap().registry.revision()
+    );
+    let deleted = token_only(&delete, &store, &paths);
+    assert_eq!(
+        deleted.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&deleted.body)
+    );
+    let backups = std::fs::read_dir(paths.resource(Resource::ProviderBackups).join(&id))
+        .unwrap()
+        .count();
+    assert_eq!(backups, 3, "create, before-edit and before-delete");
+}
 #[test]
 fn source_backup_failure_rolls_back_create_before_reload() {
     let (_temp, paths, store) = setup();
@@ -882,6 +947,62 @@ fn the_declarations_route_gives_the_screen_every_providers_declared_values() {
     // No launch command leaves the Hub through this route.
     for entry in list {
         assert!(entry.get("launch").is_none(), "{}", entry["id"]);
+    }
+}
+
+/// An AI the person added that takes a model on its command line tells the
+/// new-session form so (the declared names, free input when allowed); the
+/// built-ins and an added AI without a model mapping do not.
+#[test]
+fn the_declarations_say_which_added_ai_takes_a_model() {
+    let (_temp, paths, store) = setup();
+    let sample: Definition = serde_json::from_str(include_str!(
+        "../../../../docs/samples/antigravity-terminal-sample.json"
+    ))
+    .unwrap();
+    let mut listed = definition("synthetic-listed");
+    listed.launch.as_mut().unwrap().model_args = vec!["--model".into(), "{model}".into()];
+    listed.models = Some(ModelsDefinition {
+        items: vec![ModelDefinition {
+            id: "synthetic-model".into(),
+            label: "Synthetic".into(),
+        }],
+        ..Default::default()
+    });
+    for added in [sample, listed, definition("synthetic-plain")] {
+        let created = response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(added).unwrap(),
+            ),
+            &store,
+            &paths,
+        );
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
+    }
+    let body = value(&response(
+        &request("GET", "/api/providers/declarations", json!(null)),
+        &store,
+        &paths,
+    ));
+    let list = body["declarations"].as_array().unwrap();
+    let choice = |id: &str| list.iter().find(|d| d["id"] == id).unwrap()["model_choice"].clone();
+    assert_eq!(
+        choice("antigravity-cli"),
+        json!({"items": [], "allow_custom": true})
+    );
+    assert_eq!(
+        choice("synthetic-listed"),
+        json!({"items": [{"id": "synthetic-model", "label": "Synthetic"}], "allow_custom": false})
+    );
+    for id in ["synthetic-plain", "claude", "codex"] {
+        assert!(choice(id).is_null(), "{id}");
     }
 }
 

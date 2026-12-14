@@ -385,6 +385,20 @@ fn audit_n32_a_start_does_not_wait_for_the_codex_plugin_install() {
     );
 }
 #[test]
+fn profile_environment_names_the_folder_the_launch_gives_the_session() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("opencode".into(), vec![profile("work")]);
+    let launcher = SubscriptionLauncher::new(paths.clone(), home.clone(), paths.root().into());
+    let (env, _) = launcher.launch(&cfg, "opencode", "work", &[]).unwrap();
+    let (name, dir) = profile_environment(&paths, &home, &cfg, "opencode", " WORK ").unwrap();
+    assert_eq!(env[0], format!("{name}={}", dir.to_string_lossy()));
+    assert_eq!(name, "XDG_DATA_HOME");
+    // Nothing is resolved for an unknown profile or a provider without profiles.
+    assert!(profile_environment(&paths, &home, &cfg, "opencode", "absent").is_none());
+    assert!(profile_environment(&paths, &home, &cfg, "copilot", "work").is_none());
+}
+#[test]
 fn open_code_only_changes_data_home_and_grok_seeds_policy() {
     let (_root, paths, home, mut cfg) = fixture();
     for provider in ["opencode", "grok"] {
@@ -514,5 +528,188 @@ fn relative_filesystem_inputs_are_resolved_before_trial_root_validation() {
     assert_eq!(
         clean(Path::new("../../profile/config.toml")),
         Path::new("../../profile/config.toml")
+    );
+}
+
+#[test]
+fn login_runs_without_the_required_settings_and_a_consented_copy_unblocks_launch() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("codex".into(), vec![profile("main")]);
+    let defaults = home.join(".codex");
+    std::fs::create_dir(&defaults).unwrap();
+    std::fs::write(
+        defaults.join("config.toml"),
+        "model = 'gpt-5.1-codex'\nsandbox_mode = 'workspace-write'\n\
+         [shell_environment_policy.set]\nSYNTHETIC_NAME = 'synthetic-private-value'\n\
+         [windows]\nsandbox = 'elevated'\nagent_shell = 'powershell'\n\
+         [[hooks.PreToolUse]]\nmatcher = 'synthetic'\n\
+         [mcp_servers.synthetic]\ncommand = 'synthetic-server'\n",
+    )
+    .unwrap();
+    let launcher = SubscriptionLauncher::new(paths.clone(), home, paths.root().into());
+    let entry = profile("main");
+    let config = paths
+        .resource(Resource::Subscriptions)
+        .join("codex/main/config.toml");
+
+    // The same order as the screen: log in first, then copy, then start.
+    assert!(launcher.launch(&cfg, "codex", "main", &[]).is_err());
+    launcher
+        .launch_for(&cfg, "codex", "main", &[], true)
+        .unwrap();
+    assert!(!config.exists());
+
+    let missing = launcher
+        .policy_settings("codex", &entry, &[], false)
+        .unwrap();
+    assert!(missing.contains(&"shell_environment_policy.set.SYNTHETIC_NAME".to_owned()));
+    assert!(missing.contains(&"hooks.PreToolUse".to_owned()));
+    assert!(missing.iter().all(|name| !name.contains("private-value")));
+    assert!(!config.exists(), "listing the names must not write");
+
+    launcher
+        .policy_settings("codex", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "codex", "main", &[]).unwrap();
+    let copied = std::fs::read_to_string(&config).unwrap();
+    assert!(copied.contains("synthetic-private-value"));
+    assert!(copied.contains("gpt-5.1-codex"));
+    assert!(!copied.contains("synthetic-server"));
+    assert!(
+        launcher
+            .policy_settings("codex", &entry, &[], false)
+            .unwrap()
+            .is_empty()
+    );
+
+    // A later change of the default blocks launch until copied again, and the
+    // profile's own settings survive that copy.
+    std::fs::write(&config, format!("profile_only = true\n{copied}")).unwrap();
+    let changed = std::fs::read_to_string(defaults.join("config.toml"))
+        .unwrap()
+        .replace("synthetic-private-value", "synthetic-new-value");
+    std::fs::write(defaults.join("config.toml"), changed).unwrap();
+    assert!(launcher.launch(&cfg, "codex", "main", &[]).is_err());
+    launcher
+        .policy_settings("codex", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "codex", "main", &[]).unwrap();
+    let resynced = std::fs::read_to_string(&config).unwrap();
+    assert!(resynced.contains("profile_only = true"));
+    assert!(resynced.contains("synthetic-new-value"));
+}
+
+#[test]
+fn claude_login_and_consented_copy_follow_the_same_rule() {
+    let (_root, paths, home, mut cfg) = fixture();
+    cfg.subscriptions
+        .insert("claude".into(), vec![profile("main")]);
+    let defaults = home.join(".claude");
+    std::fs::create_dir_all(&defaults).unwrap();
+    std::fs::write(
+        defaults.join("settings.json"),
+        r#"{"permissions":{"allow":["Bash(synthetic-grant)"],"deny":["Bash(synthetic-private *)"]}}"#,
+    )
+    .unwrap();
+    let launcher = SubscriptionLauncher::new(paths.clone(), home, paths.root().into());
+    let entry = profile("main");
+    assert!(launcher.launch(&cfg, "claude", "main", &[]).is_err());
+    launcher
+        .launch_for(&cfg, "claude", "main", &[], true)
+        .unwrap();
+    let missing = launcher
+        .policy_settings("claude", &entry, &[], false)
+        .unwrap();
+    assert_eq!(missing, vec!["permissions.deny".to_owned()]);
+    launcher
+        .policy_settings("claude", &entry, &[], true)
+        .unwrap();
+    launcher.launch(&cfg, "claude", "main", &[]).unwrap();
+    let copied = std::fs::read_to_string(
+        paths
+            .resource(Resource::Subscriptions)
+            .join("claude/main/settings.json"),
+    )
+    .unwrap();
+    assert!(copied.contains("synthetic-private"));
+    assert!(!copied.contains("synthetic-grant"));
+}
+
+/// An AI CLI the person added has profiles once its definition names the
+/// variable for its config directory: the session gets that variable and the
+/// profile folder, and nothing of the person's own files is copied into it.
+/// One that names no variable still has none.
+#[test]
+fn an_added_ai_cli_with_a_named_folder_variable_gets_its_profile() {
+    use crate::proto::provider::{Definition, LaunchDefinition, Layers};
+    let definition = |id: &str, env: &str| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: "Synthetic".into(),
+        launch: Some(LaunchDefinition {
+            executable: format!("{id}-bin"),
+            config_dir_env: env.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let _guard =
+        crate::profile::declared::install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+                user: Some(vec![
+                    definition("synthetic-added", "SYNTHETIC_ADDED_HOME"),
+                    definition("synthetic-plain", ""),
+                ]),
+                ..Default::default()
+            },
+            &crate::profile::registry::default_adapters(),
+        ));
+    let (_root, paths, home, mut cfg) = fixture();
+    std::fs::create_dir(home.join(".synthetic-added")).unwrap();
+    std::fs::write(
+        home.join(".synthetic-added").join("credentials.json"),
+        "SYNTHETIC_AUTH_DO_NOT_COPY",
+    )
+    .unwrap();
+    for provider in ["synthetic-added", "synthetic-plain"] {
+        cfg.subscriptions
+            .insert(provider.into(), vec![profile("work"), profile("home")]);
+    }
+    assert_eq!(selectable(&cfg, "synthetic-added"), ["work", "home"]);
+    assert!(selectable(&cfg, "synthetic-plain").is_empty());
+    let launcher = SubscriptionLauncher::new(paths.clone(), home.clone(), paths.root().into());
+    let (env, notice) = launcher
+        .launch(&cfg, "synthetic-added", "work", &[])
+        .unwrap();
+    let folder = paths
+        .resource(Resource::Subscriptions)
+        .join("synthetic-added")
+        .join("work");
+    assert_eq!(
+        env,
+        [
+            format!("SYNTHETIC_ADDED_HOME={}", folder.to_string_lossy()),
+            "MANY_AI_CLI_SUBSCRIPTION_ID=work".to_owned(),
+        ]
+    );
+    assert_eq!(notice.unwrap(), SeedNotice::default());
+    assert!(folder.is_dir());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    let (env, _) = launcher
+        .launch(&cfg, "synthetic-added", "auto", &[])
+        .unwrap();
+    assert_eq!(env[1], "MANY_AI_CLI_SUBSCRIPTION_ID=work");
+    assert_eq!(
+        profile_environment(&paths, &home, &cfg, "synthetic-added", "home")
+            .map(|(name, _)| name)
+            .as_deref(),
+        Some("SYNTHETIC_ADDED_HOME")
+    );
+    assert!(
+        launcher
+            .launch(&cfg, "synthetic-plain", "work", &[])
+            .is_err()
     );
 }

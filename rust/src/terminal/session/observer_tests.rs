@@ -707,3 +707,179 @@ async fn builtin_provider_native_approval_is_unchanged() {
     let binding = register_as(&core, 2105, "claude", false).await;
     assert!(approval_opened(&output(&core, binding, GATE.to_vec())));
 }
+
+// ---- redraw / settle (approval popups must not follow a CLI's redraw) ----
+
+/// Longer than the engine's native-settle window, so one `evaluate_idle` call
+/// stands for "the screen has been quiet since the last chunk".
+const SETTLED: Duration = Duration::from_millis(1500);
+
+fn redraw_options() -> EngineOptions {
+    let mut options = custom_options();
+    // The production setting; the unit-test default reads every chunk.
+    options.native_settle = super::NATIVE_SETTLE;
+    options
+        .approval_phrases
+        .insert("claude".into(), vec!["synthetic decisive gate".into()]);
+    options
+}
+fn out_at(core: &SessionEngine, b: SessionBinding, bytes: &[u8], at: Timestamp) -> CoreEffects {
+    core.observe_output(
+        b,
+        OutputChunk {
+            bytes: bytes.to_vec(),
+            total_pty_bytes: 0,
+        },
+        at,
+    )
+    .unwrap()
+}
+fn prompt(label: &str) -> Vec<u8> {
+    format!("synthetic decisive gate {label}\r\n\u{276f} 1. Yes\r\n  2. No\r\n").into_bytes()
+}
+fn filler(n: usize) -> Vec<u8> {
+    (0..n)
+        .flat_map(|i| format!("history line {i}\r\n").into_bytes())
+        .collect()
+}
+fn opened_questions(effects: &CoreEffects) -> Vec<String> {
+    effects
+        .0
+        .iter()
+        .filter_map(|effect| match effect {
+            CoreEffect::Notify(CoreEvent::ApprovalOpened { record, .. }) => {
+                Some(record.data().question.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn awaiting(core: &SessionEngine, b: SessionBinding) -> bool {
+    core.details(b.session)
+        .unwrap()
+        .snapshot
+        .activity
+        .awaiting_approval
+}
+/// Feeds chunks 50 ms apart and ticks `evaluate_idle` between them, as the
+/// Hub's 200 ms ticker does while a CLI streams. Returns every effect.
+fn stream(
+    core: &SessionEngine,
+    b: SessionBinding,
+    start: Timestamp,
+    chunks: &[Vec<u8>],
+) -> (Vec<String>, Timestamp) {
+    let mut opened = Vec::new();
+    let mut at = start;
+    for chunk in chunks {
+        at = at + Duration::from_millis(50);
+        opened.extend(opened_questions(&out_at(core, b, chunk, at)));
+        opened.extend(opened_questions(
+            &core.evaluate_idle(at + Duration::from_millis(25)),
+        ));
+    }
+    (opened, at)
+}
+
+#[tokio::test]
+async fn redraw_through_old_prompts_opens_only_the_final_one() {
+    for (pid, provider) in [(2201, "fixture-agent-x"), (2202, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let mut chunks = vec![prompt("OLD-0")];
+        for n in 1..=3 {
+            chunks.push(filler(14));
+            chunks.push(prompt(&format!("OLD-{n}")));
+        }
+        chunks.push(filler(14));
+        chunks.push(prompt("CURRENT"));
+        let (mut opened, at) = stream(&core, b, now(), &chunks);
+        opened.extend(opened_questions(&core.evaluate_idle(at + SETTLED)));
+        assert_eq!(
+            opened,
+            vec!["synthetic decisive gate CURRENT".to_owned()],
+            "{provider}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resize_redraw_does_not_close_or_replace_the_open_record() {
+    for (pid, provider) in [(2203, "fixture-agent-x"), (2204, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let ui = UiBinding {
+            connection: UiConnectionId(9),
+            auth_epoch: core.auth_epoch(),
+        };
+        core.attach_ui(ui, None, None).unwrap();
+        let mut first = opened_questions(&out_at(&core, b, &filler(14), now()));
+        first.extend(opened_questions(&out_at(
+            &core,
+            b,
+            &prompt("CURRENT"),
+            now(),
+        )));
+        first.extend(opened_questions(&core.evaluate_idle(now() + SETTLED)));
+        assert_eq!(first.len(), 1, "{provider}");
+        assert!(awaiting(&core, b), "{provider}");
+        let t = now() + SETTLED + Duration::from_secs(1);
+        core.claim_ui_session(
+            ui,
+            b.session,
+            Some(TerminalSize {
+                cols: 100,
+                rows: 40,
+            }),
+            t,
+        )
+        .unwrap();
+        let mut chunks = vec![
+            b"\x1b[2J\x1b[H".to_vec(),
+            prompt("OLD-1"),
+            filler(14),
+            prompt("OLD-2"),
+        ];
+        chunks.push(filler(14));
+        chunks.push(prompt("CURRENT"));
+        let (mut opened, at) = stream(&core, b, t, &chunks);
+        assert!(awaiting(&core, b), "{provider}: closed while redrawing");
+        opened.extend(opened_questions(&core.evaluate_idle(at + SETTLED)));
+        assert!(opened.is_empty(), "{provider}: replaced {opened:?}");
+        assert!(awaiting(&core, b), "{provider}: closed after settling");
+    }
+}
+
+#[tokio::test]
+async fn old_prompt_above_ordinary_work_output_opens_nothing() {
+    for (pid, provider) in [(2205, "fixture-agent-x"), (2206, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let mut work = Vec::new();
+        for i in 0..10 {
+            work.extend(format!("Reading file number {i} of the repository\r\n").into_bytes());
+        }
+        // One chunk: the screen the CLI settles on (old prompt above, work below).
+        let mut screen = prompt("OLD");
+        screen.extend(work);
+        let mut opened = opened_questions(&out_at(&core, b, &screen, now()));
+        opened.extend(opened_questions(&core.evaluate_idle(now() + SETTLED)));
+        assert!(opened.is_empty(), "{provider}: {opened:?}");
+        assert!(!awaiting(&core, b), "{provider}");
+    }
+}
+
+#[tokio::test]
+async fn single_prompt_still_opens_once_the_screen_settles() {
+    for (pid, provider) in [(2207, "fixture-agent-x"), (2208, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let mut opened = opened_questions(&out_at(&core, b, GATE, now()));
+        opened.extend(opened_questions(&core.evaluate_idle(now() + SETTLED)));
+        assert_eq!(
+            opened,
+            vec!["synthetic decisive gate".to_owned()],
+            "{provider}"
+        );
+    }
+}

@@ -435,6 +435,7 @@ pub fn validate_definition(
                 "source",
                 "update",
                 "connection",
+                "human_only",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -445,6 +446,7 @@ pub fn validate_definition(
                 "transcript",
                 "approval",
                 "instructions",
+                "version_variants",
             ]
             .contains(&field.as_str())
             {
@@ -632,6 +634,9 @@ pub fn rules_file_name(value: &str) -> bool {
 fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     let mut out = vec![];
     one_of(&def.connection, "connection", &["pty", "acp"], &mut out);
+    if def.human_only {
+        out.extend(human_only_problems(def));
+    }
     if let Some(s) = &def.slash_commands {
         if !s.source.is_empty() && !https_url(&s.source) {
             out.push(diag(
@@ -782,13 +787,13 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     }
     if let Some(l) = &def.launch
         && !l.config_dir_env.is_empty()
-        && !env_name(&l.config_dir_env)
+        && (!env_name(&l.config_dir_env) || reserved_env_name(&l.config_dir_env))
     {
         out.push(diag(
             "invalid_declaration",
             "error",
             "launch.config_dir_env",
-            "launch.config_dir_env must be an upper case environment variable name",
+            "launch.config_dir_env must be an upper case environment variable name the Hub does not use itself",
         ));
     }
     if let Some(m) = &def.models {
@@ -825,6 +830,13 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
             }
         }
     }
+    out.extend(version_variants(
+        &def.version_variants,
+        def.launch
+            .as_ref()
+            .map(|l| l.config_dir_env.as_str())
+            .unwrap_or_default(),
+    ));
     if let Some(p) = &def.presentation {
         if !p.letter.is_empty() && !valid_icon(&p.letter) {
             out.push(diag(
@@ -852,6 +864,483 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
                 "presentation.order and presentation.handoff_order must not be negative",
             ));
         }
+    }
+    out
+}
+
+/// A `human_only` provider is started and typed into by a person only, so it
+/// declares nothing that runs it without one: no headless mode and no routines.
+/// Permission modes (`permissions.modes` / `choices`, `launch.permission_args`)
+/// remain allowed so the person can choose the CLI's own interactive mode when
+/// starting from the dashboard. `routines: {"enabled": false}` only says what
+/// is already true and is accepted.
+fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut refuse = |field: &str, what: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            field,
+            &format!("a human_only provider is driven by a person only and cannot declare {what}"),
+        ));
+    };
+    if let Some(launch) = &def.launch
+        && launch.headless.is_some()
+    {
+        refuse("launch.headless", "a headless mode");
+    }
+    if let Some(r) = &def.routines
+        && (r.enabled != Some(false) || !r.completion_mode.is_empty())
+    {
+        refuse("routines", "routines");
+    }
+    out
+}
+
+/// Environment names a `model_env` may not take: the Hub's own session and
+/// launch variables, and the ones that decide which program or home runs.
+fn reserved_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("MANY_AI_CLI")
+        || upper.starts_with("ANY_AI_CLI")
+        || [
+            "PATH",
+            "PATHEXT",
+            "COMSPEC",
+            "HOME",
+            "USERPROFILE",
+            "SYSTEMROOT",
+            "TERM",
+        ]
+        .contains(&upper.as_str())
+}
+
+/// A folder or file name the Hub creates inside a subscription profile: one
+/// plain lower case name, never a path, `.`/`..`, a name Windows reserves for
+/// a device, or one ending in a dot (Windows would drop it).
+pub fn profile_entry_name(value: &str) -> bool {
+    let stem = value.split('.').next().unwrap_or_default();
+    let device = matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+        })
+        && !value.contains("..")
+        && !value.ends_with('.')
+        && !device
+}
+
+fn json_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// `version_variants[i].profile` (see [`VariantProfileDefinition`]).
+/// `config_dir_env` is the definition's own profile folder variable, which a
+/// child folder may not take over.
+fn variant_profile(
+    field: &str,
+    profile: &VariantProfileDefinition,
+    config_dir_env: &str,
+) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.profile.{name}"),
+            message,
+        ));
+    };
+    if profile.dirs.len() > 8 {
+        problem("dirs", "at most 8 profile folders");
+    }
+    let (mut envs, mut dirs) = (BTreeSet::new(), BTreeSet::new());
+    for (i, d) in profile.dirs.iter().enumerate() {
+        if !env_name(&d.env)
+            || reserved_env_name(&d.env)
+            || d.env == config_dir_env
+            || !envs.insert(d.env.clone())
+        {
+            problem(
+                &format!("dirs[{i}].env"),
+                "a profile folder variable is an upper case environment variable name the Hub does not use itself, other than launch.config_dir_env, and named once",
+            );
+        }
+        if !profile_entry_name(&d.dir) || !dirs.insert((d.dir.clone(), d.folder.clone())) {
+            problem(
+                &format!("dirs[{i}].dir"),
+                "a profile folder is one plain lower case name (letters, digits, '.', '-', '_'), and each folder with its inner folder is named once",
+            );
+        }
+        if !d.folder.is_empty() && !profile_entry_name(&d.folder) {
+            problem(
+                &format!("dirs[{i}].folder"),
+                "dirs[].folder is empty or one plain lower case name",
+            );
+        }
+    }
+    if let Some(s) = &profile.service {
+        if !dirs.iter().any(|(dir, _)| dir == &s.dir) {
+            problem(
+                "service.dir",
+                "service.dir must be one of the profile folders",
+            );
+        }
+        if !s.folder.is_empty() && !profile_entry_name(&s.folder) {
+            problem(
+                "service.folder",
+                "service.folder is empty or one plain lower case name",
+            );
+        }
+        if !profile_entry_name(&s.file) {
+            problem(
+                "service.file",
+                "service.file is one plain lower case file name",
+            );
+        }
+        if !json_key(&s.port_field) {
+            problem(
+                "service.port_field",
+                "service.port_field is 1 to 64 letters, digits, '.', '-' or '_'",
+            );
+        }
+        if !(1024..=65535).contains(&s.port_first) || !(s.port_first..=65535).contains(&s.port_last)
+        {
+            problem(
+                "service.port_first",
+                "service.port_first..=service.port_last is a port range between 1024 and 65535",
+            );
+        }
+        if !s.secret_field.is_empty()
+            && (!json_key(&s.secret_field)
+                || s.secret_field == s.port_field
+                || !(16..=64).contains(&s.secret_bytes))
+        {
+            problem(
+                "service.secret_field",
+                "service.secret_field is a JSON key other than port_field, with secret_bytes between 16 and 64",
+            );
+        }
+    }
+    out
+}
+
+/// `version_variants` (see [`VersionVariantDefinition`]).
+fn version_variants(
+    variants: &[VersionVariantDefinition],
+    config_dir_env: &str,
+) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    if variants.len() > 8 {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            "version_variants",
+            "at most 8 version variants",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (i, v) in variants.iter().enumerate() {
+        let field = format!("version_variants[{i}]");
+        let mut problem = |name: &str, message: &str| {
+            out.push(diag(
+                "invalid_declaration",
+                "error",
+                &format!("{field}.{name}"),
+                message,
+            ));
+        };
+        let slug = !v.name.is_empty()
+            && v.name.len() <= 32
+            && v.name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !slug {
+            problem(
+                "name",
+                "a version variant name is 1 to 32 letters, digits, '.', '-' or '_'",
+            );
+        } else if !names.insert(v.name.clone()) {
+            problem("name", "version variant names must be unique");
+        }
+        if control(&v.version_pattern)
+            || !crate::profile::version_variant::valid_pattern(&v.version_pattern)
+        {
+            problem(
+                "version_pattern",
+                "version_pattern must be a regular expression of at most 200 characters",
+            );
+        }
+        if let Some(l) = &v.launch {
+            out.extend(args(
+                &format!("{field}.launch.model_args"),
+                &l.model_args,
+                true,
+            ));
+            out.extend(args(
+                &format!("{field}.launch.effort_args"),
+                &l.effort_args,
+                true,
+            ));
+            if !l.model_effort.is_empty() {
+                let rest = l
+                    .model_effort
+                    .replace("{model}", "")
+                    .replace("{effort}", "");
+                let shaped = l.model_effort.contains("{model}")
+                    && l.model_effort.contains("{effort}")
+                    && l.model_effort.len() <= 128
+                    && !rest.contains(['{', '}'])
+                    && argument(&l.model_effort, "model_effort").is_ok();
+                if !shaped {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_effort"),
+                        "model_effort is a short template with {model} and {effort} and no shell syntax",
+                    ));
+                }
+            }
+            if let Some(env) = &l.model_env {
+                if !env_name(&env.name) || reserved_env_name(&env.name) {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.name"),
+                        "model_env.name must be an upper case environment variable name the Hub does not use itself",
+                    ));
+                }
+                let key = !env.json_key.is_empty()
+                    && env.json_key.len() <= 64
+                    && env
+                        .json_key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+                if !key {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.json_key"),
+                        "model_env.json_key is 1 to 64 letters, digits, '.', '-' or '_'",
+                    ));
+                }
+                // Plain arguments: no placeholder is filled in for them.
+                out.extend(args(
+                    &format!("{field}.launch.model_env.args"),
+                    &env.args,
+                    false,
+                ));
+                out.extend(args(
+                    &format!("{field}.launch.model_env.args_unless"),
+                    &env.args_unless,
+                    false,
+                ));
+                if env.args.len() > 8 || env.args_unless.len() > 8 {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.args"),
+                        "model_env.args and model_env.args_unless are at most 8 arguments each",
+                    ));
+                }
+                if env.args.is_empty() && !env.args_unless.is_empty() {
+                    out.push(diag(
+                        "invalid_declaration",
+                        "error",
+                        &format!("{field}.launch.model_env.args_unless"),
+                        "model_env.args_unless only applies with model_env.args",
+                    ));
+                }
+            }
+        }
+        if let Some(list) = v.models.as_ref().and_then(|m| m.list.as_ref()) {
+            out.extend(args(
+                &format!("{field}.models.list.args"),
+                &list.args,
+                false,
+            ));
+            out.extend(args(
+                &format!("{field}.models.list.refresh_args"),
+                &list.refresh_args,
+                false,
+            ));
+            if !(0..=600).contains(&list.timeout_seconds) {
+                out.push(diag(
+                    "invalid_declaration",
+                    "error",
+                    &format!("{field}.models.list.timeout_seconds"),
+                    "models.list.timeout_seconds must be between 0 and 600",
+                ));
+            }
+        }
+        if let Some(login) = &v.login {
+            out.extend(args(&format!("{field}.login.args"), &login.args, false));
+        }
+        if let Some(profile) = &v.profile {
+            out.extend(variant_profile(&field, profile, config_dir_env));
+        }
+        if let Some(status) = &v.status {
+            out.extend(variant_status(&field, status));
+        }
+        if let Some(withhold) = &v.withhold {
+            let mut folders: Vec<&str> = v
+                .profile
+                .iter()
+                .flat_map(|p| p.dirs.iter().map(|d| d.env.as_str()))
+                .collect();
+            folders.push(config_dir_env);
+            out.extend(variant_withhold(&field, withhold, &folders));
+        }
+    }
+    out
+}
+
+/// `version_variants[i].withhold` (see [`VariantWithholdDefinition`]). It must
+/// change something, and none of its variables may move a profile folder
+/// (`folders`: `launch.config_dir_env` and the variant's profile folder
+/// variables) or be one the Hub uses itself.
+fn variant_withhold(
+    field: &str,
+    withhold: &VariantWithholdDefinition,
+    folders: &[&str],
+) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.{name}"),
+            message,
+        ));
+    };
+    let usable_env = |name: &str| {
+        env_name(name)
+            && !reserved_env_name(name)
+            && !folders.iter().any(|f| f.eq_ignore_ascii_case(name))
+    };
+    let value = |v: &str| v.chars().count() <= 256 && !control(v);
+    if withhold.env.is_empty() && withhold.config_env.is_none() {
+        problem(
+            "env",
+            "withhold sets at least one environment variable or config_env",
+        );
+    }
+    if withhold.env.len() > 8 {
+        problem("env", "at most 8 withhold environment variables");
+    }
+    for (name, v) in &withhold.env {
+        if !usable_env(name) || !value(v) {
+            problem(
+                "env",
+                "a withhold variable is an upper case environment variable name the Hub does not use itself and that moves no profile folder, with a value of at most 256 characters without control characters",
+            );
+        }
+    }
+    if let Some(c) = &withhold.config_env {
+        if !usable_env(&c.name)
+            || withhold
+                .env
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(&c.name))
+        {
+            problem(
+                "config_env.name",
+                "config_env.name is an upper case environment variable name the Hub does not use itself, that moves no profile folder and is not also in withhold.env",
+            );
+        }
+        if !json_key(&c.json_key) {
+            problem(
+                "config_env.json_key",
+                "config_env.json_key is 1 to 64 letters, digits, '.', '-' or '_'",
+            );
+        }
+        let entry = |e: &std::collections::BTreeMap<String, String>| {
+            !e.is_empty() && e.len() <= 8 && e.iter().all(|(k, v)| json_key(k) && value(v))
+        };
+        if c.append.is_empty() || c.append.len() > 8 || !c.append.iter().all(entry) {
+            problem(
+                "config_env.append",
+                "config_env.append is 1 to 8 objects of 1 to 8 keys (1 to 64 letters, digits, '.', '-' or '_') with string values of at most 256 characters",
+            );
+        }
+    }
+    out.extend(args(
+        &format!("{field}.withhold.restart_args"),
+        &withhold.restart_args,
+        false,
+    ));
+    // Plain arguments: no placeholder is filled in for them.
+    out.extend(args(
+        &format!("{field}.withhold.args"),
+        &withhold.args,
+        false,
+    ));
+    out.extend(args(
+        &format!("{field}.withhold.args_unless"),
+        &withhold.args_unless,
+        false,
+    ));
+    if withhold.args.len() > 8 || withhold.args_unless.len() > 8 {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.args"),
+            "withhold.args and withhold.args_unless are at most 8 arguments each",
+        ));
+    }
+    if withhold.args.is_empty() && !withhold.args_unless.is_empty() {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.withhold.args_unless"),
+            "withhold.args_unless only applies with withhold.args",
+        ));
+    }
+    out
+}
+
+/// `version_variants[i].status` (see [`VariantStatusDefinition`]). Without a
+/// signed-out phrase any output would read as signed in, so one is required.
+fn variant_status(field: &str, status: &VariantStatusDefinition) -> Vec<Diagnostic> {
+    let mut out = args(&format!("{field}.status.args"), &status.args, false);
+    let mut problem = |name: &str, message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            &format!("{field}.status.{name}"),
+            message,
+        ));
+    };
+    if status.args.is_empty() {
+        problem("args", "status.args names the status command's arguments");
+    }
+    let phrase = |p: &String| !p.trim().is_empty() && p.chars().count() <= 120 && !control(p);
+    if status.logged_out_phrases.is_empty()
+        || status.logged_out_phrases.len() > 8
+        || !status.logged_out_phrases.iter().all(phrase)
+    {
+        problem(
+            "logged_out_phrases",
+            "status.logged_out_phrases is 1 to 8 phrases of 1 to 120 characters without control characters",
+        );
+    }
+    if status.error_phrases.len() > 8 || !status.error_phrases.iter().all(phrase) {
+        problem(
+            "error_phrases",
+            "status.error_phrases is at most 8 phrases of 1 to 120 characters without control characters",
+        );
     }
     out
 }
@@ -926,16 +1415,30 @@ fn dotted_key(value: &str) -> bool {
 fn transcript_problems(t: &TranscriptDefinition) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     let mut bad = |field: &str, message: &str| out.push((field.to_owned(), message.to_owned()));
-    let shape_ok = (!t.root.is_empty() && t.file.is_empty() && !t.find.is_empty())
-        || (t.root.is_empty() && !t.file.is_empty());
+    // A root without find steps can only point at the folder itself, so it
+    // must ask for that with `dir_fallback` (a CLI whose conversations cannot
+    // be tied to one session still gets a raw-log folder to open).
+    let shape_ok =
+        (!t.root.is_empty() && t.file.is_empty() && (!t.find.is_empty() || t.dir_fallback))
+            || (t.root.is_empty() && !t.file.is_empty());
     if !shape_ok {
-        // Either a root with find steps, or a single shared file.
+        // Either a root with find steps (or dir_fallback), or a single shared file.
         bad(
             "transcript",
-            "transcript needs a root with find steps, or a file",
+            "transcript needs a root with find steps or dir_fallback, or a file",
         );
     }
-    for (name, pattern) in [("root", &t.root), ("file", &t.file)] {
+    if !t.file_fallback.is_empty() && t.file.is_empty() {
+        bad(
+            "transcript.file_fallback",
+            "transcript.file_fallback needs transcript.file",
+        );
+    }
+    for (name, pattern) in [
+        ("root", &t.root),
+        ("file", &t.file),
+        ("file_fallback", &t.file_fallback),
+    ] {
         if !pattern.is_empty() && !transcript_pattern_ok(pattern) {
             bad(
                 &format!("transcript.{name}"),
@@ -1004,9 +1507,31 @@ fn transcript_problems(t: &TranscriptDefinition) -> Vec<(String, String)> {
             "kind_key and kind_value must be given together",
         );
     }
-    if let Some(r) = &t.reader {
+    if let Some(r) = t.reader.as_ref().filter(|r| r.format == "opencode_sqlite") {
+        // The layout is known, so no keys are read from the declaration.
+        if t.file.is_empty() {
+            bad(
+                "transcript.reader",
+                "format opencode_sqlite reads the shared transcript.file",
+            );
+        }
+        if !r.messages.is_empty()
+            || !r.role_key.is_empty()
+            || !r.text_key.is_empty()
+            || !r.time_key.is_empty()
+            || !r.roles.is_empty()
+        {
+            bad(
+                "transcript.reader",
+                "format opencode_sqlite takes no keys or roles",
+            );
+        }
+    } else if let Some(r) = &t.reader {
         if !matches!(r.format.as_str(), "json" | "jsonl") {
-            bad("transcript.reader.format", "format must be json or jsonl");
+            bad(
+                "transcript.reader.format",
+                "format must be json, jsonl or opencode_sqlite",
+            );
         }
         if r.format == "json" && !dotted_key(&r.messages) {
             bad(

@@ -232,6 +232,13 @@ impl ServiceRouter {
             super::http::require_method(request, &["GET"])?;
             return auth::require_host(request, config, port);
         }
+        if request.path == "/api/auth/tailscale" {
+            // Tailscale's identity stands in for the token here; the handler
+            // checks it (`pin::tailscale`). No body is read.
+            super::http::require_method(request, &["POST"])?;
+            auth::require_host(request, config, port)?;
+            return auth::require_origin(request, config, port);
+        }
         if request.path == "/api/auth/launch" {
             // The launch code stands in for the token here (U04).
             super::http::require_method(request, &["POST"])?;
@@ -589,7 +596,8 @@ impl ServiceRouter {
         self
     }
     /// The dashboard's proof: the signed UI cookie plus same-origin Fetch
-    /// Metadata and an allowed Origin. Provider credentials cannot claim it.
+    /// Metadata and an allowed Origin (a same-origin read carries no Origin;
+    /// see `auth::dashboard_fetch`). Provider credentials cannot claim it.
     fn ui_proof(
         &self,
         request: &Request,
@@ -602,16 +610,10 @@ impl ServiceRouter {
         self.config.snapshot().ok().and_then(|snapshot| {
             let config = snapshot.config;
             let bound = self.auth.valid_ui_cookie(request, &config, now)
-                && request
-                    .header("Sec-Fetch-Site")
-                    .trim()
-                    .eq_ignore_ascii_case("same-origin")
-                && !request.header("Origin").trim().is_empty()
-                && auth::allowed_origin(
-                    request.header("Origin").trim(),
+                && auth::dashboard_fetch(
+                    request,
                     i64::from(self.bound_port),
                     &config.hub.allowed_hosts,
-                    auth::request_authority(request),
                 );
             epoch
                 .filter(|_| bound)
@@ -815,8 +817,20 @@ impl ServiceRouter {
                     "grid spawn service unavailable",
                 ));
             };
-            return Dispatch::response(owner.spawn_authenticated(request,
-                &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch)).await);
+            // The dashboard's proof travels with the start: a terminal provider
+            // declared `human_only` starts only from the signed-in dashboard.
+            let ui = self.ui_proof(request, now, Some(epoch));
+            return Dispatch::response(
+                owner
+                    .spawn_authenticated(
+                        request,
+                        &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(
+                            epoch,
+                        )
+                        .with_ui_origin(ui),
+                    )
+                    .await,
+            );
         }
         if request.path == super::handoff_routes::PATH
             || request.path.starts_with(super::handoff_routes::PREFIX)
@@ -876,10 +890,14 @@ impl ServiceRouter {
             });
         }
         if request.path == "/api/spawn" {
+            // The dashboard's proof travels with the start: a terminal provider
+            // declared `human_only` starts only from the signed-in dashboard.
+            let ui = self.ui_proof(request, now, epoch);
             return Dispatch::response(match (&self.spawn, epoch) {
                 (Some((spawn, offset)), Some(epoch)) => spawn.spawn_authenticated(
                     request,
-                    &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch),
+                    &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch)
+                        .with_ui_origin(ui),
                     waiter,
                     at,
                     offset(),
@@ -1575,6 +1593,14 @@ impl ServiceRouter {
                 "migration_unimplemented",
                 "one-tap approval service is not implemented",
             )
+        } else if request.path == "/api/auth/tailscale" {
+            let guard = super::http::require_method(request, &["POST"])
+                .and_then(|_| auth::require_host(request, config, port))
+                .and_then(|_| auth::require_origin(request, config, port));
+            match guard {
+                Ok(()) => self.auth.tailscale(request, config, self.bound_port),
+                Err(error) => error,
+            }
         } else if request.path == "/api/auth/launch" {
             let guard = super::http::require_method(request, &["POST"])
                 .and_then(|_| auth::require_host(request, config, port))
@@ -2071,6 +2097,7 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         "/api/auth/login"
         | "/api/auth/logout"
         | "/api/auth/launch"
+        | "/api/auth/tailscale"
         | "/api/auth/launch-code"
         | "/api/auth/set-pin"
         | "/api/auth/revoke-all"

@@ -16,7 +16,8 @@
 //!   it on.
 //! - A high-risk prompt still waits for a person (the engine refuses "approve
 //!   once" for `risk == "high"` whoever asks).
-//! - ACP providers are never answered automatically (the engine's HumanOnly).
+//! - Providers that only a person drives (ACP, or declared `human_only`) are
+//!   never answered automatically (the engine's HumanOnly).
 //! - Only "approve once" is sent, never a persistent "don't ask again".
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Mutex, time::Duration};

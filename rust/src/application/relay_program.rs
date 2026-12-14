@@ -658,18 +658,15 @@ impl RelayProgram {
                 "relay children default to full permission bypass; set acknowledge_child_full_bypass:true to confirm (or set orchestration.child_full_bypass:false / child_permission_default / per-role permission_preset)",
             ));
         }
-        // A relay types into its parent on its own, so an ACP parent is refused.
-        if self
+        // A relay types into its parent on its own, so a parent that only a
+        // person drives (ACP, or declared `human_only`) is refused.
+        if let Some(reason) = self
             .deps
             .orchestration
             .child_providers()
-            .is_acp(&parent.snapshot.provider)
+            .human_only_refusal(&parent.snapshot.provider)
         {
-            return Err(RelayError::new(
-                403,
-                "automation_refused",
-                crate::profile::declared::ACP_HUMAN_ONLY,
-            ));
+            return Err(RelayError::new(403, "automation_refused", reason));
         }
         let roles = validate_roles(roles, &cfg, &self.deps.orchestration.child_providers())?;
         if parent.snapshot.depth >= cfg.orchestration.max_depth {
@@ -1465,12 +1462,8 @@ fn validate_roles(
         };
         assignment.provider = assignment.provider.trim().into();
         assignment.model = assignment.model.trim().into();
-        if providers.is_acp(&assignment.provider) {
-            return Err(RelayError::new(
-                403,
-                "automation_refused",
-                crate::profile::declared::ACP_HUMAN_ONLY,
-            ));
+        if let Some(reason) = providers.human_only_refusal(&assignment.provider) {
+            return Err(RelayError::new(403, "automation_refused", reason));
         }
         // A relay launches its children through the same path as `orchestrate
         // spawn`, so a registered AI CLI is valid here under the same rule.

@@ -113,7 +113,7 @@ async fn profile_add_keeps_its_directory_for_required_local_policy_and_rechecks_
         .add("codex", "test", "test")
         .unwrap_or_else(|e| panic!("{}", e.detail));
     let row = &list["providers"][1]["profiles"][0];
-    assert!(row["issue"].as_str().unwrap().contains("security policy"));
+    assert!(!row["policy_missing"].as_array().unwrap().is_empty());
     let folder = PathBuf::from(row["profile_dir"].as_str().unwrap());
     let mut cfg = f.service.config.snapshot().unwrap().config;
     cfg.subscriptions.get_mut("codex").unwrap()[0].settings_sync = Some(false);
@@ -261,6 +261,7 @@ async fn crud_uses_single_config_registry_and_never_reads_credentials() {
             Some(" New name "),
             Some(false),
             None,
+            None,
         )
         .unwrap_or_else(|e| panic!("{}", e.detail));
     assert_eq!(list["providers"][1]["profiles"][0]["enabled"], false);
@@ -270,7 +271,7 @@ async fn crud_uses_single_config_registry_and_never_reads_credentials() {
     for (sent, shown) in [("yes", "yes"), ("no", "no")] {
         let list = f
             .service
-            .update("codex", "main-profile", None, None, Some(sent))
+            .update("codex", "main-profile", None, None, Some(sent), None)
             .unwrap_or_else(|e| panic!("{}", e.detail));
         assert_eq!(list["providers"][1]["profiles"][0]["browser_use"], shown);
         assert_eq!(list["providers"][1]["profiles"][0]["enabled"], false);
@@ -281,12 +282,12 @@ async fn crud_uses_single_config_registry_and_never_reads_credentials() {
     );
     let list = f
         .service
-        .update("codex", "main-profile", None, None, Some("unknown"))
+        .update("codex", "main-profile", None, None, Some("unknown"), None)
         .unwrap_or_else(|e| panic!("{}", e.detail));
     assert!(list["providers"][1]["profiles"][0]["browser_use"].is_null());
     assert!(
         f.service
-            .update("codex", "main-profile", None, None, Some("maybe"))
+            .update("codex", "main-profile", None, None, Some("maybe"), None)
             .is_err()
     );
     let removed = f
@@ -297,6 +298,131 @@ async fn crud_uses_single_config_registry_and_never_reads_credentials() {
     assert!(!profile.exists());
     assert_eq!(f.cli.calls.load(Ordering::SeqCst), 0);
     assert!(f.service.core.snapshots().is_empty());
+}
+/// 本人の skill と全体の指示を渡さない設定: 渡さないやり方を宣言している provider の
+/// 新しい契約は、指定が無ければ渡さないで作り、指定があればそのとおり。宣言の無い
+/// provider の契約は未設定（渡す）のままで、渡さないにはできない。今ある契約（値が
+/// 無い）は渡すのままで、ほかの変更でも書き換わらない。
+#[tokio::test]
+async fn new_profiles_of_a_provider_that_can_withhold_are_created_withholding() {
+    let f = fixture();
+    let section = |list: &Value, provider: &str| {
+        list["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["provider"] == provider)
+            .cloned()
+            .unwrap()
+    };
+    let row = |list: &Value, provider: &str, id: &str| {
+        section(list, provider)["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let stored = |provider: &str, id: &str| {
+        config::find_subscription(
+            &f.service.config.snapshot().unwrap().config.subscriptions,
+            provider,
+            id,
+        )
+        .unwrap()
+        .withhold_user_context
+    };
+    let list = f
+        .service
+        .add("opencode", "first", "first")
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(section(&list, "opencode")["withhold_supported"], true);
+    assert_eq!(
+        row(&list, "opencode", "first")["withhold_user_context"],
+        true
+    );
+    assert_eq!(stored("opencode", "first"), Some(true));
+    let list = f
+        .service
+        .add_with("opencode", "second", "second", Some(false))
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(
+        row(&list, "opencode", "second")["withhold_user_context"],
+        false
+    );
+    assert_eq!(stored("opencode", "second"), Some(false));
+
+    // A provider that declares no way: left unset, and it cannot be set.
+    let list = f
+        .service
+        .add("claude", "plain", "plain")
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert!(section(&list, "claude")["withhold_supported"].is_null());
+    assert!(row(&list, "claude", "plain")["withhold_user_context"].is_null());
+    assert_eq!(stored("claude", "plain"), None);
+    assert_eq!(
+        f.service
+            .add_with("claude", "closed", "closed", Some(true))
+            .err()
+            .unwrap()
+            .status,
+        400
+    );
+    assert_eq!(
+        f.service
+            .update("claude", "plain", None, None, None, Some(true))
+            .err()
+            .unwrap()
+            .status,
+        400
+    );
+    f.service
+        .update("claude", "plain", None, None, None, Some(false))
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(stored("claude", "plain"), None);
+
+    // Switching it on the screen.
+    let list = f
+        .service
+        .update("opencode", "first", None, None, None, Some(false))
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(
+        row(&list, "opencode", "first")["withhold_user_context"],
+        false
+    );
+    assert_eq!(stored("opencode", "first"), Some(false));
+    f.service
+        .update("opencode", "first", None, None, None, Some(true))
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(stored("opencode", "first"), Some(true));
+
+    // A profile that existed before (no value) passes them, and a rename
+    // keeps it so.
+    let snapshot = f.service.config.snapshot().unwrap();
+    let mut changed = snapshot.config.clone();
+    changed
+        .subscriptions
+        .get_mut("opencode")
+        .unwrap()
+        .push(SubscriptionProfile {
+            id: "older".into(),
+            dir: "p9".into(),
+            ..Default::default()
+        });
+    f.service
+        .config
+        .publish_legacy_without_persist(snapshot.revision, changed)
+        .unwrap();
+    let list = f
+        .service
+        .update("opencode", "older", Some("renamed"), None, None, None)
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    assert_eq!(
+        row(&list, "opencode", "older")["withhold_user_context"],
+        false
+    );
+    assert_eq!(stored("opencode", "older"), None);
 }
 #[tokio::test]
 async fn signed_in_status_updates_plan_and_probe_failure_releases_marker() {
@@ -376,7 +502,7 @@ async fn add_save_failure_rolls_back_reserved_profile_but_update_keeps_memory() 
     std::fs::create_dir(&config_path).unwrap();
     assert!(
         f.service
-            .update("codex", "p1", Some("retained"), None, None)
+            .update("codex", "p1", Some("retained"), None, None, None)
             .is_err()
     );
     assert_eq!(
@@ -799,4 +925,60 @@ async fn usage_get_reads_synthetic_profile_logs_into_memory_without_provider_cal
     );
     assert_eq!(std::fs::read(config_path).unwrap(), config_bytes);
     assert!(f.service.core.snapshots().is_empty());
+}
+
+type MakeOutcome = fn() -> SpawnWaitOutcome;
+struct LoginOutcome(MakeOutcome);
+impl WrappedSessionSpawner for LoginOutcome {
+    fn spawn_and_wait<'a>(
+        &'a self,
+        spec: WrappedSpawnSpec,
+        wait: Duration,
+        _: &'a HttpWaitCancellation,
+    ) -> CoreFuture<'a, SpawnWaitOutcome> {
+        let outcome = (self.0)();
+        Box::pin(async move {
+            assert!(spec.subscription_login);
+            assert_eq!(wait, Duration::from_secs(20));
+            outcome
+        })
+    }
+}
+
+#[tokio::test]
+async fn login_spawn_error_names_the_way_the_launch_failed() {
+    let cases: [(MakeOutcome, &str); 5] = [
+        (
+            || SpawnWaitOutcome::Failed("  synthetic startup failure \n".into()),
+            "launch failed: synthetic startup failure",
+        ),
+        (
+            || SpawnWaitOutcome::Failed(" ".into()),
+            "launch failed (no reason reported)",
+        ),
+        (
+            || SpawnWaitOutcome::TimedOut,
+            "wrapper did not register within 20 seconds",
+        ),
+        (
+            || SpawnWaitOutcome::WaiterCancelled,
+            "request was cancelled",
+        ),
+        (|| SpawnWaitOutcome::HubStopped, "Hub is shutting down"),
+    ];
+    for (outcome, reason) in cases {
+        let f = fixture_with_spawner(Arc::new(LoginOutcome(outcome)));
+        f.service
+            .add("claude", "p1", "synthetic")
+            .unwrap_or_else(|e| panic!("{}", e.detail));
+        let error = f
+            .service
+            .login("claude", "p1", &TaskCancellation::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "spawn_error");
+        assert_eq!(error.detail, format!("login session spawn error: {reason}"));
+    }
 }

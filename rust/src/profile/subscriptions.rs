@@ -8,6 +8,8 @@ mod links;
 mod seed;
 #[cfg(test)]
 mod tests;
+mod variant;
+pub mod withhold;
 use crate::{
     config::{self, Config, Resource, RuntimePaths},
     files::safe_fs::Dir,
@@ -17,6 +19,9 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
     sync::Mutex,
+};
+pub use variant::{
+    ProfileSet, SUBSCRIPTION_ID_ENV, folder_environment, session_profile, variant_environment,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,6 +85,46 @@ impl SubscriptionLauncher {
             &directory,
             profile,
             &self.codex_plugin_installer,
+            false,
+        )
+    }
+    /// Names of the required safety settings the profile lacks. With `write`,
+    /// copies them from the default settings and returns what was copied.
+    pub fn policy_settings(
+        &self,
+        provider: &str,
+        profile: &config::SubscriptionProfile,
+        base_environment: &[String],
+        write: bool,
+    ) -> io::Result<Vec<String>> {
+        if adapter(provider).is_none() {
+            return Err(invalid("provider does not support subscription profiles"));
+        }
+        let path = config::resolve_subscription_profile_dir(
+            &self.paths,
+            provider,
+            profile,
+            Some(&self.home),
+        )
+        .map_err(|_| invalid("invalid subscription profile directory"))?;
+        check_path(&self.paths, &path)?;
+        let destination = existing_target(&path);
+        let directory = if write {
+            Some(Dir::open_or_create_private(&destination)?)
+        } else if destination.is_dir() {
+            Some(Dir::open(&destination)?)
+        } else {
+            None
+        };
+        seed::policy(
+            &self.paths,
+            &self.home,
+            &self.hub_cwd,
+            base_environment,
+            provider,
+            directory.as_ref(),
+            profile,
+            write,
         )
     }
     pub fn launch(
@@ -88,6 +133,17 @@ impl SubscriptionLauncher {
         provider: &str,
         raw_id: &str,
         base_environment: &[String],
+    ) -> io::Result<(Vec<String>, Option<SeedNotice>)> {
+        self.launch_for(cfg, provider, raw_id, base_environment, false)
+    }
+    /// `login` marks the vendor's own login command (see `seed::run`).
+    pub fn launch_for(
+        &self,
+        cfg: &Config,
+        provider: &str,
+        raw_id: &str,
+        base_environment: &[String],
+        login: bool,
     ) -> io::Result<(Vec<String>, Option<SeedNotice>)> {
         let mut id = config::normalize_subscription_id(raw_id);
         if id.is_empty() {
@@ -136,15 +192,36 @@ impl SubscriptionLauncher {
             &directory,
             &profile,
             &self.codex_plugin_installer,
+            login,
         )?;
         Ok((
             vec![
                 format!("{env_key}={}", path.to_string_lossy()),
-                format!("MANY_AI_CLI_SUBSCRIPTION_ID={id}"),
+                format!("{}={id}", variant::SUBSCRIPTION_ID_ENV),
             ],
             Some(notice),
         ))
     }
+}
+/// The variable and folder `launch_for` gives a session of `provider` that runs
+/// with the profile `id` (the same resolution, without creating or seeding the
+/// folder). `None` when the provider has no profiles or the profile is unknown
+/// or its folder cannot be resolved. Readers of the provider's own files use it
+/// to look where that session wrote.
+pub fn profile_environment(
+    paths: &RuntimePaths,
+    home: &Path,
+    cfg: &Config,
+    provider: &str,
+    id: &str,
+) -> Option<(String, PathBuf)> {
+    let env_key = adapter(provider)?;
+    let id = config::normalize_subscription_id(id);
+    let profile = config::find_subscription(&cfg.subscriptions, provider, &id)?;
+    let path =
+        config::resolve_subscription_profile_dir(paths, provider, &profile, Some(home)).ok()?;
+    check_path(paths, &path).ok()?;
+    Some((env_key, path))
 }
 pub fn selectable(cfg: &Config, provider: &str) -> Vec<String> {
     if adapter(provider).is_none() {
@@ -165,9 +242,10 @@ pub fn selectable(cfg: &Config, provider: &str) -> Vec<String> {
         .collect()
 }
 /// The environment variable that moves the provider's config directory (the
-/// subscription profiles are limited to the providers that declare one).
+/// subscription profiles are limited to the providers that declare one: the
+/// built-ins, and an AI CLI the person added with `launch.config_dir_env`).
 fn adapter(provider: &str) -> Option<String> {
-    crate::profile::declared::builtin_config_dir_env(provider)
+    crate::profile::declared::subscription_config_dir_env(provider)
 }
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)

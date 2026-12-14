@@ -19,8 +19,8 @@ pub fn validate(item: &mut Definition, home: &Path, now: Timestamp) -> Result<()
     {
         return Err("prompt is empty, too long, or contains unsupported control characters".into());
     }
-    if crate::profile::declared::is_acp(&item.provider) {
-        return Err(crate::profile::declared::ACP_HUMAN_ONLY.into());
+    if let Some(reason) = crate::profile::declared::automation_refusal(&item.provider) {
+        return Err(reason.into());
     }
     let Some(provider) = crate::profile::declared::declared(&item.provider)
         .filter(crate::profile::declared::routines_allowed)
@@ -106,10 +106,21 @@ mod acp_tests {
             }),
             ..Default::default()
         };
+        let person = provider::Definition {
+            schema_version: 1,
+            id: "fixture-person".into(),
+            display_name: "Fixture Person".into(),
+            human_only: true,
+            launch: Some(provider::LaunchDefinition {
+                executable: "fixture-person-bin".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
         let _guard = declared::install_test_registry(registry::Registry::build(
             Layers {
                 embedded: Some(registry::embedded_definitions().unwrap()),
-                user: Some(vec![acp]),
+                user: Some(vec![acp, person]),
                 ..Default::default()
             },
             &registry::default_adapters(),
@@ -127,6 +138,10 @@ mod acp_tests {
         let home = dir.path().join("home");
         let error = validate(&mut item, &home, Timestamp::now()).unwrap_err();
         assert_eq!(error, declared::ACP_HUMAN_ONLY);
+        // A terminal provider declared `human_only` is refused with its own reason.
+        item.provider = "fixture-person".into();
+        let error = validate(&mut item, &home, Timestamp::now()).unwrap_err();
+        assert_eq!(error, declared::HUMAN_ONLY);
         // The same definition with a PTY provider passes this check.
         item.provider = "claude".into();
         assert!(validate(&mut item, &home, Timestamp::now()).is_ok());
