@@ -3242,3 +3242,26 @@ async fn resume_after_a_restart_asks_the_dashboard_again_and_a_refusal_stops_it(
     let error = resumed.await.unwrap().err().unwrap();
     assert_eq!((error.status, error.code.as_str()), (403, "relay_refused"));
 }
+#[tokio::test]
+async fn a_relay_child_is_not_launched_in_a_folder_the_spawn_refusals_would_stop() {
+    let f = fixture(8).await;
+    let home = f.paths.root().join("users").join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let initial = start(&f, "moved-cwd", false, false).await;
+    let starts_before = f.io.starts.load(Ordering::SeqCst);
+    // The run's folder is now one a spawn-child would never accept (home).
+    let handle = lock(&f.program.state).runs[&initial.orchestration_id].clone();
+    handle.lock().await.file.child_cwd = home.to_string_lossy().into_owned();
+    let _ = f
+        .program
+        .child_progress(
+            &initial.orchestration_id,
+            LiveSessionId(initial.implementation_session_id),
+            "## DONE implementation final=true\n",
+            Timestamp::now(),
+            TaskCancellation::default(),
+        )
+        .await;
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), starts_before);
+    assert_eq!(status(&f, &initial.orchestration_id).review_session_id, 0);
+}

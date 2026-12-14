@@ -1709,7 +1709,9 @@ async fn a_folder_reached_through_a_link_inside_a_credential_folder_is_refused()
     std::fs::create_dir_all(&keys).unwrap();
     // `~/.claude/.ssh` is a junction to a key folder somewhere else.
     link_dir(&home.join(".claude").join("linked-keys"), &keys);
-    let response = spawn_in_background(&f, f.parent, &keys).await.unwrap();
+    let response = bounded(spawn_in_background(&f, f.parent, &keys))
+        .await
+        .unwrap();
     assert_eq!(response.status, 403);
     assert!(f.core.pending().is_empty());
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
@@ -1721,7 +1723,9 @@ async fn a_folder_that_contains_a_credential_folder_is_refused() {
     let roaming = home.join("AppData").join("Roaming");
     std::fs::create_dir_all(roaming.join("GitHub CLI")).unwrap();
     for target in [roaming.clone(), roaming.join("GitHub CLI")] {
-        let response = spawn_in_background(&f, f.parent, &target).await.unwrap();
+        let response = bounded(spawn_in_background(&f, f.parent, &target))
+            .await
+            .unwrap();
         assert_eq!(response.status, 403, "{}", target.display());
     }
     assert!(f.core.pending().is_empty());
