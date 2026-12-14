@@ -2309,6 +2309,23 @@ pub struct RelayRoleDisclosure {
     pub tier: String,
     pub folder: String,
     pub dangerous: bool,
+    /// Where the child really runs, in words (a new worktree of which
+    /// repository, or the folder itself).
+    #[serde(default)]
+    pub runs_in: String,
+    /// A registered AI CLI: its tier is decided by its own launch arguments.
+    #[serde(default)]
+    pub own_args: bool,
+}
+/// A short fingerprint of the plan a relay confirmation shows. The dashboard
+/// echoes it back, so an approval counts only for the plan it displayed.
+pub fn relay_plan_ack(plan: &[RelayRoleDisclosure]) -> String {
+    use sha2::{Digest, Sha256};
+    let text = serde_json::to_string(plan).unwrap_or_default();
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Source: orchestration.go spawnConfirmationResponse. Claims confer no authority.
@@ -2355,6 +2372,10 @@ pub struct SpawnConfirmationResponse {
     /// definition maps to flags). Absent or blank leaves the request as it was.
     #[serde(rename = "permission_mode")]
     pub permission_mode: Option<String>,
+    /// The fingerprint of the relay plan the dashboard displayed (relay
+    /// confirmations only).
+    #[serde(rename = "relay_plan_ack")]
+    pub relay_plan_ack: Option<String>,
 }
 
 /// Produced only by the server after same-origin/capability and auth checks.
@@ -2951,6 +2972,8 @@ pub enum ConfirmationOutcome {
     Refused,
     Superseded,
     ParentEnded,
+    /// Nobody answered in time and the asker withdrew the request.
+    TimedOut,
     SpawnFailed(SessionError),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

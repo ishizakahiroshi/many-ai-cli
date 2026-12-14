@@ -344,6 +344,9 @@ async fn failed_reattach_binding_preserves_parent_and_child_run_identity_and_tim
 #[derive(Default)]
 struct Io {
     engine: Mutex<Weak<SessionEngine>>,
+    /// Holds the empty batch a finished decision applies this long, widening the window
+    /// between a decision finishing and its slot being given back.
+    closed_delay_ms: AtomicU64,
     starts: AtomicU64,
     fail: AtomicBool,
     block: AtomicBool,
@@ -388,6 +391,12 @@ impl WrapperTransport for Io {
 impl CoreEffectSink for Io {
     fn apply<'a>(&'a self, effects: CoreEffects) -> CoreFuture<'a, Result<(), CoreEffectFailure>> {
         Box::pin(async move {
+            let delay = self.closed_delay_ms.load(Ordering::SeqCst);
+            // The "closed" notice of a decision routes to no connected dashboard, so it
+            // arrives here as an empty batch: that is the moment to hold back.
+            if delay > 0 && effects.0.is_empty() {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             if self.block_effects.load(Ordering::SeqCst)
                 && effects
                     .0
@@ -462,6 +471,13 @@ struct BoundExecutor(std::sync::OnceLock<Arc<dyn ConfirmationExecutor>>);
 impl ConfirmationExecutor for BoundExecutor {
     fn presentation(&self) -> Result<ConfirmationPresentation, SessionError> {
         self.0.get().unwrap().presentation()
+    }
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<crate::orchestration::child_launch::ChildFolder>, SessionError> {
+        self.0.get().unwrap().child_folder(parent, requested)
     }
     fn spawn<'a>(
         &'a self,
@@ -601,7 +617,7 @@ async fn fixture_with(
         ChildPreparer::new(
             &paths,
             runtime.clone(),
-            Some(runtime.join("home")),
+            Some(runtime.join("users").join("home")),
             git.clone(),
         )
         .unwrap()
@@ -949,6 +965,8 @@ async fn start_failure_persists_stopped_run_and_releases_two_slot_reservation() 
 #[tokio::test]
 async fn explicit_stop_keeps_children_alive_and_cannot_resume_user_stop() {
     let f = fixture(4).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "stop", false, false).await;
     let stopped = f
         .program
@@ -1418,6 +1436,8 @@ async fn restored_children_do_not_adopt_recycled_parent_ids_and_preack_preserves
 #[tokio::test]
 async fn restored_unattached_timeout_remains_invisible_and_explicit_resume_adopts_it() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let file = persisted(
         &f,
         "r1-timeout",
@@ -1817,6 +1837,8 @@ async fn ordinary_error_notifier_cannot_inject_into_relay_conductor() {
 #[tokio::test]
 async fn cleanup_claim_blocks_resume_and_duplicate_cleanup_and_releases_on_abort() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "cleanup-race", false, false).await;
     f.program
         .stop_relay(
@@ -1976,6 +1998,8 @@ async fn cleanup_claim_blocks_resume_and_duplicate_cleanup_and_releases_on_abort
 #[tokio::test]
 async fn interrupted_resume_persists_recoverable_state_before_child_launch() {
     let f = fixture(4).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let mut file = persisted(&f, "resume-interrupted", "2026-10-05T00:00:00Z", 0, "");
     file.state = "stopped".into();
     file.reason = "timeout".into();
@@ -2039,6 +2063,8 @@ async fn interrupted_resume_persists_recoverable_state_before_child_launch() {
 #[tokio::test]
 async fn resume_cannot_forget_prior_children_or_spawn_a_second_worktree_user() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "retained-child", false, false).await;
     f.program
         .stop_relay(
@@ -2081,6 +2107,8 @@ async fn resume_cannot_forget_prior_children_or_spawn_a_second_worktree_user() {
 #[tokio::test]
 async fn restored_numeric_child_ids_never_authorize_unrelated_dismissal_or_block_resume() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let mut file = persisted(
         &f,
         "recycled-cleanup",
@@ -2149,6 +2177,8 @@ async fn restored_numeric_child_ids_never_authorize_unrelated_dismissal_or_block
 #[tokio::test]
 async fn resume_rejects_old_launch_identity_even_without_restored_relay_metadata() {
     let f = fixture(8).await;
+    // These resume a restored relay; confirmations are off so no dashboard is needed.
+    tune(&f, |o| o.spawn_confirm_mode = "off".into());
     let initial = start(&f, "metadata-free-old-child", false, false).await;
     let label = lock(&f.io.specs)[0].label.clone();
     f.program
@@ -2225,6 +2255,7 @@ async fn relay_finish_persists_before_completion_callbacks_even_when_launch_retu
     // outbound notification manager are verified separately, not by this sink.
     for action in ["stop", "failed-start", "failed-resume"] {
         let f = fixture(6).await;
+        tune(&f, |o| o.spawn_confirm_mode = "off".into());
         let ui = UiBinding {
             connection: UiConnectionId(1),
             auth_epoch: f.core.auth_epoch(),
@@ -2656,6 +2687,20 @@ async fn answer_relay_confirmation(
     approved: bool,
     dashboard: bool,
 ) -> Vec<RelayRoleDisclosure> {
+    answer_with_ack(f, approved, dashboard, |listed| {
+        Some(proto::core::relay_plan_ack(listed))
+    })
+    .await
+    .unwrap()
+}
+/// Answers the pending relay confirmation, echoing whatever fingerprint `ack`
+/// makes of the plan shown; the Hub may refuse the answer itself.
+async fn answer_with_ack(
+    f: &Fixture,
+    approved: bool,
+    dashboard: bool,
+    ack: impl FnOnce(&[RelayRoleDisclosure]) -> Option<String>,
+) -> Result<Vec<RelayRoleDisclosure>, SessionError> {
     let pending = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(p) = f.core.pending().into_iter().next() {
@@ -2673,22 +2718,19 @@ async fn answer_relay_confirmation(
             f.core.auth_epoch(),
         )));
     }
-    let decision = f
-        .core
-        .clone()
-        .accept_decision(
-            SpawnConfirmationResponse {
-                confirmation_id: pending.id,
-                approved,
-                ..Default::default()
-            },
-            proof,
-            Timestamp::now(),
-        )
-        .unwrap();
+    let decision = f.core.clone().accept_decision(
+        SpawnConfirmationResponse {
+            confirmation_id: pending.id,
+            approved,
+            relay_plan_ack: ack(&listed),
+            ..Default::default()
+        },
+        proof,
+        Timestamp::now(),
+    )?;
     let future = decision.run(TaskCancellation::default()).unwrap();
     tokio::spawn(future).await.unwrap();
-    listed
+    Ok(listed)
 }
 fn start_in_background(
     f: &Fixture,
@@ -2750,6 +2792,12 @@ async fn a_relay_nobody_answers_does_not_start() {
         (408, "relay_confirmation_timeout")
     );
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+    // The card leaves the dashboard and gives its slot back.
+    assert!(f.core.pending().is_empty());
+    assert!(
+        f.program.reserve(f.parent.session, 8).is_ok(),
+        "the confirmation slot was not released"
+    );
     assert!(f.program.list(f.parent.session).unwrap().is_empty());
 }
 #[tokio::test]
@@ -2757,7 +2805,11 @@ async fn an_approval_without_the_dashboards_proof_does_not_start_a_relay() {
     let f = fixture(8).await;
     let started = start_in_background(&f, "token-only");
     answer_relay_confirmation(&f, true, false).await;
-    assert!(started.await.unwrap().is_err());
+    let error = started.await.unwrap().err().unwrap();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (403, "relay_needs_dashboard")
+    );
     assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
@@ -2784,6 +2836,7 @@ async fn a_child_outside_what_was_approved_is_refused() {
         tier: tier.into(),
         folder: folder.into(),
         dangerous: tier == "full",
+        ..Default::default()
     };
     let settings = |provider: &str, preset: &str| Role {
         provider: provider.into(),
@@ -2791,9 +2844,15 @@ async fn a_child_outside_what_was_approved_is_refused() {
         ..Default::default()
     };
     let run = |roles: Vec<RelayRoleDisclosure>, child_cwd: &str| {
+        let approval = if roles.is_empty() {
+            RelayApproval::Person
+        } else {
+            RelayApproval::Plan(roles)
+        };
+        lock(&f.program.approvals).insert("approval-synthetic".into(), approval);
         Run::new(
             RelayFile {
-                approved_roles: roles,
+                orchestration_id: "approval-synthetic".into(),
                 child_cwd: child_cwd.into(),
                 ..Default::default()
             },
@@ -2981,4 +3040,248 @@ fn relay_refuses_an_acp_provider_as_a_role() {
         );
         assert_eq!(error.detail, reason, "{id}");
     }
+}
+#[tokio::test]
+async fn an_approval_that_does_not_carry_the_displayed_plan_is_refused() {
+    for ack in [None, Some("0".repeat(64))] {
+        let f = fixture(8).await;
+        let started = start_in_background(&f, "no-ack");
+        let answered = answer_with_ack(&f, true, true, |_| ack).await;
+        assert!(
+            matches!(&answered, Err(SessionError::InvalidRequest(d)) if d.starts_with("relay_plan_mismatch")),
+            "{answered:?}"
+        );
+        // Still pending: the right answer then starts it.
+        answer_relay_confirmation(&f, true, true).await;
+        started.await.unwrap().unwrap();
+    }
+}
+#[tokio::test]
+async fn a_relay_without_a_hub_held_approval_is_refused_and_resume_asks_again() {
+    let f = fixture(8).await;
+    let cwd = f.paths.root().to_string_lossy().into_owned();
+    let run = Run::new(
+        RelayFile {
+            orchestration_id: "after-restart".into(),
+            child_cwd: cwd,
+            ..Default::default()
+        },
+        Timestamp::now(),
+    );
+    let settings = Role {
+        provider: "codex".into(),
+        permission_preset: "bounded".into(),
+        ..Default::default()
+    };
+    // Nothing is held for it (a restart, or an edited relay.json): not "no limit".
+    let error = f
+        .program
+        .check_approved_child(&run, "implementation", &settings)
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code.as_str()),
+        (503, "relay_approval_required")
+    );
+}
+#[tokio::test]
+async fn a_review_spawned_after_the_tier_was_raised_is_refused_through_the_real_spawn_path() {
+    let f = fixture(8).await;
+    tune(&f, |o| o.child_permission_default = "bounded".into());
+    let started = start_in_background(&f, "raised");
+    let listed = answer_relay_confirmation(&f, true, true).await;
+    assert!(listed.iter().all(|r| r.tier == "bounded"));
+    let (status, _) = started.await.unwrap().unwrap();
+    let starts_before = f.io.starts.load(Ordering::SeqCst);
+    // After the approval the default becomes full: the review would now run
+    // above what the person approved.
+    tune(&f, |o| o.child_permission_default = "full".into());
+    progress(
+        &f,
+        &status,
+        status.implementation_session_id,
+        "## DONE implementation final=true\n",
+    );
+    let outcome = f
+        .program
+        .child_progress(
+            &status.orchestration_id,
+            LiveSessionId(status.implementation_session_id),
+            "## DONE implementation final=true\n",
+            Timestamp::now(),
+            TaskCancellation::default(),
+        )
+        .await;
+    let after = self::status(&f, &status.orchestration_id);
+    // No review child was started, and the relay stopped with the spawn error.
+    assert_eq!(
+        f.io.starts.load(Ordering::SeqCst),
+        starts_before,
+        "{outcome:?}"
+    );
+    assert_eq!(after.review_session_id, 0);
+    assert_eq!(after.state, "stopped");
+    assert_eq!(after.reason, "spawn_error");
+}
+#[tokio::test]
+async fn the_confirmation_slot_is_given_back_before_the_relay_reserves_its_own() {
+    // Two children is the least a relay needs; the dialog's own slot must not
+    // count against it.
+    let f = fixture(2).await;
+    let started = start_in_background(&f, "tight");
+    answer_relay_confirmation(&f, true, true).await;
+    started.await.unwrap().unwrap();
+}
+#[tokio::test]
+async fn a_relay_in_the_home_folder_is_refused_before_anything_is_shown() {
+    let f = fixture(8).await;
+    // If the refusal were missing this would wait for a dashboard: fail fast instead.
+    f.program
+        .confirm_timeout_ms
+        .store(200, std::sync::atomic::Ordering::Relaxed);
+    let home = f.paths.root().join("users").join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let parent = f
+        .core
+        .register(
+            RegisterRequest {
+                message: proto::Message {
+                    provider: "codex".into(),
+                    model: "synthetic".into(),
+                    cwd: home.to_string_lossy().into_owned(),
+                    started_at: "2026-10-05T00:00:02Z".into(),
+                    pid: 9,
+                    cols: 100,
+                    rows: 30,
+                    ..Default::default()
+                },
+                spawn_proof: None,
+            },
+            WrapperConnectionId(3),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap()
+        .binding;
+    let mut body = request(&f, "home", false, false);
+    let plan = home.join("plan.md");
+    std::fs::write(&plan, "# Synthetic plan\nC1\n").unwrap();
+    body.plan_path = plan.to_string_lossy().into_owned();
+    let error = f
+        .program
+        .start_relay(parent, body, Timestamp::now(), TaskCancellation::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, 400, "{error}");
+    assert!(f.core.pending().is_empty());
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn a_registered_ai_cli_is_shown_as_deciding_its_own_tier_and_dangerous_when_its_arguments_bypass()
+ {
+    use crate::proto::provider::{Definition, LaunchDefinition};
+    let definition = |id: &str, args: &[&str]| Definition {
+        schema_version: 1,
+        id: id.into(),
+        display_name: id.into(),
+        launch: Some(LaunchDefinition {
+            executable: format!("{id}-bin"),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for (provider, dangerous) in [("fixture-yolo", true), ("fixture-plain", false)] {
+        let f = fixture_with(
+            8,
+            vec![
+                definition("fixture-yolo", &["--yolo"]),
+                definition("fixture-plain", &[]),
+            ],
+        )
+        .await;
+        let mut body = request(&f, provider, false, false);
+        for role in body.roles.values_mut().flatten() {
+            role.provider = provider.into();
+        }
+        let program = f.program.clone();
+        let binding = f.parent;
+        let started = tokio::spawn(async move {
+            program
+                .start_relay(binding, body, Timestamp::now(), TaskCancellation::default())
+                .await
+        });
+        let listed = answer_relay_confirmation(&f, true, true).await;
+        assert!(!listed.is_empty());
+        assert!(
+            listed
+                .iter()
+                .all(|r| r.own_args && r.dangerous == dangerous),
+            "{provider}: {listed:?}"
+        );
+        let _ = started.await;
+    }
+}
+#[tokio::test]
+async fn resume_after_a_restart_asks_the_dashboard_again_and_a_refusal_stops_it() {
+    let f = fixture(8).await;
+    let initial = start(&f, "restart-ask", false, false).await;
+    f.program
+        .stop_relay(
+            f.parent.session,
+            &initial.orchestration_id,
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let handle = lock(&f.program.state).runs[&initial.orchestration_id].clone();
+    handle.lock().await.file.reason = "timeout".into();
+    // A restart drops what the Hub held.
+    lock(&f.program.approvals).clear();
+    let program = f.program.clone();
+    let parent = f.parent.session;
+    let id = initial.orchestration_id.clone();
+    let resumed = tokio::spawn(async move {
+        program
+            .resume_relay(parent, &id, Timestamp::now(), TaskCancellation::default())
+            .await
+    });
+    let listed = answer_relay_confirmation(&f, false, true).await;
+    assert!(!listed.is_empty());
+    let error = resumed.await.unwrap().err().unwrap();
+    assert_eq!((error.status, error.code.as_str()), (403, "relay_refused"));
+}
+#[tokio::test]
+async fn a_relay_child_is_not_launched_in_a_folder_the_spawn_refusals_would_stop() {
+    let f = fixture(8).await;
+    let home = f.paths.root().join("users").join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let initial = start(&f, "moved-cwd", false, false).await;
+    let starts_before = f.io.starts.load(Ordering::SeqCst);
+    // The run's folder is now one a spawn-child would never accept (home).
+    let handle = lock(&f.program.state).runs[&initial.orchestration_id].clone();
+    handle.lock().await.file.child_cwd = home.to_string_lossy().into_owned();
+    let _ = f
+        .program
+        .child_progress(
+            &initial.orchestration_id,
+            LiveSessionId(initial.implementation_session_id),
+            "## DONE implementation final=true\n",
+            Timestamp::now(),
+            TaskCancellation::default(),
+        )
+        .await;
+    assert_eq!(f.io.starts.load(Ordering::SeqCst), starts_before);
+    assert_eq!(status(&f, &initial.orchestration_id).review_session_id, 0);
+}
+/// The confirmation's slot is released before the waiting relay is woken: with
+/// the "closed" broadcast held back, the relay's own two-slot reservation still
+/// finds the limit free.
+#[tokio::test]
+async fn the_confirmation_slot_is_free_before_the_relay_is_woken() {
+    let f = fixture(2).await;
+    f.io.closed_delay_ms.store(400, Ordering::SeqCst);
+    let started = start_in_background(&f, "race");
+    answer_relay_confirmation(&f, true, true).await;
+    started.await.unwrap().unwrap();
 }
