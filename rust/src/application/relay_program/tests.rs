@@ -344,6 +344,9 @@ async fn failed_reattach_binding_preserves_parent_and_child_run_identity_and_tim
 #[derive(Default)]
 struct Io {
     engine: Mutex<Weak<SessionEngine>>,
+    /// Holds the empty batch a finished decision applies this long, widening the window
+    /// between a decision finishing and its slot being given back.
+    closed_delay_ms: AtomicU64,
     starts: AtomicU64,
     fail: AtomicBool,
     block: AtomicBool,
@@ -388,6 +391,12 @@ impl WrapperTransport for Io {
 impl CoreEffectSink for Io {
     fn apply<'a>(&'a self, effects: CoreEffects) -> CoreFuture<'a, Result<(), CoreEffectFailure>> {
         Box::pin(async move {
+            let delay = self.closed_delay_ms.load(Ordering::SeqCst);
+            // The "closed" notice of a decision routes to no connected dashboard, so it
+            // arrives here as an empty batch: that is the moment to hold back.
+            if delay > 0 && effects.0.is_empty() {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             if self.block_effects.load(Ordering::SeqCst)
                 && effects
                     .0
@@ -3264,4 +3273,15 @@ async fn a_relay_child_is_not_launched_in_a_folder_the_spawn_refusals_would_stop
         .await;
     assert_eq!(f.io.starts.load(Ordering::SeqCst), starts_before);
     assert_eq!(status(&f, &initial.orchestration_id).review_session_id, 0);
+}
+/// The confirmation's slot is released before the waiting relay is woken: with
+/// the "closed" broadcast held back, the relay's own two-slot reservation still
+/// finds the limit free.
+#[tokio::test]
+async fn the_confirmation_slot_is_free_before_the_relay_is_woken() {
+    let f = fixture(2).await;
+    f.io.closed_delay_ms.store(400, Ordering::SeqCst);
+    let started = start_in_background(&f, "race");
+    answer_relay_confirmation(&f, true, true).await;
+    started.await.unwrap().unwrap();
 }

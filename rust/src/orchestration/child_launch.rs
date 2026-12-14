@@ -479,7 +479,7 @@ impl ChildPreparer {
         // is home or a drive root (a dotfiles repository): the worktree would
         // carry the whole home folder.
         if body.same_tree != Some(true)
-            && !(!parent.cwd.is_empty() && within(&cwd, Path::new(&parent.cwd)))
+            && (parent.cwd.is_empty() || !within(&cwd, Path::new(&parent.cwd)))
             && let Some(repository) = cwd.ancestors().find(|a| a.join(".git").exists())
             && cwd_too_broad(repository, self.home.as_deref())
         {
