@@ -887,13 +887,14 @@ fn materialize_committed_sources(
     assert_eq!(commit.len(), 40);
     assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
     // The frozen Go sources live under go/ since 2026-10-19. Oracle names stay
-    // relative to the Go module root.
+    // relative to the Go module root. Paths are relative to the project folder
+    // (the parent of the crate), not to the top of the Git repository, so the
+    // check also works when the project sits in a subfolder of a larger repo.
     const GO_ROOT: &str = "go/";
     let mut args = vec![
         "ls-tree".into(),
         "-r".into(),
         "-z".into(),
-        "--full-tree".into(),
         commit.clone().into(),
         "--".into(),
         format!("{GO_ROOT}go.mod").into(),
