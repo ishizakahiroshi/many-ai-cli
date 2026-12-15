@@ -2,8 +2,8 @@ name: Rust Windows check
 
 on:
   push:
-    # 本線は develop（2026-10-19 に Rust 版の本線を develop へ移した）
-    branches: ['develop']
+    # 2026-12-15 から変更は main に直接積むので、main への push でも動かす
+    branches: ['main', 'develop']
     paths:
       - 'rust/**'
       - 'web/**'
@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   windows-check:
-    if: github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     runs-on: windows-2022
     timeout-minutes: 45
     env:

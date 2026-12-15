@@ -16,7 +16,7 @@ permissions:
 # 本線は Rust 版（2026-10-19 から）。Go 版のソースは go/ に凍結して置いてあり、
 # ビルドも検査もしない（Go 用の build / test / vet / mod tidy / govulncheck / gosec /
 # staticcheck / third-party の job はこのとき外した）。Rust の検査は
-# rust-windows-check.yml（develop への push で Windows）と、
+# rust-windows-check.yml（main・develop への push で Windows）と、
 # rust-migration.yml（リリース前に手動で 4 対象）が受け持つ。
 jobs:
   # 調査用に仕込んだ観測コードがリリースへ紛れ込むのを止める。
