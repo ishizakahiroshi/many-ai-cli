@@ -75,7 +75,9 @@ Project dùng 2 nhánh main / develop.
 
 ### Auto backport (từ v0.3.4)
 
-Push tag `v*.*.*` kích hoạt `.github/workflows/backport-to-develop.yml`, tự merge main → develop. Thủ công về develop về nguyên tắc không cần:
+Từ 2026-12-15, repo công khai chỉ dùng main (không còn develop). Vì vậy đã bỏ `.github/workflows/backport-to-develop.yml`. Mục này và các mục đưa về develop bên dưới là ghi chép thời còn develop.
+
+Khi đó, push tag `v*.*.*` kích hoạt `.github/workflows/backport-to-develop.yml`, tự merge main → develop:
 
 - Merge sạch → push thẳng develop
 - Conflict → tạo issue báo người (release competition hiếm nhưng xảy ra khi CHANGELOG `## [Unreleased]` và mục release mới sửa đồng thời)

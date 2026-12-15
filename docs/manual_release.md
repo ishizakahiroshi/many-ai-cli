@@ -232,7 +232,9 @@ v0.3.2 はタグ前に `develop` だけ見て進めたため、main push で初�
 
 ### 自動 backport（v0.3.4 以降）
 
-タグ `v*.*.*` を push すると `.github/workflows/backport-to-develop.yml` が起動し、main を develop へ自動マージする。手動戻しは原則不要:
+2026-12-15 から、公開リポは main だけで運用する（develop は無い）。そのため `.github/workflows/backport-to-develop.yml` は外した。この節と、下の develop への戻し方の節は、develop があった時期の記録。
+
+当時は、タグ `v*.*.*` を push すると `.github/workflows/backport-to-develop.yml` が起動し、main を develop へ自動マージしていた:
 
 - clean merge できれば develop に直接 push する
 - 競合があれば issue を作って人間に通知する（competition の出る release はまれだが、CHANGELOG `## [Unreleased]` 節と新リリース節が同時編集された等で起きる）
