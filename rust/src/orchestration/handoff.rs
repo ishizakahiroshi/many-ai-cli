@@ -250,7 +250,7 @@ impl From<&RecordKey> for RecordKey {
 fn is_record_day(day: &str) -> bool {
     day.len() == 8
         && day.bytes().all(|b| b.is_ascii_digit())
-        && chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_ok()
+        && jiff::civil::Date::strptime("%Y%m%d", day).is_ok()
 }
 /// The wall-clock day (`YYYYMMDD`) of an RFC 3339 time as it is written, in
 /// the offset it carries. The Hub writes start times in its local offset, so
@@ -553,6 +553,29 @@ fn read_number_marker(parent: &Path, name: &str) -> io::Result<Option<(String, i
     }
     Ok(Some((day, number)))
 }
+/// Launches of an AI only a person starts that are still running: day, number
+/// and provider. It is written whether or not handoff recording is on and is
+/// not pruned by the handoff retention, because a wrapper that comes back after
+/// a Hub restart has nothing else to show that the Hub started it.
+const LAUNCH_LEDGER_FILE: &str = "human-only-launches.json";
+const LAUNCH_LEDGER_LIMIT: usize = 500;
+static LAUNCH_LEDGER: Mutex<()> = Mutex::new(());
+type LaunchEntry = (String, i64, String);
+impl HandoffStore {
+    fn read_launch_ledger(&self) -> io::Result<Vec<LaunchEntry>> {
+        match Dir::open(self.paths.root()).and_then(|dir| dir.read(LAUNCH_LEDGER_FILE, 1 << 20)) {
+            Ok(data) => Ok(serde_json::from_slice(&data).unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+            Err(error) => Err(error),
+        }
+    }
+    fn write_launch_ledger(&self, entries: &[LaunchEntry]) -> io::Result<()> {
+        private_io::write_atomic(
+            &self.paths.root().join(LAUNCH_LEDGER_FILE),
+            &serde_json::to_vec(entries)?,
+        )
+    }
+}
 impl crate::terminal::session::SessionRecordIndex for HandoffStore {
     fn highest_number_on(&self, day: &str) -> io::Result<i64> {
         if !is_record_day(day) {
@@ -598,6 +621,37 @@ impl crate::terminal::session::SessionRecordIndex for HandoffStore {
         cwd: &str,
     ) -> bool {
         HandoffStore::continues_legacy_launch(self, number, started_at, provider, cwd)
+    }
+    fn save_launch(&self, day: &str, number: i64, provider: &str) -> io::Result<()> {
+        if !is_record_day(day) || number <= 0 {
+            return Err(io::Error::other("invalid launch record"));
+        }
+        let _gate = LAUNCH_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.read_launch_ledger()?;
+        entries.retain(|(d, n, _)| !(d == day && *n == number));
+        entries.push((day.into(), number, provider.into()));
+        if entries.len() > LAUNCH_LEDGER_LIMIT {
+            entries.drain(..entries.len() - LAUNCH_LEDGER_LIMIT);
+        }
+        self.write_launch_ledger(&entries)
+    }
+    fn end_launch(&self, day: &str, number: i64) -> io::Result<()> {
+        let _gate = LAUNCH_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.read_launch_ledger()?;
+        let before = entries.len();
+        entries.retain(|(d, n, _)| !(d == day && *n == number));
+        if entries.len() == before {
+            return Ok(());
+        }
+        self.write_launch_ledger(&entries)
+    }
+    fn launch_recorded(&self, day: &str, number: i64, provider: &str) -> bool {
+        let _gate = LAUNCH_LEDGER.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_launch_ledger().is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|(d, n, p)| d == day && *n == number && p == provider)
+        })
     }
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -706,8 +760,7 @@ pub fn model_from_segment(records: &[Record]) -> &str {
             _ => false,
         })
         .map(|record| record.model.trim())
-        .filter(|model| !model.is_empty())
-        .next_back()
+        .rfind(|model| !model.is_empty())
         .unwrap_or("")
 }
 

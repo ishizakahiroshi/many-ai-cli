@@ -242,6 +242,16 @@ body.pane-resizing .xterm { pointer-events: none; }
   #unified-tab-bar .session-info-chip { min-height: var(--control-h-sm); }
 }
 /* D11: セッション情報チップ (左端) */
+#chrome-profile-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+}
+#chrome-profile-notice button[hidden] { display: none; }
+
 .session-info-chip {
   display: inline-flex;
   align-items: center;

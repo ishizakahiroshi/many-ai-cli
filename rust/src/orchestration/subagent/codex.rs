@@ -1,5 +1,4 @@
 use super::*;
-use chrono::{DateTime, Datelike, Local};
 use serde_json::value::RawValue;
 use std::{collections::BTreeSet, io::BufRead};
 
@@ -243,16 +242,19 @@ fn scan_days(
     state: &mut CodexState,
     stats: &mut ReadStats,
 ) {
-    let (Ok(from), Ok(to)) = (crate::proto::time::utc(from), crate::proto::time::utc(to)) else {
+    // Today is the date of `to` as given, before the two are put in order.
+    let Ok(today) = crate::proto::time::local_date(to) else {
         return;
     };
-    let from: DateTime<Local> = from.with_timezone(&Local);
-    let to: DateTime<Local> = to.with_timezone(&Local);
-    let today = to.date_naive();
     let (from, to) = if from > to { (to, from) } else { (from, to) };
-    let mut day = from.date_naive();
+    let (Ok(mut day), Ok(last)) = (
+        crate::proto::time::local_date(from),
+        crate::proto::time::local_date(to),
+    ) else {
+        return;
+    };
     for _ in 0..32 {
-        if day > to.date_naive() {
+        if day > last {
             break;
         }
         let path = root
@@ -302,7 +304,7 @@ fn scan_days(
                 state.day_dirs.insert(path, stamp);
             }
         }
-        let Some(next) = day.succ_opt() else {
+        let Ok(next) = day.tomorrow() else {
             break;
         };
         day = next;

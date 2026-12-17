@@ -203,8 +203,15 @@ fn risk_confirmation(
         }
         "shell" => false,
         "opencode" | "command-code" => spec.permission_mode == "bypassPermissions",
-        _ if ordinary => false,
-        _ => spec.permission_mode == "bypassPermissions",
+        // An ordinary start of the other built-ins never passes a permission
+        // mode; a registered AI CLI does, so it needs the confirmation.
+        id if ordinary && crate::profile::store::is_builtin(id) => false,
+        // Whatever the mode is called, the arguments it resolves to decide.
+        _ => {
+            spec.permission_mode == "bypassPermissions"
+                || crate::profile::declared::auto_approve_arg(&policy.ordinary_permission_args)
+                    .is_some()
+        }
     }
 }
 fn environment_key(name: &str) -> String {
@@ -510,6 +517,16 @@ fn prepare_resolved(
         if spec.utf8_session {
             args.push("--utf8".into());
         }
+        if let Some(WrappedStartKind::ChromeResume(bytes)) = kind {
+            let id = std::str::from_utf8(&bytes).map_err(|_| InvalidRequest)?;
+            if spec.provider != crate::application::owners::transcripts::CLAUDE
+                || !crate::core_provider_session::uuid(id)
+            {
+                return Err(InvalidRequest);
+            }
+            provider_tail
+                .extend(["--chrome", "--resume", id, "--fork-session"].map(OsString::from));
+        }
         if !provider_tail.is_empty() {
             args.push("--".into());
             args.append(&mut provider_tail);
@@ -663,7 +680,7 @@ fn prepare_resolved(
     let filename = format!(
         "{}-{}.log",
         spec.provider,
-        chrono::Local::now().format("%Y%m%d-%H%M%S%.3f")
+        jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S%.3f")
     );
     let log = || {
         Dir::open_or_create_private_components(&options.paths.resource(Resource::Logs))?

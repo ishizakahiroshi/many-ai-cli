@@ -36,7 +36,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      RUSTUP_TOOLCHAIN: '1.90.0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
       GOTOOLCHAIN: local
       PYTHONDONTWRITEBYTECODE: '1'
       MANY_AI_REVIEW_HEAD_SHA: ${{ github.sha }}
@@ -78,7 +78,7 @@ jobs:
         id: rust
         shell: pwsh
         run: |
-          rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Identify isolated debug cache
         id: cache-key

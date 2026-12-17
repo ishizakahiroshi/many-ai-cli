@@ -78,6 +78,21 @@ pub trait SessionRecordIndex: Send + Sync {
         provider: &str,
         cwd: &str,
     ) -> bool;
+    /// Records a launch of an AI only a person starts (its number, day and
+    /// provider) when the Hub registers it. Written whether or not handoff
+    /// recording is on. A wrapper that comes back after a Hub restart has
+    /// nothing else to show that the Hub started it.
+    fn save_launch(&self, _day: &str, _number: i64, _provider: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Forgets that launch once it has ended, so it cannot be re-attached.
+    fn end_launch(&self, _day: &str, _number: i64) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Whether that launch was recorded and has not ended.
+    fn launch_recorded(&self, _day: &str, _number: i64, _provider: &str) -> bool {
+        false
+    }
 }
 pub struct EngineOptions {
     pub hub_instance: String,
@@ -940,6 +955,9 @@ impl SessionCore for SessionEngine {
     }
     fn registered_session_ids(&self) -> Vec<LiveSessionId> {
         SessionEngine::registered_session_ids(self)
+    }
+    fn high_risk_approval_open(&self, session: LiveSessionId) -> bool {
+        SessionEngine::high_risk_approval_open(self, session)
     }
     fn details(&self, id: LiveSessionId) -> Option<SessionDetails> {
         SessionEngine::details(self, id)

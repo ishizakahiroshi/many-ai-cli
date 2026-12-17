@@ -309,7 +309,11 @@ function showSession(initial: SessionView): void {
   const back = button('← ' + tr('title'), () => void showList(), 'quiet');
   const phase = node('span', '', 'agent-session-badge');
   const title = node('strong', `${providerLongLabel(view.provider)} · ${view.cwd}`, 'agent-session-row-main');
-  top.append(back, title, phase);
+  // 許可の確認を飛ばして始めた会話は、会話画面を開いている間ずっと印を出す（一覧だけでなく）。
+  const bypassBadge = node('span', tr('bypass_badge'), 'agent-session-badge');
+  bypassBadge.title = tr('bypass_permissions_note');
+  bypassBadge.hidden = !view.bypass_permissions;
+  top.append(back, title, phase, bypassBadge);
   const meta = node('p', '', 'agent-session-note');
   const timeline = node('div', '', 'agent-session-timeline');
   timeline.setAttribute('aria-live', 'polite');
@@ -433,6 +437,7 @@ function showSession(initial: SessionView): void {
     const nearBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 40;
     const phaseNow = view.phase === 'ended' ? 'ended' : state.phase;
     phase.textContent = tr('phase_' + phaseNow);
+    bypassBadge.hidden = !view.bypass_permissions;
     const parts: string[] = [];
     if (state.model) parts.push(`${tr('model')}: ${state.model}`);
     if (state.gap) parts.push(tr('gap'));

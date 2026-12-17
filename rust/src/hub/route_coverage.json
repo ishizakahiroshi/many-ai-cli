@@ -10,8 +10,8 @@
       "check": "rust/src/hub/tests.rs::current_route_ledger_matches_router probes every route-shaped string literal in rust/src against the router: a path the router answers must be listed here, and every row must still be answered, keep its owner file and keep its main binding in serve.rs."
     },
     "counts": {
-      "http_registrations": 162,
-      "http_source_bound": 162,
+      "http_registrations": 163,
+      "http_source_bound": 163,
       "http_source_binding_missing": 0,
       "dynamic_operation_rows": 45,
       "dynamic_source_bound": 45,
@@ -279,6 +279,13 @@
         "main_binding": "with_spawn",
         "state": "source_implemented_bound_unaccepted",
         "source_index_json_pointer": "/http/36"
+      },
+      {
+        "path": "/api/spawn/chrome",
+        "rust_owner": "rust/src/hub/spawn_routes.rs",
+        "main_binding": "with_spawn",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
       },
       {
         "path": "/api/spawn-grid",

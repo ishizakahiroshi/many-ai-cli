@@ -83,7 +83,7 @@ fn terminal_wide_erasure_invalidates_both_halves() {
 }
 #[test]
 fn terminal_string_sequences_are_chunk_independent_strengthening() {
-    for introducer in [b']', b'P', b'X', b'^', b'_'] {
+    for introducer in *b"]PX^_" {
         for end in [&b"\x1b\\"[..], &b"\x07"[..]] {
             let mut bytes = b"before\x1b".to_vec();
             bytes.push(introducer);
@@ -97,7 +97,7 @@ fn terminal_string_sequences_are_chunk_independent_strengthening() {
 }
 #[test]
 fn terminal_string_and_escape_caps_recover() {
-    for intro in [b']', b'P', b'X', b'^', b'_'] {
+    for intro in *b"]PX^_" {
         let mut vt = VtBuffer::new(20, 3);
         vt.write(&[27, intro]);
         for chunk in vec![b'x'; MAX_STRING_SKIP_BYTES + 1].chunks(4093) {
@@ -241,6 +241,44 @@ fn input_guarded_frames_stay_marked_for_resend() {
         vec![(plain, false), (guarded, true)]
     );
     assert!(input.take_resend_marked().is_empty());
+}
+/// Audit C21: the first instruction's mark survives the same queues.
+#[test]
+fn input_initial_prompt_frames_stay_marked_in_every_queue() {
+    use many_ai_cli::terminal::input::InputGuard;
+    let mut input = InputState::default();
+    let old = WrapperConnectionId(1);
+    input.acknowledge(old, InputSeq(0));
+    let plain = input.reserve(old, b"plain".to_vec());
+    let initial = input.reserve_with(old, b"initial".to_vec(), InputGuard::InitialPrompt);
+    assert_eq!(input.disconnected(old, false), 2);
+    let marked = input.take_resend_with();
+    assert_eq!(
+        marked,
+        vec![
+            (plain.clone(), InputGuard::Plain),
+            (initial.clone(), InputGuard::InitialPrompt)
+        ]
+    );
+    input.requeue_resend_with(marked);
+    assert_eq!(
+        input.take_resend_with(),
+        vec![
+            (plain, InputGuard::Plain),
+            (initial, InputGuard::InitialPrompt)
+        ]
+    );
+    input.enqueue(b"typed".to_vec());
+    input.enqueue_with(b"first".to_vec(), InputGuard::InitialPrompt);
+    input.requeue_front_marked([(b"rest".to_vec(), InputGuard::InitialPrompt)]);
+    assert_eq!(
+        input.take_pending_marked(),
+        vec![
+            (b"rest".to_vec(), InputGuard::InitialPrompt),
+            (b"typed".to_vec(), InputGuard::Plain),
+            (b"first".to_vec(), InputGuard::InitialPrompt),
+        ]
+    );
 }
 #[test]
 fn input_old_wrappers_never_resend_and_queues_are_bounded() {

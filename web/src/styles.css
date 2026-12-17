@@ -5,6 +5,7 @@
 @import url("/styles/approval.css");
 @import url("/styles/spawn.css");
 @import url("/styles/spawn-confirm.css");
+@import url("/styles/provider-confirm.css");
 @import url("/styles/zero-session.css");
 @import url("/styles/cli-maintenance.css");
 @import url("/styles/tabs.css");
@@ -251,6 +252,9 @@
    ============================================================ */
 /* hidden 属性が display:flex 等に上書きされないよう明示的に非表示にする */
 [hidden] { display: none !important; }
+/* 離れた画面（別の PC・スマホ・トンネル越し）では、この PC のデスクトップで何かを開く部品を出さない。
+   Hub が断る操作なので、押せても何も起きない（app/host-actions.ts）。 */
+html.host-actions-unavailable [data-host-only] { display: none !important; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body {

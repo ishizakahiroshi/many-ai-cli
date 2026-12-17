@@ -38,7 +38,10 @@ pub fn stop_command_source(
                     &log_config,
                     format!(
                         "time={} level=INFO msg={} reason=cli_stop pid={pid} port={port}\n",
-                        chrono::Local::now().to_rfc3339(),
+                        crate::proto::time::format_local_rfc3339_log(
+                            crate::proto::time::Timestamp::now()
+                        )
+                        .unwrap_or_default(),
                         crate::proto::go_quote::quote(message)
                     )
                     .as_bytes(),

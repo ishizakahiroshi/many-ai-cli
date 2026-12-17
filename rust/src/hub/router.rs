@@ -71,8 +71,12 @@ pub type ProviderWarning =
     dyn Fn(&'static str, &str, &crate::profile::store::StoreError) + Send + Sync;
 /// Called after a registry mutation succeeded and the registry was reloaded
 /// (the same moment `providers_updated` is broadcast).
+/// What the provider routes did beyond answering: a change applied after the person
+/// approved it, and/or the id of a change that just started waiting for them.
+type ProviderFollowup = (Option<(Request, Response)>, Option<String>);
 pub type ProviderChanged = dyn Fn(&super::provider_routes::ProviderChange) + Send + Sync;
 struct ProviderRoutes {
+    confirmations: Arc<super::provider_confirmations::ProviderConfirmations>,
     store: Arc<crate::profile::store::ProviderRegistryStore>,
     command_found: Arc<ProviderCommandFound>,
     warning: Arc<ProviderWarning>,
@@ -343,6 +347,7 @@ impl ServiceRouter {
         warning: Arc<ProviderWarning>,
     ) -> Self {
         self.providers = Some(ProviderRoutes {
+            confirmations: Arc::default(),
             store,
             command_found,
             warning,
@@ -355,6 +360,17 @@ impl ServiceRouter {
     pub fn with_provider_changed(mut self, changed: Arc<ProviderChanged>) -> Self {
         if let Some(providers) = self.providers.as_mut() {
             providers.changed = Some(changed);
+        }
+        self
+    }
+    /// Must follow `with_provider_routes`. Replaces the queue of changes that
+    /// wait for the person (tests use a short lifetime).
+    pub fn with_provider_confirmations(
+        mut self,
+        confirmations: Arc<super::provider_confirmations::ProviderConfirmations>,
+    ) -> Self {
+        if let Some(providers) = self.providers.as_mut() {
+            providers.confirmations = confirmations;
         }
         self
     }
@@ -595,9 +611,11 @@ impl ServiceRouter {
         self.board_handoffs = Some(owner);
         self
     }
-    /// The dashboard's proof: the signed UI cookie plus same-origin Fetch
-    /// Metadata and an allowed Origin (a same-origin read carries no Origin;
-    /// see `auth::dashboard_fetch`). Provider credentials cannot claim it.
+    /// The dashboard's proof: the Hub token itself, the signed UI cookie this
+    /// Hub handed out, plus same-origin Fetch Metadata and an allowed Origin (a
+    /// same-origin read carries no Origin; see `auth::dashboard_fetch`).
+    /// Provider credentials cannot claim it, and neither can a request let in
+    /// without the token (`allow_loopback_without_token`, followups stage 0).
     fn ui_proof(
         &self,
         request: &Request,
@@ -609,7 +627,8 @@ impl ServiceRouter {
         }
         self.config.snapshot().ok().and_then(|snapshot| {
             let config = snapshot.config;
-            let bound = self.auth.valid_ui_cookie(request, &config, now)
+            let bound = super::pin::presents_hub_token(request, &config)
+                && self.auth.valid_ui_cookie(request, &config, now)
                 && auth::dashboard_fetch(
                     request,
                     i64::from(self.bound_port),
@@ -889,7 +908,7 @@ impl ServiceRouter {
                 ),
             });
         }
-        if request.path == "/api/spawn" {
+        if matches!(request.path.as_str(), "/api/spawn" | "/api/spawn/chrome") {
             // The dashboard's proof travels with the start: a terminal provider
             // declared `human_only` starts only from the signed-in dashboard.
             let ui = self.ui_proof(request, now, epoch);
@@ -1037,6 +1056,15 @@ impl ServiceRouter {
             });
         }
         if request.path == super::cli_version::PATH {
+            // A version check runs each provider's own command. Only the
+            // dashboard (not a caller with just the Hub token) may start one.
+            if request.method == "POST" && self.ui_proof(request, now, epoch).is_none() {
+                return Dispatch::response(Response::error(
+                    403,
+                    "ui_required",
+                    "a CLI version check is started only from the dashboard while the Hub is running",
+                ));
+            }
             let Some(versions) = &self.cli_versions else {
                 return Dispatch::response(Response::error(
                     503,
@@ -1071,6 +1099,15 @@ impl ServiceRouter {
             });
         }
         if super::update_routes::methods(&request.path).is_some() {
+            // An update runs a provider's own update command with the Hub's
+            // environment. Starting one needs the dashboard's proof.
+            if request.method == "POST" && self.ui_proof(request, now, epoch).is_none() {
+                return Dispatch::response(Response::error(
+                    403,
+                    "ui_required",
+                    "a CLI update is started only from the dashboard while the Hub is running",
+                ));
+            }
             return Dispatch::response(match &self.updates {
                 Some(owner) => owner
                     .handle_authenticated(request, at)
@@ -1566,6 +1603,9 @@ impl ServiceRouter {
         if let Some(error) = session_prefix_error(request, config) {
             return Dispatch::response(error);
         }
+        // What the provider routes did beyond answering: a change applied after
+        // the person approved it, or a change that just started waiting.
+        let mut provider_followup: Option<ProviderFollowup> = None;
         let response = if request.path == "/"
             || (!request.path.starts_with("/api/")
                 && request.path != "/ws"
@@ -1598,7 +1638,15 @@ impl ServiceRouter {
                 .and_then(|_| auth::require_host(request, config, port))
                 .and_then(|_| auth::require_origin(request, config, port));
             match guard {
-                Ok(()) => self.auth.tailscale(request, config, self.bound_port),
+                Ok(()) => {
+                    let response = self.auth.tailscale(request, config, self.bound_port);
+                    // A device that signed in by Tailscale is a new remote
+                    // device like any other: the owner is told once.
+                    if response.status == 200 {
+                        self.note_authenticated_remote(request, "tailscale", at);
+                    }
+                    response
+                }
                 Err(error) => error,
             }
         } else if request.path == "/api/auth/launch" {
@@ -1711,21 +1759,25 @@ impl ServiceRouter {
                             now,
                             self.core.as_ref().map(|core| core.auth_epoch()),
                         );
-                        super::provider_routes::handle(
+                        match super::provider_confirmations::handle(
                             request,
+                            &providers.confirmations,
                             &providers.store,
                             &self.paths,
                             ui.as_ref(),
                             providers.command_found.as_ref(),
                             providers.warning.as_ref(),
-                        )
-                        .unwrap_or_else(|| {
-                            Response::error(
+                        ) {
+                            Some(outcome) => {
+                                provider_followup = Some((outcome.applied, outcome.pending));
+                                outcome.response
+                            }
+                            None => Response::error(
                                 501,
                                 "migration_unimplemented",
                                 "provider operation is not implemented",
-                            )
-                        })
+                            ),
+                        }
                     } else {
                         Response::error(
                             503,
@@ -1777,7 +1829,19 @@ impl ServiceRouter {
                         ),
                     }
                 }
-                "/api/auth/status" => self.auth.status_at(request, config, at),
+                "/api/auth/status" => {
+                    let mut response = self.auth.status_at(request, config, at);
+                    // The dashboard calls this on every start, with the token it
+                    // keeps. That is where a page that loaded without the token
+                    // in its address gets the cookie its UI-only calls need
+                    // (audit C02).
+                    if response.status == 200
+                        && let Some(cookie) = self.auth.renew_ui_cookie(request, config, now)
+                    {
+                        response.cookies.push(cookie);
+                    }
+                    response
+                }
                 "/api/auth/login" => {
                     let response = self.auth.login_at(request, config, at);
                     if response.status == 200 {
@@ -1815,7 +1879,7 @@ impl ServiceRouter {
                             "session core not initialized",
                         ));
                     };
-                    match self.auth.rotate(request, &self.config, port, now) {
+                    match self.auth.rotate(request, &self.config, now) {
                         Ok(response) => {
                             return Dispatch {
                                 response,
@@ -1856,9 +1920,29 @@ impl ServiceRouter {
                         .revoke_invalid_uis(&self.config, core.as_ref(), now)
                 })
                 .unwrap_or_default()
+        } else if let (Some(core), Some(id)) = (
+            &self.core,
+            provider_followup
+                .as_ref()
+                .and_then(|(_, pending)| pending.clone()),
+        ) {
+            // A change is waiting for the person: every open dashboard shows it.
+            core.broadcast_ui(crate::proto::Message {
+                r#type: "provider_confirmation".into(),
+                reason: id,
+                ..Default::default()
+            })
         } else if let (Some(core), Some(change)) = (
             &self.core,
-            super::provider_routes::change_of(request, &response),
+            match provider_followup
+                .as_ref()
+                .and_then(|(applied, _)| applied.as_ref())
+            {
+                Some((applied_request, applied_response)) => {
+                    super::provider_routes::change_of(applied_request, applied_response)
+                }
+                None => super::provider_routes::change_of(request, &response),
+            },
         ) {
             // The registry was just reloaded: tell every open dashboard so its
             // AI list refreshes without F5 (same shape as approval_patterns_updated).
@@ -1910,6 +1994,7 @@ pub(crate) fn needs_owned_request(path: &str) -> bool {
             "/api/usage-link-defaults" | "/api/install-link-defaults"
         )
         || path == "/api/spawn"
+        || path == "/api/spawn/chrome"
         || path == "/api/spawn-grid"
         || path == "/api/notify-test"
         || path == "/api/shutdown"
@@ -1938,6 +2023,7 @@ fn provider_early_response(request: &Request) -> Option<Response> {
     let path = request.path.strip_prefix("/api/providers/")?;
     let parts: Vec<_> = path.split('/').collect();
     let recognized = path == "validate"
+        || super::provider_confirmations::is_confirmation_route(&request.path)
         || (parts.len() == 2
             && matches!(
                 parts[1],
@@ -1988,6 +2074,9 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         p if super::icon_routes::IconHttp::methods(p).is_some() => {
             super::icon_routes::IconHttp::methods(p).unwrap()
         }
+        p if super::provider_confirmations::is_confirmation_route(p) => {
+            super::provider_confirmations::methods(p)
+        }
         p if p.starts_with("/api/providers/") && p.ends_with("/recovery") => &["GET", "POST"],
         p if p.starts_with("/api/providers/")
             && (p.ends_with("/backups") || p.ends_with("/verify")) =>
@@ -2026,7 +2115,7 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
         }
         super::cli_version::PATH => &["GET", "POST"],
         "/api/models" => &["GET", "POST"],
-        "/api/spawn" => &["POST"],
+        "/api/spawn" | "/api/spawn/chrome" => &["POST"],
         "/api/spawn-grid" => &["POST"],
         "/api/idle-timeout" => &["GET", "POST"],
         "/api/notify-config" => &["GET", "POST"],

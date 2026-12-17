@@ -730,7 +730,7 @@
           </div>
         </div>
       </details>
-      <details class="settings-section" data-section="file-open" data-group="input">
+      <details class="settings-section" data-section="file-open" data-group="input" data-host-only>
         <summary class="settings-section-title"><span data-i18n="settings_file_open_title">ファイルリンク</span><span class="settings-section-current" data-section="file-open"></span></summary>
         <div class="settings-section-body">
           <div class="settings-note" data-i18n="settings_file_open_desc">ターミナルや Files のファイルパスは OS 既定の関連付けアプリで開きます。ターミナルアプリのみ指定できます。</div>
@@ -1676,6 +1676,10 @@
     <div id="sidebar-resizer"></div>
     <div id="terminal-column">
     <!-- C2: 統合タブバー (1段固定, 5タブ + utility) -->
+    <div id="chrome-profile-notice" role="status" hidden>
+      <span></span>
+      <button type="button" class="ui-button ui-button--secondary ui-button--compact" hidden data-i18n="chrome_reopen"></button>
+    </div>
     <div id="unified-tab-bar">
       <!-- D11: セッション情報チップ (セッションカードと同じ provider chip + model + status) -->
       <span class="session-info-chip" id="session-info-chip" hidden></span>
@@ -1994,8 +1998,8 @@
               </a>
             </li>
             <li class="about-oss-item">
-              <a class="about-oss-link" href="https://github.com/cure53/DOMPurify/releases/tag/3.4.17" target="_blank" rel="noopener noreferrer">
-                <p class="about-oss-name">DOMPurify 3.4.17</p>
+              <a class="about-oss-link" href="https://github.com/cure53/DOMPurify/releases/tag/3.5.1" target="_blank" rel="noopener noreferrer">
+                <p class="about-oss-name">DOMPurify 3.5.1</p>
                 <p class="about-oss-desc" data-i18n="about_oss_dompurify_desc">Apache-2.0 OR MPL-2.0 License. Used to sanitize HTML rendered by the files preview.</p>
               </a>
             </li>

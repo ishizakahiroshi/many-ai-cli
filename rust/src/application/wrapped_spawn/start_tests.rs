@@ -177,7 +177,9 @@ fn ordinary_permission_risk_and_custom_model_arguments_match_provider_switch() {
         ("opencode", true, true),
         ("grok", false, false),
         ("command-code", true, true),
-        ("synthetic-custom", false, false),
+        // A registered AI CLI maps bypassPermissions to its own flags, so a start
+        // that was not confirmed is refused for it too.
+        ("synthetic-custom", false, true),
     ] {
         let mut req = ordinary(&t, 1);
         req.spec.provider = provider.into();

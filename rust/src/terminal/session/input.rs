@@ -1,4 +1,4 @@
-use super::super::input::split_bracketed_paste_submit;
+use super::super::input::{InputGuard, split_bracketed_paste_submit};
 use super::*;
 use crate::approval::{identity, marker, record::confirmed_turn_text};
 pub(super) struct SendResult {
@@ -6,6 +6,22 @@ pub(super) struct SendResult {
     pub remainder: Vec<u8>,
     pub submit: SubmitReceipt,
     pub error: Option<SessionError>,
+}
+/// The mark a frame written with `authority` keeps through the reconnect queues
+/// (audit C21): its resend passes that authority's check again.
+fn input_guard_of(authority: &InputAuthority) -> InputGuard {
+    match authority {
+        InputAuthority::GuardedInternal => InputGuard::Guarded,
+        InputAuthority::InitialPrompt => InputGuard::InitialPrompt,
+        _ => InputGuard::Plain,
+    }
+}
+fn authority_of_guard(guard: InputGuard) -> InputAuthority {
+    match guard {
+        InputGuard::Plain => InputAuthority::Internal,
+        InputGuard::Guarded => InputAuthority::GuardedInternal,
+        InputGuard::InitialPrompt => InputAuthority::InitialPrompt,
+    }
 }
 struct FrameReservationGuard<'a> {
     engine: &'a SessionEngine,
@@ -100,7 +116,10 @@ impl SessionEngine {
     pub fn guarded_input_block(&self, binding: SessionBinding) -> Option<&'static str> {
         let mut state = lock(&self.state);
         match state.session(binding) {
-            Ok(session) => session.guarded_input_block(),
+            Ok(session) => {
+                self.read_unsettled_screen(session);
+                session.guarded_input_block()
+            }
             Err(_) => Some(INPUT_NOT_READY),
         }
     }
@@ -109,10 +128,18 @@ impl SessionEngine {
     /// driver's decision before it types; the write checks again under the lock.
     pub fn approval_input_block(&self, binding: SessionBinding) -> Option<&'static str> {
         let mut state = lock(&self.state);
-        state
-            .session(binding)
-            .ok()
-            .and_then(|session| session.approval_input_block())
+        state.session(binding).ok().and_then(|session| {
+            self.read_unsettled_screen(session);
+            session.approval_input_block()
+        })
+    }
+    /// Reads a marked, not yet settled screen before the Hub's own text or the
+    /// first instruction is checked (audit N1; `Session::read_unsettled_screen`).
+    pub(super) fn read_unsettled_screen(&self, session: &mut Session) {
+        if session.native_scan_pending && !session.native_prompt_visible {
+            let phrases = self.approval_phrases_for(&session.snapshot.provider);
+            session.read_unsettled_screen(&phrases);
+        }
     }
     pub(super) fn input_ticket(
         &self,
@@ -162,6 +189,12 @@ impl SessionEngine {
         {
             return Err(SessionError::StaleBinding);
         }
+        if matches!(
+            authority,
+            InputAuthority::GuardedInternal | InputAuthority::InitialPrompt
+        ) {
+            self.read_unsettled_screen(s);
+        }
         if matches!(authority, InputAuthority::GuardedInternal)
             && let Some(detail) = s.guarded_input_block()
         {
@@ -184,6 +217,7 @@ impl SessionEngine {
     ) -> Result<(), SessionError> {
         let mut state = lock(&self.state);
         let session = state.session(binding)?;
+        self.read_unsettled_screen(session);
         if let Some(detail) = session.approval_input_block() {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
@@ -200,6 +234,7 @@ impl SessionEngine {
     ) -> Result<(), SessionError> {
         let mut state = lock(&self.state);
         let session = state.session(binding)?;
+        self.read_unsettled_screen(session);
         if let Some(detail) = session.guarded_input_block() {
             return Err(SessionError::InvalidRequest(detail.into()));
         }
@@ -229,6 +264,38 @@ impl SessionEngine {
         drop(state);
         result
     }
+    /// Leaves the way to tell the sender of the first instruction that the kept
+    /// frame was dropped on a reconnect (audit C21). Called by the delivery driver
+    /// once it has returned with the frame still queued.
+    pub fn set_initial_prompt_drop_notice(
+        &self,
+        binding: SessionBinding,
+        notice: super::super::input::InitialDropNotice,
+    ) {
+        let mut state = lock(&self.state);
+        if let Ok(s) = state.session(binding) {
+            s.input.set_initial_drop_notice(notice);
+        }
+    }
+    fn tell_initial_prompt_dropped(&self, binding: SessionBinding, guard: InputGuard) {
+        if guard != InputGuard::InitialPrompt {
+            return;
+        }
+        let notice = {
+            let mut state = lock(&self.state);
+            state
+                .sessions
+                .get_mut(&binding.session)
+                .filter(|s| s.binding.incarnation == binding.incarnation)
+                .and_then(|s| s.input.take_initial_drop_notice())
+        };
+        if let Some(notice) = notice {
+            notice(
+                "the first instruction was dropped: an approval prompt was on the screen when the wrapper reconnected"
+                    .into(),
+            );
+        }
+    }
     pub(super) async fn write_frame(
         &self,
         binding: SessionBinding,
@@ -241,11 +308,9 @@ impl SessionEngine {
             let mut state = lock(&self.state);
             let s = state.session(binding)?;
             let frame = InputFrame { seq, bytes };
-            let admitted = if matches!(authority, InputAuthority::GuardedInternal) {
-                s.input.readmit_guarded(binding.wrapper, &frame)
-            } else {
-                s.input.readmit(binding.wrapper, &frame)
-            };
+            let admitted = s
+                .input
+                .readmit_with(binding.wrapper, &frame, input_guard_of(authority));
             if !admitted {
                 return Err(SessionError::InvalidRequest(
                     "invalid replayed input sequence".into(),
@@ -277,15 +342,21 @@ impl SessionEngine {
                 },
                 frame,
             )
-        } else if matches!(authority, InputAuthority::GuardedInternal) {
+        } else if matches!(
+            authority,
+            InputAuthority::GuardedInternal | InputAuthority::InitialPrompt
+        ) {
             // Kept for resend like any frame, but marked: a resend after a
-            // reconnect goes through the guarded check again (audit N03).
+            // reconnect goes through the same check again (audit N03, and C21
+            // for the first instruction, whose Enter must not answer a prompt).
             let mut state = lock(&self.state);
             let s = state.session(binding)?;
             if !s.connected {
                 return Err(SessionError::StaleBinding);
             }
-            let frame = s.input.reserve_guarded(binding.wrapper, bytes);
+            let frame = s
+                .input
+                .reserve_with(binding.wrapper, bytes, input_guard_of(authority));
             (
                 InputReservation {
                     binding,
@@ -552,6 +623,12 @@ impl SessionEngine {
         let s = state.session(binding)?;
         // Checked under the same lock that would close an open approval as a new
         // turn below: orchestration text must neither answer nor dismiss it.
+        if matches!(
+            request.authority,
+            InputAuthority::GuardedInternal | InputAuthority::InitialPrompt
+        ) {
+            self.read_unsettled_screen(s);
+        }
         if matches!(request.authority, InputAuthority::GuardedInternal)
             && let Some(detail) = s.guarded_input_block()
         {
@@ -577,6 +654,9 @@ impl SessionEngine {
         if let Some(text) = confirmed_turn_text(&raw) {
             if request.authority.ui_binding().is_some() {
                 s.completion.discard_text_question();
+                if starts_another_conversation(&text) {
+                    s.marker_source.conversation_switched();
+                }
                 if text == "/clear" {
                     s.snapshot.first_message.clear();
                     s.snapshot.last_message.clear();
@@ -705,6 +785,8 @@ impl SessionEngine {
             .candidate
             .clone();
         s.approval.mark_consumed(consumed);
+        // Audit C27: the transcript read belonged to the prompt just answered.
+        s.pending_shell = None;
         // Match the UI consume policy, including its bounded answer text;
         // native action commits have a separate untruncated-answer contract.
         let mut effects = s.approval.close(ApprovalCloseReason::Answered, text, now);
@@ -878,7 +960,11 @@ impl InputQueue for SessionEngine {
                     } else {
                         DeferredReason::Wrapper
                     };
-                    let dropped_oldest = s.input.enqueue(request.bytes.clone());
+                    // The mark stays with the bytes: the flush after a reconnect
+                    // sends the first instruction only through its own check (C21).
+                    let dropped_oldest = s
+                        .input
+                        .enqueue_with(request.bytes.clone(), input_guard_of(&request.authority));
                     Some((reason, dropped_oldest))
                 } else {
                     None
@@ -948,7 +1034,10 @@ impl InputQueue for SessionEngine {
                         .filter(|s| s.binding.incarnation == binding.incarnation)
                     {
                         if matches!(request.authority, InputAuthority::InitialPrompt) {
-                            s.input.requeue_front([result.remainder.clone()]);
+                            s.input.requeue_front_marked([(
+                                result.remainder.clone(),
+                                InputGuard::InitialPrompt,
+                            )]);
                         } else {
                             s.input.enqueue(result.remainder.clone());
                         }
@@ -1048,17 +1137,15 @@ impl InputQueue for SessionEngine {
                 if !s.connected || s.input.gated(Timestamp::now()) {
                     return CoreEffects::default();
                 }
-                (s.input.take_pending(), s.input.take_resend_marked())
+                (s.input.take_pending_marked(), s.input.take_resend_with())
             };
-            for (i, (frame, guarded)) in resend.iter().enumerate() {
-                // Text the Hub typed on its own (`GuardedInternal`) is resent
-                // only through the same check: an approval that appeared while
-                // the wrapper was away must not take its Enter (audit N03).
-                let authority = if *guarded {
-                    InputAuthority::GuardedInternal
-                } else {
-                    InputAuthority::Internal
-                };
+            for (i, (frame, guard)) in resend.iter().enumerate() {
+                // Text the Hub typed on its own (`GuardedInternal`) and the first
+                // instruction (`InitialPrompt`) are resent only through their own
+                // check: an approval that appeared while the wrapper was away
+                // must not take their Enter (audit N03, C21).
+                let marked = *guard != InputGuard::Plain;
+                let authority = authority_of_guard(*guard);
                 let written = if cancel.token().is_cancelled() {
                     Err(SessionError::Cancelled)
                 } else {
@@ -1076,12 +1163,13 @@ impl InputQueue for SessionEngine {
                     // kept with its mark below: the flush after that phase
                     // sends it.
                     Err(SessionError::InvalidRequest(detail))
-                        if *guarded && detail == INPUT_BLOCKED_BY_APPROVAL =>
+                        if marked && detail == INPUT_BLOCKED_BY_APPROVAL =>
                     {
                         self.warn(
                             "guarded input resend",
                             &SessionError::InvalidRequest(detail),
                         );
+                        self.tell_initial_prompt_dropped(binding, *guard);
                     }
                     Err(_) => {
                         let mut state = lock(&self.state);
@@ -1090,28 +1178,48 @@ impl InputQueue for SessionEngine {
                             .get_mut(&binding.session)
                             .filter(|s| s.binding.incarnation == binding.incarnation)
                         {
-                            s.input.requeue_resend_marked(resend[i..].iter().cloned());
-                            s.input.requeue_front(pending);
+                            s.input.requeue_resend_with(resend[i..].iter().cloned());
+                            s.input.requeue_front_marked(pending);
                         }
                         return CoreEffects::default();
                     }
                 }
             }
-            for (i, bytes) in pending.iter().enumerate() {
+            for (i, (bytes, guard)) in pending.iter().enumerate() {
                 let result = self
-                    .send_combined(binding, bytes.clone(), &InputAuthority::Internal, cancel)
+                    .send_combined(binding, bytes.clone(), &authority_of_guard(*guard), cancel)
                     .await;
                 if !result.remainder.is_empty() {
+                    // The first instruction stopped by a prompt on the screen is
+                    // dropped, as a guarded resend is (it would otherwise hold
+                    // every later input behind it); anything else is kept, with
+                    // its mark.
+                    let blocked = matches!(
+                        &result.error,
+                        Some(SessionError::InvalidRequest(detail))
+                            if *guard != InputGuard::Plain && detail == INPUT_BLOCKED_BY_APPROVAL
+                    );
+                    if blocked {
+                        self.warn(
+                            "guarded input resend",
+                            &SessionError::InvalidRequest(INPUT_BLOCKED_BY_APPROVAL.into()),
+                        );
+                        self.tell_initial_prompt_dropped(binding, *guard);
+                    }
                     let mut state = lock(&self.state);
                     if let Some(s) = state
                         .sessions
                         .get_mut(&binding.session)
                         .filter(|s| s.binding.incarnation == binding.incarnation)
                     {
-                        s.input.requeue_front(
-                            std::iter::once(result.remainder)
-                                .chain(pending[i + 1..].iter().cloned()),
-                        );
+                        let rest = pending[i + 1..].iter().cloned();
+                        if blocked {
+                            s.input.requeue_front_marked(rest);
+                        } else {
+                            s.input.requeue_front_marked(
+                                std::iter::once((result.remainder, *guard)).chain(rest),
+                            );
+                        }
                     }
                     break;
                 }
@@ -1138,6 +1246,14 @@ fn deferred_message(id: LiveSessionId, reason: DeferredReason) -> proto::Message
         .into(),
         ..Default::default()
     }
+}
+/// The commands with which the person starts or picks another conversation in
+/// the same CLI (R5): the transcript followed so far stops being the source.
+fn starts_another_conversation(text: &str) -> bool {
+    matches!(
+        text.split_whitespace().next(),
+        Some("/clear" | "/new" | "/resume")
+    )
 }
 fn auto_title(text: &str) -> String {
     use regex::Regex;

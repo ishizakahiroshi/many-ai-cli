@@ -26,7 +26,6 @@ use crate::{
         time::{self, Timestamp},
     },
 };
-use chrono::{Datelike, Timelike};
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
@@ -478,21 +477,15 @@ fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 fn minute_stamp(now: Timestamp, offset_seconds: i32) -> Result<String, String> {
-    let shifted = time::utc(now)
-        .map_err(|error| error.to_string())?
-        .checked_add_signed(chrono::Duration::seconds(i64::from(offset_seconds)))
-        .ok_or_else(|| "timestamp is invalid or outside the supported range".to_owned())?;
-    let year = if shifted.year() < 0 {
-        format!("-{:04}", shifted.year().unsigned_abs())
+    let shifted = time::civil(now, offset_seconds).map_err(|error| error.to_string())?;
+    let year = if shifted.year < 0 {
+        format!("-{:04}", shifted.year.unsigned_abs())
     } else {
-        format!("{:04}", shifted.year())
+        format!("{:04}", shifted.year)
     };
     Ok(format!(
         "{year}{:02}{:02}-{:02}{:02}",
-        shifted.month(),
-        shifted.day(),
-        shifted.hour(),
-        shifted.minute()
+        shifted.month, shifted.day, shifted.hour, shifted.minute
     ))
 }
 fn create_dirs(path: &Path, mode: u32) -> io::Result<()> {

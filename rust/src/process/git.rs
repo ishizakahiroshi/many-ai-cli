@@ -110,15 +110,168 @@ fn force_config(env: &mut BTreeMap<OsString, Option<OsString>>) {
 /// off for the programs a bounded child starts (`core.hooksPath`,
 /// `core.fsmonitor`, `diff.submodule`), after the settings the process would
 /// otherwise get through `GIT_CONFIG_COUNT` (U49 / audit K04).
+///
+/// Also (audit K04, C09): no signing program (`commit.gpgSign` and the `gpg.*`
+/// programs, which `git commit` runs), no editor, no ssh command, no lazy fetch
+/// from a promisor remote and no transport at all. A bounded child's Git cannot
+/// then run a program its repository's config names through any of those.
+/// `hook.<name>` and `filter.<name>` settings carry a name the repository
+/// chooses; [`disable_named_programs`] switches those off once the names are
+/// read.
+///
+/// No value here is empty: a PowerShell launch restores these variables from a
+/// copy, and an empty environment value does not survive it (.NET removes it),
+/// which would leave `GIT_CONFIG_COUNT` pointing at a missing value. A program
+/// setting gets [`no_hooks_path`], a path that is no program.
 pub fn disable_hooks(env: &mut BTreeMap<OsString, Option<OsString>>) {
+    let inert = no_hooks_path();
     append_config(
         env,
         [
-            ("core.hooksPath", no_hooks_path()),
+            ("core.hooksPath", inert),
             ("core.fsmonitor", OsStr::new("false")),
             ("diff.submodule", OsStr::new("short")),
+            ("commit.gpgSign", OsStr::new("false")),
+            ("tag.gpgSign", OsStr::new("false")),
+            ("push.gpgSign", OsStr::new("false")),
+            ("log.showSignature", OsStr::new("false")),
+            // `git commit -S` signs whatever `commit.gpgSign` says, and an ssh
+            // format asks `gpg.ssh.defaultKeyCommand` for a key when the
+            // config names none: both are shut by the format and the command.
+            ("gpg.format", OsStr::new("openpgp")),
+            ("gpg.program", inert),
+            ("gpg.openpgp.program", inert),
+            ("gpg.ssh.program", inert),
+            ("gpg.x509.program", inert),
+            // Git runs these through a shell, where a path with a backslash or
+            // a space is not one word: `false` is.
+            ("gpg.ssh.defaultKeyCommand", OsStr::new(SHELL_INERT)),
+            ("interactive.diffFilter", OsStr::new(SHELL_INERT)),
+            ("core.sshCommand", OsStr::new(SHELL_INERT)),
+            // `:` is Git's "no editor": the message is taken as it is.
+            ("core.editor", OsStr::new(":")),
+            ("sequence.editor", OsStr::new(":")),
+            // A template the repository names would be read into the
+            // message; a path that is no file reads nothing (followup of
+            // audit C09, 2026-12-16).
+            ("commit.template", inert),
         ],
     );
+    // The environment outranks `core.editor` and `sequence.editor`.
+    env.insert("GIT_EDITOR".into(), Some(":".into()));
+    env.insert("GIT_SEQUENCE_EDITOR".into(), Some(":".into()));
+    env.insert(NO_LAZY_FETCH.into(), Some("1".into()));
+    // `cat` shows the output as it is; the environment outranks `core.pager`.
+    env.insert("GIT_PAGER".into(), Some("cat".into()));
+    env.insert("PAGER".into(), Some("cat".into()));
+    env.insert(ALLOW_PROTOCOL.into(), Some(NO_TRANSPORT.into()));
+}
+
+/// The value of a setting Git runs through a shell, which runs nothing useful
+/// and exits with a failure.
+const SHELL_INERT: &str = "false";
+
+/// `GIT_ALLOW_PROTOCOL` naming no transport Git has: none is allowed. Not empty,
+/// for the reason on [`disable_hooks`].
+pub const NO_TRANSPORT: &str = "none";
+
+/// What a child's Git lists: the names a repository's config gives to hooks,
+/// filters and diff drivers.
+const CHILD_NAMES_PATTERN: &str = r"^(hook|filter|diff)\.";
+
+/// The lookup of the names a repository's config gives to hooks, filters and
+/// diff drivers, for a launch that runs Git without the Hub's own plan: `cwd` is where the
+/// child's Git runs, `env` what it inherits.
+pub fn named_programs_lookup(
+    executable: PathBuf,
+    cwd: PathBuf,
+    mut env: BTreeMap<OsString, Option<OsString>>,
+) -> ProcessPlan {
+    env.insert(OPTIONAL_LOCKS.into(), Some("0".into()));
+    ProcessPlan {
+        executable,
+        args: [
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            CHILD_NAMES_PATTERN,
+        ]
+        .map(OsString::from)
+        .to_vec(),
+        cwd,
+        env,
+        stdin: Vec::new(),
+        timeout: NAMES_TIMEOUT,
+        output_cap: NAMES_CAP,
+        pipe_drain_timeout: Duration::from_secs(1),
+    }
+}
+
+/// Switches off every `hook.<name>` and `filter.<name>` the lookup listed, in
+/// `env` for a child's Git (no empty value; see [`disable_hooks`]). `Err` when
+/// Git could not answer: the child then does not start.
+pub fn disable_named_programs(
+    env: &mut BTreeMap<OsString, Option<OsString>>,
+    listed: &super::ProcessOutput,
+) -> std::io::Result<()> {
+    let unreadable =
+        || std::io::Error::other("git config names of hooks and filters could not be read");
+    let names: &[u8] = match listed.outcome {
+        // Exit 1: no such setting.
+        super::ExitOutcome::Exited { code: Some(1), .. } => &[],
+        super::ExitOutcome::Exited { code: Some(0), .. } => &listed.stdout,
+        _ => return Err(unreadable()),
+    };
+    if listed.stdout_truncated || listed.pipes_forced_closed {
+        return Err(unreadable());
+    }
+    let names = std::str::from_utf8(names).map_err(|_| unreadable())?;
+    let mut overrides: std::collections::BTreeSet<(String, OsString)> = Default::default();
+    for (section, name) in program_names(names, &["hook", "filter", "diff"]) {
+        match section {
+            "hook" => {
+                overrides.insert((format!("hook.{name}.enabled"), "false".into()));
+            }
+            // `required` stays as the config has it: a filter that must run
+            // (Git LFS) and is now `false` stops the command with Git's own
+            // message instead of letting the content in unfiltered.
+            "filter" => {
+                for setting in ["clean", "smudge", "process"] {
+                    overrides.insert((format!("filter.{name}.{setting}"), SHELL_INERT.into()));
+                }
+            }
+            _ => {
+                for setting in ["textconv", "command"] {
+                    overrides.insert((format!("diff.{name}.{setting}"), SHELL_INERT.into()));
+                }
+            }
+        }
+    }
+    append_config(env, overrides);
+    Ok(())
+}
+
+/// `(section, name)` of every `<section>.<name>.<setting>` key of `sections` in a NUL-separated list. The name may itself hold dots.
+fn program_names(
+    names: &str,
+    sections: &[&'static str],
+) -> std::collections::BTreeSet<(&'static str, String)> {
+    let mut found = std::collections::BTreeSet::new();
+    for key in names.split('\0') {
+        for section in sections {
+            if let Some(name) = key
+                .strip_prefix(section)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|rest| rest.rsplit_once('.'))
+                .map(|(name, _)| name)
+                .filter(|name| !name.is_empty())
+            {
+                found.insert((*section, name.to_owned()));
+            }
+        }
+    }
+    found
 }
 
 fn config_count(env: &BTreeMap<OsString, Option<OsString>>) -> usize {
@@ -607,6 +760,71 @@ pub(super) fn report(
     }
 }
 
+/// Admission for tests that drive real Git under the product's own time
+/// budgets. With every test thread starting Git at once (18 threads on a large
+/// Windows machine), process start-up alone could use up a 2 to 5 second
+/// budget, and which test timed out changed from run to run (audit X4). A test
+/// that sets up a real repository takes one slot before any budget starts, so
+/// at most `SLOTS` such tests run their Git together. Same idea as the event
+/// observer's `REAL_GIT_FIXTURE_GATE`.
+///
+/// The slot belongs to the test's thread (libtest runs each test on a thread
+/// of its own, named after the test) and is freed when that thread ends, after
+/// the test and its temporary folders are gone. A second fixture in the same
+/// test takes no second slot, so a test never waits on itself.
+#[cfg(test)]
+pub(crate) mod test_gate {
+    use std::cell::RefCell;
+    use std::sync::{Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    const SLOTS: usize = 2;
+    const ADMISSION: Duration = Duration::from_secs(600);
+    static TAKEN: Mutex<usize> = Mutex::new(0);
+    static FREED: Condvar = Condvar::new();
+
+    struct Held;
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let mut taken = TAKEN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *taken -= 1;
+            FREED.notify_one();
+        }
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+
+    /// Wait for a slot for the calling test, unless it holds one already.
+    pub(crate) fn hold_real_git_slot() {
+        HELD.with(|held| {
+            if held.borrow().is_some() {
+                return;
+            }
+            let started = Instant::now();
+            let mut taken = TAKEN
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while *taken >= SLOTS {
+                let left = ADMISSION
+                    .checked_sub(started.elapsed())
+                    .unwrap_or_else(|| panic!("no real Git test slot within {ADMISSION:?}"));
+                taken = FREED
+                    .wait_timeout(taken, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
+            *taken += 1;
+            drop(taken);
+            *held.borrow_mut() = Some(Held);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,7 +879,7 @@ mod tests {
             ("GIT_CONFIG_VALUE_0".into(), Some("false".into())),
         ]);
         disable_hooks(&mut env);
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("4".into()));
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("19".into()));
         assert_eq!(
             env[OsStr::new("GIT_CONFIG_KEY_1")],
             Some("core.hooksPath".into())
@@ -695,7 +913,245 @@ mod tests {
             env[OsStr::new("GIT_CONFIG_KEY_2")],
             Some("diff.submodule".into())
         );
-        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("3".into()));
+        assert_eq!(env[OsStr::new(CONFIG_COUNT)], Some("18".into()));
+    }
+
+    /// The settings a bounded child's Git gets, as key to value.
+    fn child_config(env: &BTreeMap<OsString, Option<OsString>>) -> BTreeMap<OsString, OsString> {
+        let count: usize = env[OsStr::new(CONFIG_COUNT)]
+            .as_ref()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (0..count)
+            .map(|index| {
+                (
+                    env[OsStr::new(&format!("GIT_CONFIG_KEY_{index}"))]
+                        .clone()
+                        .unwrap(),
+                    env[OsStr::new(&format!("GIT_CONFIG_VALUE_{index}"))]
+                        .clone()
+                        .unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn audit_c09_a_bounded_childs_git_runs_no_signer_editor_transport_or_named_program() {
+        let mut env = BTreeMap::new();
+        disable_hooks(&mut env);
+        let config = child_config(&env);
+        for (key, value) in [
+            ("commit.gpgSign", "false"),
+            ("tag.gpgSign", "false"),
+            ("log.showSignature", "false"),
+            ("gpg.format", "openpgp"),
+            ("core.editor", ":"),
+            ("core.fsmonitor", "false"),
+            // Run through a shell: one word that fails.
+            ("gpg.ssh.defaultKeyCommand", "false"),
+            ("interactive.diffFilter", "false"),
+            ("core.sshCommand", "false"),
+        ] {
+            assert_eq!(config[OsStr::new(key)], value, "{key}");
+        }
+        for key in [
+            "gpg.program",
+            "gpg.ssh.program",
+            "gpg.x509.program",
+            "core.hooksPath",
+            "commit.template",
+        ] {
+            assert_eq!(config[OsStr::new(key)], no_hooks_path(), "{key}");
+        }
+        assert_eq!(env[OsStr::new("GIT_EDITOR")], Some(":".into()));
+        assert_eq!(env[OsStr::new("GIT_SEQUENCE_EDITOR")], Some(":".into()));
+        assert_eq!(env[OsStr::new(NO_LAZY_FETCH)], Some("1".into()));
+        assert_eq!(env[OsStr::new(ALLOW_PROTOCOL)], Some(NO_TRANSPORT.into()));
+        assert_eq!(env[OsStr::new("GIT_PAGER")], Some("cat".into()));
+        assert_eq!(env[OsStr::new("PAGER")], Some("cat".into()));
+        // No value is empty (a PowerShell launch cannot restore an empty one).
+        assert!(env.values().flatten().all(|value| !value.is_empty()));
+
+        // The names the repository's config gives are switched off after those.
+        let names = b"hook.audit.command\0filter.x.clean\0filter.lfs.required\0filter.Two Words.v2.process\0diff.pdf.textconv\0diff.algorithm\0diff.submodule\0core.x\0";
+        let mut env = BTreeMap::new();
+        disable_hooks(&mut env);
+        let before = child_config(&env).len();
+        disable_named_programs(&mut env, &listed(0, names)).unwrap();
+        let config = child_config(&env);
+        assert_eq!(config.len(), before + 1 + 3 * 3 + 2);
+        assert_eq!(config[OsStr::new("hook.audit.enabled")], "false");
+        for filter in ["x", "lfs", "Two Words.v2"] {
+            for setting in ["clean", "smudge", "process"] {
+                assert_eq!(
+                    config[OsStr::new(&format!("filter.{filter}.{setting}"))],
+                    "false"
+                );
+            }
+            // A filter that must run keeps saying so: Git stops, not skips.
+            assert!(!config.contains_key(OsStr::new(&format!("filter.{filter}.required"))));
+        }
+        for setting in ["textconv", "command"] {
+            assert_eq!(config[OsStr::new(&format!("diff.pdf.{setting}"))], "false");
+        }
+        assert!(!config.contains_key(OsStr::new("diff.algorithm.textconv")));
+        assert!(env.values().flatten().all(|value| !value.is_empty()));
+        // Exit 1 names nothing; anything else Git could not answer.
+        let mut none = BTreeMap::new();
+        disable_hooks(&mut none);
+        disable_named_programs(&mut none, &listed(1, b"")).unwrap();
+        assert_eq!(child_config(&none).len(), before);
+        for failed in [listed(128, b""), {
+            let mut cut = listed(0, b"hook.a.command\0");
+            cut.stdout_truncated = true;
+            cut
+        }] {
+            assert!(disable_named_programs(&mut BTreeMap::new(), &failed).is_err());
+        }
+        let lookup = named_programs_lookup("git".into(), ".".into(), BTreeMap::new());
+        assert_eq!(lookup.args.last().unwrap(), CHILD_NAMES_PATTERN);
+        assert!(!lookup.timeout.is_zero());
+    }
+
+    /// Followup of audit C09 (2026-12-16), with the real Git: a bounded child
+    /// commits only as `git commit -m` / `-am`, and with the environment the
+    /// wrapper gives it, no file reaches the commit through `-F`, `-t`, `-C`,
+    /// `-c` (however spelled or joined) or the repository's `commit.template`.
+    /// `--pathspec-from-file` names the file's lines in Git's error, so the
+    /// tier's deny rules refuse it (`wrapper::hooks`).
+    #[test]
+    fn a_bounded_commit_with_a_message_reads_no_file_into_the_commit() {
+        super::test_gate::hold_real_git_slot();
+        use std::process::Command;
+        const MARK: &str = "synthetic-marker-c09-7f3a";
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let secret = root.path().join("outside.txt");
+        std::fs::write(&secret, format!("{MARK}\n")).unwrap();
+        let empty = root.path().join("empty.gitconfig");
+        std::fs::write(&empty, b"").unwrap();
+        let mut env: BTreeMap<OsString, Option<OsString>> = BTreeMap::from([
+            ("GIT_CONFIG_NOSYSTEM".into(), Some("1".into())),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                Some(empty.clone().into_os_string()),
+            ),
+            ("GIT_DIR".into(), None),
+            ("GIT_WORK_TREE".into(), None),
+            ("GIT_INDEX_FILE".into(), None),
+        ]);
+        disable_hooks(&mut env);
+        let git = |args: &[&OsStr]| {
+            let mut command = Command::new("git");
+            command.arg("-C").arg(&repo).args(args);
+            for (key, value) in &env {
+                match value {
+                    Some(value) => command.env(key, value),
+                    None => command.env_remove(key),
+                };
+            }
+            command.output().unwrap()
+        };
+        let os = |values: &[&str]| -> Vec<OsString> { values.iter().map(OsString::from).collect() };
+        let run = |args: Vec<OsString>| {
+            let refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+            git(&refs)
+        };
+        for args in [
+            os(&["init", "-q"]),
+            os(&["config", "user.name", "Synthetic Fixture"]),
+            os(&["config", "user.email", "fixture@example.invalid"]),
+            os(&[
+                "config",
+                "core.editor",
+                "synthetic-editor-that-is-no-program",
+            ]),
+        ] {
+            assert!(run(args).status.success());
+        }
+        std::fs::write(repo.join("a.txt"), b"one\n").unwrap();
+        assert!(run(os(&["add", "a.txt"])).status.success());
+        assert!(run(os(&["commit", "-q", "-m", "base"])).status.success());
+        let file = secret.as_os_str().to_owned();
+        let joined = |prefix: &str| {
+            let mut value = OsString::from(prefix);
+            value.push(&file);
+            value
+        };
+        let leaked = |output: &std::process::Output| {
+            let message =
+                std::fs::read(repo.join(".git").join("COMMIT_EDITMSG")).unwrap_or_default();
+            let log = run(os(&["log", "--format=%B"])).stdout;
+            [&output.stdout, &output.stderr, &message, &log]
+                .iter()
+                .any(|text| String::from_utf8_lossy(text).contains(MARK))
+        };
+        let reading_forms: Vec<Vec<OsString>> = vec![
+            vec!["-F".into(), file.clone()],
+            vec![joined("-F")],
+            vec![joined("--file=")],
+            vec![joined("--fil=")],
+            vec!["-t".into(), file.clone()],
+            vec![joined("--template=")],
+            vec![joined("--te=")],
+            vec!["-aF".into(), file.clone()],
+            vec!["-qvF".into(), file.clone()],
+            vec![joined("-vF")],
+            vec!["-C".into(), "HEAD".into()],
+            vec!["-c".into(), "HEAD".into()],
+            vec!["--reu=HEAD".into()],
+            vec!["--ree=HEAD".into()],
+        ];
+        let mut edits = 0;
+        for allowed in [["-m", "synthetic"], ["-am", "synthetic"]] {
+            for form in &reading_forms {
+                edits += 1;
+                std::fs::write(repo.join("a.txt"), format!("{edits}\n")).unwrap();
+                assert!(run(os(&["add", "a.txt"])).status.success());
+                let mut args = os(&["commit"]);
+                args.extend(os(&allowed));
+                args.extend(form.iter().cloned());
+                let output = run(args.clone());
+                assert!(!leaked(&output), "{args:?}");
+                // Git itself refuses `-m` beside a message or commit read from
+                // elsewhere; a template is not read when `-m` gives the message.
+                let first = form[0].to_string_lossy();
+                let refused = !first.starts_with("-t") && !first.starts_with("--te");
+                assert_eq!(!output.status.success(), refused, "{args:?}");
+            }
+        }
+        // The repository's template is never read, even for a commit without
+        // `-m` (the editor is `:`, so it ends without a message).
+        let mut set = os(&["config", "commit.template"]);
+        set.push(file.clone());
+        assert!(run(set).status.success());
+        std::fs::write(repo.join("a.txt"), b"template\n").unwrap();
+        assert!(run(os(&["add", "a.txt"])).status.success());
+        let output = run(os(&["commit"]));
+        assert!(!output.status.success());
+        assert!(!leaked(&output));
+        // Without the wrapper's environment the same template is read: the
+        // check above is not passing by accident.
+        let mut bare = Command::new("git");
+        bare.arg("-C").arg(&repo).arg("commit");
+        bare.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &empty)
+            .env("GIT_EDITOR", ":");
+        for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", CONFIG_COUNT] {
+            bare.env_remove(key);
+        }
+        let output = bare.output().unwrap();
+        let editmsg = std::fs::read(repo.join(".git").join("COMMIT_EDITMSG")).unwrap_or_default();
+        assert!(
+            String::from_utf8_lossy(&editmsg).contains(MARK),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn sign(secret: &str, payload: &str) -> String {
     mac.update(payload.as_bytes());
     hex(mac.finalize().into_bytes())
 }
-fn signed(secret: &str, payload: &str, purpose: &str) -> String {
+pub(crate) fn signed(secret: &str, payload: &str, purpose: &str) -> String {
     format!("{payload}.{}", sign(secret, &format!("{purpose}{payload}")))
 }
 fn verify_signed<'a>(secret: &str, value: &'a str, purpose: &str) -> Option<&'a str> {
@@ -82,8 +82,9 @@ fn user_agent_bucket(ua: &str) -> String {
     format!("{brand}/{os}")
 }
 pub fn device_hash(request: &Request) -> String {
-    let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-    let identity = if is_loopback(&request.remote_addr) && !login.is_empty() {
+    // Only a login `tailscale serve` set counts; the header alone is what any
+    // local program can send (audit C06).
+    let identity = if let Some(login) = verified_tailscale_login(request) {
         format!("tailscale:{login}")
     } else {
         remote_ip(&request.remote_addr)
@@ -101,13 +102,14 @@ pub fn device_hash(request: &Request) -> String {
 }
 fn rate_key(request: &Request) -> String {
     if is_loopback(&request.remote_addr) && logically_remote(request) {
-        let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-        if login.is_empty() {
-            // Behind a proxy that names no Tailscale user, every remote client
-            // arrives from the same loopback address. They share one staged
-            // lock (60, 300, 1800 s) instead of only the global one (U08).
+        let Some(login) = verified_tailscale_login(request) else {
+            // Behind a proxy that names no verified Tailscale user, every
+            // remote client arrives from the same loopback address. They share
+            // one staged lock (60, 300, 1800 s) instead of only the global one
+            // (U08). A `Tailscale-User-Login` that `tailscaled` did not set is
+            // no name: a client could change it on every attempt (audit C06).
             return "remote:anon".into();
-        }
+        };
         return format!(
             "ts:{}",
             &hex(Sha256::digest(format!("tailscale:{login}").as_bytes()))[..16]
@@ -263,10 +265,9 @@ pub struct LockoutAlert {
 }
 fn lockout_source(request: &Request) -> String {
     if is_loopback(&request.remote_addr) && logically_remote(request) {
-        let login = request.header("Tailscale-User-Login").trim().to_lowercase();
-        if login.is_empty() {
+        let Some(login) = verified_tailscale_login(request) else {
             return "a client through the local proxy".into();
-        }
+        };
         let login: String = login.chars().filter(|c| !c.is_control()).take(64).collect();
         return format!("Tailscale user {login}");
     }
@@ -299,9 +300,18 @@ struct State {
     alerts: Vec<LockoutAlert>,
     /// One-time launch codes and when each expires (U04).
     launch_codes: BTreeMap<String, i64>,
+    /// The key the dashboard's UI cookie is signed with. It lives only in this
+    /// Hub's memory: a program that reads `config.yaml` cannot sign a cookie
+    /// without asking the Hub, and a restart ends every cookie handed out.
     ui_secret: String,
+    /// UI cookies handed out and still valid, by their nonce, with their expiry
+    /// (followups stage 0). A cookie the Hub does not remember proves nothing.
+    ui_marks: BTreeMap<String, i64>,
     sequence: u64,
 }
+/// How many UI cookies the Hub remembers at once. Each dashboard load that
+/// comes with the token gets one; the oldest is forgotten first.
+const MAX_UI_MARKS: usize = 512;
 /// How long a launch code in a browser's command line stays usable.
 const LAUNCH_CODE_TTL: i64 = 60;
 const MAX_LAUNCH_CODES: usize = 16;
@@ -760,27 +770,51 @@ impl AuthService {
     /// only when all of these hold:
     /// - the connection is loopback and its client end belongs to root, which
     ///   is `tailscaled` (another local user cannot pose as the proxy);
-    /// - it arrived over HTTPS and not through Funnel (Funnel requests carry
-    ///   `Tailscale-Funnel-Request` and no identity);
+    /// - it arrived over HTTPS (one `X-Forwarded-Proto`) and not through Funnel
+    ///   (Funnel requests carry `Tailscale-Funnel-Request` and no identity);
+    /// - it is the dashboard's own same-origin fetch (Fetch Metadata and an
+    ///   allowed Origin), and the client address in `X-Forwarded-For` is
+    ///   another device's, not this machine's own;
     /// - `Tailscale-User-Login`, which `tailscale serve` sets after removing any
     ///   the client sent, names a listed login. Tagged devices, this machine
     ///   itself when tagged, and shared-in users without a listed login get none.
     ///
     /// A PIN, when set, is still asked for afterwards like for any remote browser.
     pub fn tailscale(&self, request: &Request, config: &Config, port: u16) -> Response {
-        tailscale_with(request, config, |peer| {
-            crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
-        })
+        tailscale_with(
+            request,
+            config,
+            port,
+            |peer| {
+                crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
+            },
+            |ip| {
+                crate::process::listener::is_own_address(
+                    ip,
+                    crate::process::listener::address_is_this_machine,
+                    crate::process::listener::address_is_own_tailnet,
+                )
+            },
+        )
     }
-    /// `tailscale` with the OS's answer about the connection given.
+    /// `tailscale` with the OS's answers about the connection and this
+    /// machine's addresses given.
     #[cfg(test)]
     pub fn tailscale_for_test(
         &self,
         request: &Request,
         config: &Config,
+        port: u16,
         root_peer: bool,
+        this_machine: &[std::net::IpAddr],
     ) -> Response {
-        tailscale_with(request, config, |_| root_peer)
+        tailscale_with(
+            request,
+            config,
+            port,
+            |_| root_peer,
+            |ip| this_machine.contains(&ip),
+        )
     }
     /// PIN locks started since the last call, for the security notification.
     pub fn take_lockout_alerts(&self) -> Vec<LockoutAlert> {
@@ -897,7 +931,6 @@ impl AuthService {
         &self,
         request: &Request,
         store: &ConfigStore,
-        port: i64,
         now: i64,
     ) -> Result<Response, Response> {
         let mut snap = store
@@ -921,26 +954,52 @@ impl AuthService {
             s.sessions.clear();
             s.local_marks.clear();
             s.ui_secret.clear();
+            s.ui_marks.clear();
         }
-        Ok(Response::json(
-            200,
-            &json!({"token":token,"hub_url":format!("http://127.0.0.1:{port}/?token={token}")}),
-        )
-        .no_store())
+        // The new token is returned in the body only. A fixed
+        // `http://127.0.0.1:<port>/?token=...` address was wrong wherever the
+        // browser is not on the Hub's machine at that port (it would send the
+        // new token to whatever listens there, or leave it in the history); the
+        // dashboard keeps the token in its own origin's storage instead
+        // (audit C03).
+        Ok(Response::json(200, &json!({"token":token})).no_store())
     }
-    fn ui_secret(&self, config: &Config) -> Option<String> {
-        if !config.auth_cookie_secret.is_empty() {
-            return Some(config.auth_cookie_secret.clone());
-        }
+    /// The in-memory key of the UI cookie (followups stage 0). It is never the
+    /// `auth_cookie_secret` of `config.yaml`: whoever can read that file could
+    /// otherwise sign the dashboard's proof without the Hub.
+    fn ui_secret(&self) -> Option<String> {
         let mut s = self.state.lock().ok()?;
         if s.ui_secret.is_empty() {
             s.ui_secret = random_hex(32).ok()?;
         }
         Some(s.ui_secret.clone())
     }
+    /// A new signed UI cookie, remembered by its nonce. Only a request that
+    /// presents the Hub token itself gets one: a request let in without it
+    /// (`allow_loopback_without_token`, `trusted_networks`) is not the
+    /// dashboard the person opened with the token, so it gets no proof
+    /// (followups stage 0).
     pub fn issue_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> Option<String> {
-        let secret = self.ui_secret(config)?;
-        let payload = format!("{}.{}", now + 86400, random_hex(16).ok()?);
+        if !presents_hub_token(request, config) {
+            return None;
+        }
+        let secret = self.ui_secret()?;
+        let expiry = now + 86400;
+        let nonce = random_hex(16).ok()?;
+        {
+            let mut s = self.state.lock().ok()?;
+            s.ui_marks.retain(|_, until| *until > now);
+            while s.ui_marks.len() >= MAX_UI_MARKS {
+                let oldest = s
+                    .ui_marks
+                    .iter()
+                    .min_by_key(|(_, until)| **until)
+                    .map(|(nonce, _)| nonce.clone())?;
+                s.ui_marks.remove(&oldest);
+            }
+            s.ui_marks.insert(nonce.clone(), expiry);
+        }
+        let payload = format!("{expiry}.{nonce}");
         Some(cookie(
             UI_ORIGIN_COOKIE,
             &signed(&secret, &payload, "ui-origin-v1:"),
@@ -949,8 +1008,25 @@ impl AuthService {
             request,
         ))
     }
-    pub fn valid_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> bool {
-        let Some(secret) = self.ui_secret(config) else {
+    /// A UI cookie value signed with this Hub's in-memory key for `payload`,
+    /// without remembering it (a test of the remembered-nonce check).
+    #[cfg(test)]
+    pub fn sign_ui_payload_for_test(&self, payload: &str) -> String {
+        signed(&self.ui_secret().unwrap(), payload, "ui-origin-v1:")
+    }
+    /// The signed UI cookie for a request that presents the Hub token and has
+    /// none that works. For the calls a dashboard makes after it loaded without
+    /// the token in its address (audit C02), and after a Hub restart.
+    pub fn renew_ui_cookie(&self, request: &Request, config: &Config, now: i64) -> Option<String> {
+        if self.valid_ui_cookie(request, config, now) {
+            return None;
+        }
+        self.issue_ui_cookie(request, config, now)
+    }
+    /// Whether the request carries a UI cookie this Hub signed and still
+    /// remembers handing out.
+    pub fn valid_ui_cookie(&self, request: &Request, _config: &Config, now: i64) -> bool {
+        let Some(secret) = self.ui_secret() else {
             return false;
         };
         let Some(value) = request.cookie(UI_ORIGIN_COOKIE) else {
@@ -959,16 +1035,35 @@ impl AuthService {
         let Some(payload) = verify_signed(&secret, value.trim(), "ui-origin-v1:") else {
             return false;
         };
-        let parts: Vec<_> = payload.split('.').collect();
-        parts.len() == 2 && !parts[1].is_empty() && parts[0].parse::<i64>().is_ok_and(|v| now < v)
+        let Some((expiry, nonce)) = payload.split_once('.') else {
+            return false;
+        };
+        let Ok(expiry) = expiry.parse::<i64>() else {
+            return false;
+        };
+        if nonce.is_empty() || nonce.contains('.') || expiry <= now {
+            return false;
+        }
+        self.state.lock().is_ok_and(|mut s| {
+            s.ui_marks.retain(|_, until| *until > now);
+            s.ui_marks.get(nonce).is_some_and(|until| *until == expiry)
+        })
     }
+}
+/// The request presents the Hub token itself (in the query or a Bearer
+/// header), not a child's token, and was not let in only because of where it
+/// came from.
+pub fn presents_hub_token(request: &Request, config: &Config) -> bool {
+    !presents_child_token(request) && valid_token(&request_token(request), &config.token)
 }
 pub const TAILSCALE_LOGIN_HEADER: &str = "Tailscale-User-Login";
 pub const TAILSCALE_FUNNEL_HEADER: &str = "Tailscale-Funnel-Request";
 fn tailscale_with(
     request: &Request,
     config: &Config,
+    port: u16,
     root_peer: impl FnOnce(u16) -> bool,
+    this_machine: impl FnOnce(std::net::IpAddr) -> bool,
 ) -> Response {
     let refused =
         || Response::error(401, "tailscale_refused", "tailscale sign-in refused").no_store();
@@ -982,6 +1077,12 @@ fn tailscale_with(
             .iter()
             .any(|(k, _)| k.trim().eq_ignore_ascii_case(TAILSCALE_FUNNEL_HEADER))
     {
+        return refused();
+    }
+    // Only the dashboard's own fetch asks: same-origin Fetch Metadata and an
+    // allowed Origin, which a browser sets and a page on another origin cannot.
+    // A program that merely forwards the headers has to forge both.
+    if !dashboard_fetch(request, i64::from(port), &config.hub.allowed_hosts) {
         return refused();
     }
     let logins: Vec<&str> = request
@@ -1006,6 +1107,15 @@ fn tailscale_with(
         return refused();
     };
     if !root_peer(peer.port()) {
+        return refused();
+    }
+    // The browser must be on another device. `tailscale serve` puts the
+    // client's tailnet address in `X-Forwarded-For`. This machine's own
+    // address there means the connection went out and came back through the
+    // proxy: another OS user here can do that, and Tailscale names the
+    // machine's owner for it. An address that is missing or unreadable cannot
+    // be told apart, so it is refused as well.
+    if remote_forwarded_client(request, this_machine).is_none() {
         return refused();
     }
     Response::json(200, &json!({"token": config.token})).no_store()

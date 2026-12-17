@@ -21,6 +21,7 @@ pub mod acp_sessions;
 pub mod approval_patterns;
 pub mod approval_rules;
 pub mod board_sync;
+pub(crate) mod chrome_profile;
 pub mod cli_updates;
 pub mod event_observer;
 pub mod external_followup;

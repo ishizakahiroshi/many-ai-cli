@@ -1365,6 +1365,9 @@ pub trait SessionCore:
         self.snapshots().into_iter().map(|s| s.id).collect()
     }
     fn details(&self, session: LiveSessionId) -> Option<SessionDetails>;
+    /// Whether the session shows an approval whose command reads as high risk.
+    /// A dashboard without its proof does not answer it (followups stage 0).
+    fn high_risk_approval_open(&self, session: LiveSessionId) -> bool;
     fn active_ids(&self) -> Vec<LiveSessionId>;
     /// Release only the matching terminal startup failure. An HTTP waiter
     /// timeout/drop alone is not evidence that an accepted child cannot register.
@@ -2293,6 +2296,58 @@ pub struct ChildSpawnRequest {
     pub claimed_origin: String,
     #[serde(rename = "remember_permission")]
     pub remember_permission: Option<bool>,
+    /// Internal, never read from or written to JSON: a relay start waiting for
+    /// a person lists here every role it would run (see `RelayRoleDisclosure`).
+    /// A request that carries it is the relay approval, not a child to launch.
+    #[serde(skip)]
+    pub relay_gate: Vec<RelayRoleDisclosure>,
+    /// Internal, never read from JSON: where the child will run if approved,
+    /// set by the Hub for the confirmation it shows (followups F3-5).
+    #[serde(skip)]
+    pub runs_in: Option<ChildRunsIn>,
+}
+/// Where an approved child will run, in the spawn confirmation: a new worktree
+/// of the repository around its folder, or that folder itself and why. It is
+/// what the launch will try; Git can still fail to make the worktree, and the
+/// child then stays in the folder (the board says so).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ChildRunsIn {
+    /// `worktree` or `folder`.
+    pub kind: String,
+    /// The folder the request names, made absolute against the parent's.
+    pub folder: String,
+    /// The repository a worktree is made of (`worktree` only).
+    pub repository: String,
+    /// Why it stays in the folder: `same_tree`, `disabled` or `not_git`.
+    pub reason: String,
+}
+/// One role of a relay the dashboard confirmation lists, and what an approval
+/// allows: the role, its provider, the tier it will really run at and the
+/// folder (the repository folder, or the folder worktrees are made under).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayRoleDisclosure {
+    pub role: String,
+    pub provider: String,
+    pub tier: String,
+    pub folder: String,
+    pub dangerous: bool,
+    /// Where the child really runs, in words (a new worktree of which
+    /// repository, or the folder itself).
+    #[serde(default)]
+    pub runs_in: String,
+    /// A registered AI CLI: its tier is decided by its own launch arguments.
+    #[serde(default)]
+    pub own_args: bool,
+}
+/// A short fingerprint of the plan a relay confirmation shows. The dashboard
+/// echoes it back, so an approval counts only for the plan it displayed.
+pub fn relay_plan_ack(plan: &[RelayRoleDisclosure]) -> String {
+    use sha2::{Digest, Sha256};
+    let text = serde_json::to_string(plan).unwrap_or_default();
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Source: orchestration.go spawnConfirmationResponse. Claims confer no authority.
@@ -2339,6 +2394,10 @@ pub struct SpawnConfirmationResponse {
     /// definition maps to flags). Absent or blank leaves the request as it was.
     #[serde(rename = "permission_mode")]
     pub permission_mode: Option<String>,
+    /// The fingerprint of the relay plan the dashboard displayed (relay
+    /// confirmations only).
+    #[serde(rename = "relay_plan_ack")]
+    pub relay_plan_ack: Option<String>,
 }
 
 /// Produced only by the server after same-origin/capability and auth checks.
@@ -2470,10 +2529,21 @@ impl ChildSpawnRequest {
         }
         if let Some(value) = &decision.permission_preset {
             self.permission_preset = value.trim().to_owned();
+            // The person picked a tier. An approval mode the AI sent along with
+            // its request (`bypassPermissions`, a codex sandbox) would win over
+            // that tier at launch, so a tier lowered here would still run with
+            // the access the AI asked for. The tier decides the flags; only a
+            // mode the person sets below is kept.
+            if !self.permission_preset.is_empty() {
+                self.permission_mode.clear();
+                self.sandbox.clear();
+                self.ask_for_approval.clear();
+            }
         }
         if let Some(value) = decision.remember_permission {
             self.remember_permission = Some(value);
         }
+        let mut mode_picked = false;
         if let Some(value) = decision.permission_mode.as_deref().map(str::trim)
             && [
                 "plan",
@@ -2487,6 +2557,19 @@ impl ChildSpawnRequest {
             // "default" is explicit too: it launches the registered provider
             // without a permission flag, clearing a mode the AI asked for.
             self.permission_mode = value.to_owned();
+            mode_picked = true;
+        }
+        // The raw modes were written for the CLI the AI asked for. After the
+        // person switches CLI and picks no mode, they would carry over to the
+        // other one (a registered CLI's bypass mode onto a built-in CLI).
+        if self.provider != requested_provider {
+            // A person's answer carries a permission mode only, never a codex
+            // sandbox or approval policy, so those never follow a switch.
+            self.sandbox.clear();
+            self.ask_for_approval.clear();
+            if !mode_picked {
+                self.permission_mode.clear();
+            }
         }
         match &decision.subscription_profile_id {
             // Present means the human decided: a value picks that profile,
@@ -2859,6 +2942,7 @@ pub enum SpawnWaitOutcome {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WrappedStartKind {
+    ChromeResume([u8; 36]),
     Bare,
     /// Source spawn-grid passes only provider and label; log setup is optional.
     Grid,
@@ -2911,6 +2995,8 @@ pub enum ConfirmationOutcome {
     Refused,
     Superseded,
     ParentEnded,
+    /// Nobody answered in time and the asker withdrew the request.
+    TimedOut,
     SpawnFailed(SessionError),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3308,6 +3394,109 @@ mod internal_contract_tests {
             body.claimed_origin.is_empty(),
             "confirmation must not turn autonomous launch origin into UI"
         );
+    }
+
+    #[test]
+    fn a_tier_the_person_picks_drops_the_approval_mode_the_ai_sent_along() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(3));
+        let asked = ChildSpawnRequest {
+            provider: "claude".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        // The person lowers the tier: the AI's own modes would otherwise win.
+        let mut lowered = asked.clone();
+        lowered.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("bounded".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(lowered.permission_preset, "bounded");
+        assert!(lowered.permission_mode.is_empty());
+        assert!(lowered.sandbox.is_empty());
+        assert!(lowered.ask_for_approval.is_empty());
+        // A mode the person chooses in the same answer is kept.
+        let mut chosen = asked.clone();
+        chosen.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("attended".into()),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(chosen.permission_mode, "plan");
+        // No tier in the answer (a registered CLI, or nothing changed): what
+        // was asked stays as it was shown.
+        let mut untouched = asked;
+        untouched.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(untouched.permission_mode, "bypassPermissions");
+        let mut blank = untouched.clone();
+        blank.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some(String::new()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(blank.permission_mode, "bypassPermissions");
+    }
+
+    #[test]
+    fn switching_the_cli_drops_the_modes_written_for_the_other_one() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(5));
+        let asked = ChildSpawnRequest {
+            provider: "fixture-plain".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        let mut switched = asked.clone();
+        switched.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(switched.provider, "claude");
+        assert!(switched.permission_mode.is_empty());
+        assert!(switched.sandbox.is_empty());
+        assert!(switched.ask_for_approval.is_empty());
+        // The default mode picked after a switch still takes no sandbox along.
+        let mut defaulted = asked.clone();
+        defaulted.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "codex".into(),
+                permission_mode: Some("default".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(defaulted.permission_mode, "default");
+        assert!(defaulted.sandbox.is_empty());
+        assert!(defaulted.ask_for_approval.is_empty());
+        // A mode the person picks in the same answer is theirs.
+        let mut picked = asked.clone();
+        picked.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(picked.permission_mode, "plan");
+        // The same CLI keeps what was asked.
+        let mut same = asked;
+        same.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(same.permission_mode, "bypassPermissions");
     }
 
     #[test]

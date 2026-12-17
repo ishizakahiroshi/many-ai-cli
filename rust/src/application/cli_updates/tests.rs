@@ -96,6 +96,7 @@ impl CliVersionExecutor for Versions {
     }
 }
 struct Executor {
+    output: Mutex<Vec<u8>>,
     calls: Mutex<Vec<String>>,
     active: AtomicUsize,
     maximum: AtomicUsize,
@@ -105,6 +106,7 @@ struct Executor {
 impl Default for Executor {
     fn default() -> Self {
         Self {
+            output: Mutex::new(b"synthetic combined output".to_vec()),
             calls: Mutex::new(Vec::new()),
             active: AtomicUsize::new(0),
             maximum: AtomicUsize::new(0),
@@ -130,7 +132,7 @@ impl UpdateExecutor for Executor {
             self.entered.notify_one();
             let outcome = tokio::select! {_=cancel.cancelled()=>ExitOutcome::Cancelled,permit=self.gate.acquire()=>{permit.unwrap().forget();ExitOutcome::Exited{code:Some(0),signal:None}}};
             Ok(ProcessOutput {
-                stdout: b"synthetic combined output".to_vec(),
+                stdout: self.output.lock().unwrap().clone(),
                 stderr: Vec::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
@@ -726,6 +728,71 @@ fn native_updater_resolves_windows_shims_with_the_explicit_environment_and_keeps
     let direct = normalize_process(&plan, Platform::Unix, &Fs);
     assert_eq!(direct.executable, script);
     assert_eq!(direct.args, plan.args);
+}
+
+#[test]
+fn audit_c32_update_environment_drops_hub_and_ai_keys_but_keeps_proxy_and_registry_settings() {
+    let environment = [
+        "PATH=C:\\synthetic\\bin".to_owned(),
+        "HTTPS_PROXY=http://synthetic.example:3128".to_owned(),
+        "NPM_TOKEN=synthetic".to_owned(),
+        "GH_TOKEN=synthetic".to_owned(),
+        "MANY_AI_CLI_HUB_TOKEN=synthetic".to_owned(),
+        "many_ai_cli_auto=1".to_owned(),
+        "ANTHROPIC_API_KEY=synthetic".to_owned(),
+        "ARTIFACTORY_API_KEY=synthetic".to_owned(),
+        "openai_api_key=synthetic".to_owned(),
+        "CLAUDE_CODE_OAUTH_TOKEN=synthetic".to_owned(),
+        "HF_TOKEN=synthetic".to_owned(),
+    ];
+    let keys: Vec<_> = update_environment(&environment)
+        .keys()
+        .map(|k| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "ARTIFACTORY_API_KEY",
+            "GH_TOKEN",
+            "HTTPS_PROXY",
+            "NPM_TOKEN",
+            "PATH"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn audit_c32_update_log_is_masked_on_disk_and_when_read_back() {
+    let secret = "q7w9ze3rq7w9ze3rq7w9ze3rq7w9ze3r";
+    let fixture = Fixture::new(1);
+    *fixture.executor.output.lock().unwrap() = format!(
+        "proxy https://user:{secret}@proxy.example\nDB_PASS_PROD={secret}\n--password \"a b {secret}\"\n"
+    )
+    .into_bytes();
+    let id = fixture.create(vec!["fixture-00".into()], true);
+    fixture.executor.gate.add_permits(1);
+    fixture.owner.drain_effects().await;
+    let log = fixture.updates.log(&id, "fixture-00").unwrap();
+    assert!(
+        !log["content"].as_str().unwrap().contains(secret),
+        "{}",
+        log["content"]
+    );
+    let directory = fixture.directory.lock().unwrap().clone();
+    let file = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .unwrap();
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    assert!(!on_disk.contains(secret), "{on_disk}");
+    assert!(on_disk.contains("***"));
+    // A log written before masking existed is masked when it is read.
+    std::fs::write(&file, format!("old log NPM_AUTH_TOKEN={secret}\n")).unwrap();
+    let log = fixture.updates.log(&id, "fixture-00").unwrap();
+    let content = log["content"].as_str().unwrap();
+    assert!(!content.contains(secret), "{content}");
+    assert!(content.contains("***"));
 }
 
 #[test]

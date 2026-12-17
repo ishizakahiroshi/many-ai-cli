@@ -4,7 +4,7 @@ Many Iris向けの[実行契約](docs/manual_iris-execution-contract.md)は、�
 
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Rust](https://img.shields.io/badge/rust-1.90.0-blue)
+![Rust](https://img.shields.io/badge/rust-1.100.1-blue)
 
 https://github.com/user-attachments/assets/5b330094-9609-40ec-b059-c3dae964684f
 
@@ -90,7 +90,7 @@ Gemini CLI は意図的に対象外です。
 
 - **承認パネル統合**: Claude Code / Codex CLI / GitHub Copilot CLI / Cursor Agent CLI / Grok Build CLI / opencode の承認待ちをブラウザ上のアクションバーで処理
 - **複数質問の一括承認**: 1つの承認ブロック内の番号付き質問を選択し、まとめて PTY へ送信
-- **全部承認**: 机の前にいる間、選んだセッション（または全セッション）の承認の確認に、Hub が「1回だけ許可」を返す。カードの右クリックメニューか、設定 → 承認ボタン機能 →「全部承認（全セッション）」でオンにする。各 AI の確認を飛ばすモード（Claude の bypassPermissions など）と同じ働きで、各社は壊れても困らない環境での利用を勧めている。危険度が high の確認（`rm -rf`・強制 push・`sudo` など）は止まり、承認パネルに残る。危険度は画面に出ている文字で決めるため、中身を確かめられない確認では危ない操作を見逃すことがある。オンにできるのは、画面が開いているときの画面の操作だけで、セッションの中の AI が持つセッション用の資格はこの切り替えに届かない。ただしこの画面の証明は厳密な壁ではなく、Hub の token を持つ手元のプログラムなら作れる（その token は、もともとどのセッションにも文字を打てる）。開いている画面が 1 分なくなるか、Hub を起動し直すとオフになる。どこかで画面を開いたままにしていると（スマホなど）、席を離れてもオフにならない。「今後は聞かない」の選択肢は選ばない。ACP の provider（Antigravity）は対象外
+- **全部承認**: 机の前にいる間、選んだセッション（または全セッション）の承認の確認に、Hub が「1回だけ許可」を返す。カードの右クリックメニューか、設定 → 承認ボタン機能 →「全部承認（全セッション）」でオンにする。各 AI の確認を飛ばすモード（Claude の bypassPermissions など）と同じ働きで、各社は壊れても困らない環境での利用を勧めている。危険度が high の確認（`rm -rf`・強制 push・`sudo` など）は止まり、承認パネルに残る。Claude Code と Codex では、CLI 自身の記録（transcript）に答えを待つ呼び出しがあるときだけ返し、画面にだけ出ている確認（番号の並び、起動時のフォルダの信頼など）は人が答えるまで待つ。危険度は画面に出ている文字で決めるため、中身を確かめられない確認では危ない操作を見逃すことがある。オンにできるのは、画面が開いているときの画面の操作だけで、セッションの中の AI が持つセッション用の資格はこの切り替えに届かない。ただしこの画面の証明は厳密な壁ではなく、Hub の token を持つ手元のプログラムなら作れる（その token は、もともとどのセッションにも文字を打てる）。開いている画面が 1 分なくなるか、Hub を起動し直すとオフになる。どこかで画面を開いたままにしていると（スマホなど）、席を離れてもオフにならない。「今後は聞かない」の選択肢は選ばない。ACP の provider（Antigravity）は対象外
 - **リアルタイム PTY 表示**: xterm.js + WebSocket で CLI 出力を表示
 - **チャット / マルチペイン表示**: 会話ログを吹き出し形式で読み、検索・フィルタし、マルチのペインでライブターミナルと並べて表示
 - **マルチタブ**: 複数の実行中セッションをグリッドで同時監視
@@ -129,7 +129,7 @@ Claude Code と Codex の子では、spawn 確認ダイアログに **「この�
 
 指揮者は `many-ai-cli orchestrate close --role <role> [--id <child session id>]` で、自分の子だけを作業中でも閉じられます（`--id` を省略すると、そのロールの最新の子を閉じます）。ダッシュボードの ✕ と同じ経路で子の枠を解放し、指揮者が閉じたことと閉じる前の状態を board に記録します。
 
-子の権限は 3 段あり、起動要求の `permission_preset`（および spawn 確認ダイアログ）で選びます。`attended` は Hub が何も足さないので、子の承認プロンプトは Hub の承認パネルへ来てあなたが答えます。`bounded` は聞きませんが、許可した操作しか通しません（Claude は `--permission-mode dontAsk` + `--allowedTools`、Codex は `--ask-for-approval never --sandbox workspace-write`、Copilot は `--allow-tool` の列挙（Copilot には自動拒否が無いので、列挙外の tool は従来どおり確認プロンプトになり、それは承認パネルへ届きます））。`full` は全許可です。許可の一覧だけでは、許可したコマンドが中で動かすもの（子が書き換えたテストや package の script、Git の hook）までは縛れないため、`bounded` の内蔵許可一覧は、子のコマンドが sandbox の中で動くかどうかで変わります。macOS・Linux・WSL2 では、`bounded` の Claude の子はシェルのコマンドを Claude Code の sandbox の中で動かします。コマンドが書けるのは子の作業フォルダの中だけで、ネットワークにも出られません。Go のビルドはそのセッション専用のビルドキャッシュを使います。一覧は、読み取り・編集・`go test` / `go vet` / `gofmt` / `bun run check`・`git status` / `git diff` / `git log` / `git add` / `git commit` です。Claude Code は repo 側の sandbox の一覧をセッションの一覧に足し合わせるため、作業フォルダから Git の root までにある `.claude/settings.json` か `.claude/settings.local.json` が sandbox を広げている（`sandbox.excludedCommands`、または `sandbox.filesystem`・`sandbox.network` の `allow…` の項目がある）ときは、`bounded` の Claude の子を起動せず、理由を出します。別の段を選ぶか、その設定を外してください。Linux と WSL2 の sandbox には bubblewrap と socat が要り、無ければ Claude Code は sandbox なしで動かさずに子の起動を断ります。ネットワークや作業フォルダの外のキャッシュを使うテストは、sandbox の中では失敗します。sandbox の無い環境（ネイティブの Windows の Claude と、Copilot）では、一覧は読み取り・編集・`git add` / `git commit` だけになり、子の Git のコマンドは repo の hook を動かしません。Claude は `git status` / `git diff` / `git log` の読み取りだけの形は今までどおり動かせ、Copilot はそれ以外を承認パネルで聞きます。どの環境でも、Claude のファイルの道具（Write・Edit）は作業フォルダの中だけに書きます。`git push` / `git reset` / `git clean` / `rm` は意図的に入れていません（`orchestration.bounded_allowed_tools` に provider ごとの一覧を書けば内蔵の一覧の代わりになります。一覧が空でなければ、Claude には sandbox とファイルの道具の制限がそのまま付きます）。無人の子（指揮者の `orchestrate spawn` と relay の子）は、要求に段の指定が無ければ `orchestration.child_permission_default` に従います。この既定は今のところ `full` で、`bounded` にすると無人の子が範囲を限った段で動きます。Grok・Cursor Agent・OpenCode には範囲を限って無人で動かす設定が無いため（OpenCode の無人の動かし方 `--auto` は、deny 規則に無いコマンドを何でも動かします）、`bounded` を選んでも全許可で起動し、確認ダイアログにその旨が出ます。
+子の権限は 3 段あり、起動要求の `permission_preset`（および spawn 確認ダイアログ）で選びます。`attended` は Hub が何も足さないので、子の承認プロンプトは Hub の承認パネルへ来てあなたが答えます。`bounded` は聞きませんが、許可した操作しか通しません（Claude は `--permission-mode dontAsk` + `--allowedTools`、Codex は `--ask-for-approval never --sandbox workspace-write`、Copilot は `--allow-tool` の列挙（Copilot には自動拒否が無いので、列挙外の tool は従来どおり確認プロンプトになり、それは承認パネルへ届きます））。`full` は全許可です。許可の一覧だけでは、許可したコマンドが中で動かすもの（子が書き換えたテストや package の script、Git の hook）までは縛れないため、`bounded` の内蔵許可一覧は、子のコマンドが sandbox の中で動くかどうかで変わります。macOS・Linux・WSL2 では、`bounded` の Claude の子はシェルのコマンドを Claude Code の sandbox の中で動かします。コマンドが書けるのは子の作業フォルダの中だけで、ネットワークにも出られません。Go のビルドはそのセッション専用のビルドキャッシュを使います。一覧は、読み取り・編集・`go test` / `go vet` / `gofmt` / `bun run check`・`git status` / `git diff` / `git log` / `git add` / `git commit -m` です（コミットのメッセージはコマンドラインの `-m` か `-am` だけで渡し、`git add` / `git commit` に `--pathspec-from-file` は使えません）。Claude Code は repo 側の sandbox の一覧をセッションの一覧に足し合わせるため、作業フォルダから Git の root までにある `.claude/settings.json` か `.claude/settings.local.json` が sandbox を広げている（`sandbox.excludedCommands`、または `sandbox.filesystem`・`sandbox.network` の `allow…` の項目がある）ときは、`bounded` の Claude の子を起動せず、理由を出します。別の段を選ぶか、その設定を外してください。Linux と WSL2 の sandbox には bubblewrap と socat が要り、無ければ Claude Code は sandbox なしで動かさずに子の起動を断ります。ネットワークや作業フォルダの外のキャッシュを使うテストは、sandbox の中では失敗します。sandbox の無い環境（ネイティブの Windows の Claude と、Copilot）では、一覧は読み取りと編集だけになり（Claude には `git add` / `git commit -m` も残ります。Copilot は `git add` と `git commit` を毎回承認パネルで聞きます）、子の Git のコマンドは repo の hook を動かしません。Claude は `git status` / `git diff` / `git log` の読み取りだけの形は今までどおり動かせ、Copilot はそれ以外を承認パネルで聞きます。どの環境でも、Claude のファイルの道具（Write・Edit）は作業フォルダの中だけに書きます。`bounded` の Codex の子は、作業フォルダの外のファイル（Hub の置き場を含む）を読めます。sandbox がネットワークを止めるので、読んだ値で Hub に問い合わせることはできません。`git push` / `git reset` / `git clean` / `rm` は意図的に入れていません（`orchestration.bounded_allowed_tools` に provider ごとの一覧を書けば内蔵の一覧の代わりになります。一覧が空でなければ、Claude には sandbox とファイルの道具の制限がそのまま付きます）。無人の子（指揮者の `orchestrate spawn` と relay の子）は、要求に段の指定が無ければ `orchestration.child_permission_default` に従います。この既定は今のところ `full` で、`bounded` にすると無人の子が範囲を限った段で動きます。Grok・Cursor Agent・OpenCode には範囲を限って無人で動かす設定が無いため（OpenCode の無人の動かし方 `--auto` は、deny 規則に無いコマンドを何でも動かします）、`bounded` を選んでも全許可で起動し、確認ダイアログにその旨が出ます。
 
 セッションは端末を持たずに動かすこともできます。`execution_mode` は `interactive`（PTY 上で CLI の TUI を起動する＝既定）、`headless`（CLI 自身の非対話モード。`claude -p` / `grok -p` / `cursor-agent -p` / `opencode run` / `copilot -p` / `command-code -p`）、`auto`（誰も見ていない起動で、その CLI が対応していれば headless、そうでなければ対話）の 3 つです。headless のセッションは最初の指示を起動時に受け取り、入力欄を持たず（CLI が起動直後に stdin を閉じるため）、プロセスの終了で完了します（終了コード 0 が完了、それ以外は失敗）。`claude-stream-json` の形式（同梱の Claude の定義）では、最後の result が失敗を報告した実行も、終了コード 0 でも失敗として扱います。止めるときはカードを閉じます（プロセスツリーごと終了します）。**非対話モードを持たない CLI へ `headless` を明示した起動はエラー**で、黙って対話へ倒して「誰も打たないまま待ち続けるセッション」を作ることはしません。**Codex は対象外です**（`codex exec` は無人の Codex の子に必ず付く承認フラグを受け付けないため、定義を書いても必ず起動に失敗します）。print モードを持つ他の CLI は、ビルドし直さずに、`many-ai-cli provider add` の `--headless-arg` で登録するか、`config.yaml` の `custom_providers:` に `headless:` を書くだけで無人の worker にできます（[独自の AI CLI を足す](#独自の-ai-cli-を足す上級者向け)参照）。
 
@@ -147,7 +147,9 @@ custom_providers:
 
 子は画面からも立てられます。AI セッションのカードにある 🌱 ボタンで派生ダイアログが開くので、種別に「子」を選び、役割・CLI・subscription profile・モデル・effort・実行モード・権限の段を選んで、最初の指示を直してから起動します。この経路で立てた子には**確認ダイアログが出ません**（ボタンを押したことがそのまま承認です）。権限は `attended` なので、子の承認プロンプトは自分で立てた普通のセッションと同じく Hub の承認パネルへ来ます。深さと本数の上限は指揮者からの spawn とまったく同じに効きます。ダイアログにはその子が実際に持つ権限が出るので、CLI や段を切り替えると何が変わるかを起動前に読めます。**「この役割では次回もこの段を使う」**にチェックを入れると、選んだ段がその役割に記憶されます。次に同じ役割を選んだときは派生ダイアログがその段で開き、AI がその役割の子を要求したときは確認ダイアログがその段で開きます。記憶を書けるのはこのチェックボックスだけで（AI の spawn 要求からは書けません）、外せばその役割の記憶は消えます。同じダイアログのもう 1 つの種別「引き継ぎ」は[セッション引き継ぎ記録（handoff）](#セッション引き継ぎ記録handoff)節にあります。
 
-既知の制約: 意図的に軽量な仕組みです。board の変更は 2 秒ポーリングで検知され、通知は `orchestration.board_notify_mode` に従います（既定はバッジのみの `soft-notify`、セッションが空くまで待たせるのは `queue-until-idle`、即時 Enter 付き inject は `interrupt`）。子セッションは自走のため既定で全許可バイパスします（`orchestration.child_full_bypass`、既定 `true`）。具体的には codex の子が `--sandbox danger-full-access --ask-for-approval never` で、それ以外は各 CLI の全許可指定に変換されて起動します。指揮者からの spawn は人間の確認を待ちます（`orchestration.spawn_confirm_mode`、既定 `on`）が、relay の子は設計上この確認を通りません。`child_full_bypass` を `false` にすると高リスク権限の自動確認は避けられますが、relay の子は答える人のいない承認プロンプトで止まります。完了判定は子が `## DONE <role> session=<child_id>` を書き込むことに依存し、job DAG・retry キュー・自動 merge はありません。
+既知の制約: 意図的に軽量な仕組みです。board の変更は 2 秒ポーリングで検知され、通知は `orchestration.board_notify_mode` に従います（既定はバッジのみの `soft-notify`、セッションが空くまで待たせるのは `queue-until-idle`、即時 Enter 付き inject は `interrupt`）。子セッションは自走のため既定で全許可バイパスします（`orchestration.child_full_bypass`、既定 `true`）。具体的には codex の子が `--sandbox danger-full-access --ask-for-approval never` で、それ以外は各 CLI の全許可指定に変換されて起動します。指揮者からの spawn は人間の確認を待ちます（`orchestration.spawn_confirm_mode`、既定 `on`）が、relay の子は、承認した relay の中ではこの確認を通りません（下の relay の節）。`child_full_bypass` を `false` にすると高リスク権限の自動確認は避けられますが、relay の子は答える人のいない承認プロンプトで止まります。完了判定は子が `## DONE <role> session=<child_id>` を書き込むことに依存し、job DAG・retry キュー・自動 merge はありません。
+
+spawn の確認には、子が動く場所が出ます（新しい worktree とその元のリポジトリ、またはフォルダのままとその理由（worktree を切っている・Git のリポジトリでない・同じ木を求められた））。指揮者は `--cwd` で自分のフォルダの外を求められます。確認には要求が実際に指すフォルダが出て、承認すればそこで起動するので、home で動く指揮者もプロジェクトのフォルダに子を作れます。承認しても、資格や道具の設定のフォルダ（`.ssh`・`.claude`・`.aws`・ブラウザのプロファイル・gcloud など）とその上のフォルダ、home そのもの、ドライブの直下、ネットワークやデバイスのパス、home やドライブの直下にあるリポジトリからの worktree は断ります。確認を出さない設定では、子は親のフォルダの中だけで動きます。全許可・bypass・headless の子の承認は、token で開いた画面からしかできません（[セキュリティ](#セキュリティ)）。それ以外では確認が待ったままになります。
 
 ### Orchestration relay loop
 
@@ -158,6 +160,8 @@ relay loop は 1 つの plan を implementation → review → fix の順で、C
 - 指揮者 CLI: `many-ai-cli orchestrate relay --plan docs/local/plan_example.md`（role mapping が無いときは `--impl provider[/model][@effort]` と `--review provider[/model][@effort]` を渡す。`--strong provider[/model][@effort]` は任意）。`@effort` は子の思考の深さで省略可。`--execution-mode` と `--permission`（権限の段）は全 role 共通で 1 つ。子 1 つだけを起こす `many-ai-cli orchestrate spawn` には `--effort` / `--execution-mode` / `--permission` がある。受理値は `--help` が正典。画面なしの Claude の子の払い方はプランのログインが既定で、`--billing-mode api-key --billing-profile <id> --max-budget-usd <金額>` を付けたその 1 回だけ API キーの課金を求められる。API キーの課金は、本人だけが読める `~/.many-ai-cli/headless-billing.json` に利用者が設定を作ったときだけ使える。設定ごとに、取り出し方（「キーを取り出すいつものコマンド」）と、1 回の実行で使ってよい金額の上限（`max_budget_usd`。必須）を書く。Hub はそのコマンドを実行せず、キーも保存しない。実行ごとの金額は 0 より大きく、その上限以下でなければならず、Claude Code に `--max-budget-usd` として渡すので、CLI がその金額で止める（CLI の見込みで止めるため、少し超えることがある）。この求めは確認の設定にかかわらず、必ず起動確認の画面で承認を待ち、承認には画面の操作の証明（署名付きの cookie と同じ画面からの送信であることを示すヘッダー）が要る。Hub token だけの承認は断る。ただしこの証明は厳密な壁ではなく、Hub token を持つ手元のプログラムなら同じ証明を作れるので、使う金額を限るのは、利用者が書いた設定があるときだけキーの課金ができることと、そこに書いた上限である。この上限は 1 回の実行ごとの金額で、合計の金額ではない。Hub token を持つプログラムは、上限までの実行を何度でも起動できる。プランのログインの実行（環境と利用者自身の Claude の設定の `env` から決まる `ANTHROPIC_BASE_URL` が、無いか空のもの）は API キーを使わない。環境に空でない `ANTHROPIC_API_KEY` があればその実行の環境から外し、その実行だけの `--settings` で毎回 `apiKeyHelper` と `env.ANTHROPIC_API_KEY` を空にするので、利用者やプロジェクトの Claude の設定にあるキーは使われない（利用者の設定ファイルは書き換えない。管理ポリシーの設定は `--settings` より強く、打ち消せない）。プランにログインせず API キーだけで画面なしの子を使っていた人は、プランにログインするか、設定を作って実行ごとに API キーの課金を承認する。relay の子は API キーの課金を使えない。その実行の引数に別の `--settings` が既にあるプランのログインの実行は、起動前に止まり、カードに理由が出る。環境、続いて利用者自身の Claude の設定（`CLAUDE_CONFIG_DIR` か `~/.claude` の `settings.json`、その次に `settings.local.json`。後から書いた空の値も上書きとして数える）の順に見て、最後に空でない `ANTHROPIC_BASE_URL` が残る実行（ローカルのモデルへの経路や利用者自身のゲートウェイ）は、キーも設定も今までどおり。読めない利用者の設定は、ゲートウェイが無いものとして扱う。プロジェクトの `.claude/settings.json`・`.claude/settings.local.json` にだけ書いたゲートウェイは数えない（リポジトリにはだれでも書けるため）ので、その実行のキーは外れる。ゲートウェイは環境か利用者自身の Claude の設定に書く。
 - `orchestrate` のサブコマンドは `spawn` / `send` / `close` / `relay` の 4 つ。名前を間違えると使える名前を並べて返す。
 - Hub UI: 指揮者セッションカードまたは orchestration dashboard の relay dialog を開く。役割表で CLI・モデル・subscription profile・権限の段を役割ごとに選べ、次の relay まで記憶される。
+
+指揮者が `orchestrate relay` で始める relay は、始める前に 1 回確認が出ます。確認には役割ごとの CLI・権限の段・フォルダが並び、全許可には危険の印が付きます。拒否するか、10 分答えなければ何も始まらず、看板のカードと枠は元に戻ります。承認したあとは、承認した範囲の中で、子が確認なしで起動します。Hub を起動し直したあとに再開するときは、もう一度確認が出ます。Hub UI から始める relay は聞きません。
 
 既定では専用 git worktree を作り、branch `many-ai-cli/relay/<orchestration_id>` で動かします。各 C の commit はその branch に積まれます。Hub は自動 merge しないので、branch を確認してから利用者の branch へ自分で merge してください。1 つの親から複数 relay を走らせられますが、自動生成の上限 `orchestration.max_children_per_parent` が適用されます（初期値10、通常の relay なら5本分。設定画面で1〜256に変更可能）。個別に人が承認した子や画面から直接起動した子は、自動生成の上限や全体セッション枠とは独立して、親ごとに256まで起動できます。枠には開いたままの子（完了済みで未終了の子を含む）と起動予約を数えます。ただし、画面なし（headless）で完了した子は、最後の進みを見せるためにカードを残しますが、プロセスは終わっているので枠には数えません（失敗・切断で終わった headless の子は、閉じるまで数えます）。既存の保存済み設定値は維持します。2 本の relay が同じファイルを編集した場合、その競合は merge 時に解決します。
 
@@ -211,7 +215,7 @@ relay の役割も headless で回せます。この経路は「1 指示 = 1 プ
 
 **新しいプロフィールに引き継ぐ設定**　Claude・Codex・Grok は既定の設定ファイルから対応する項目だけを引き継ぎます。ルールファイル、スキル、コマンド、プロンプトは後述の方法で共有します。
 
-- **名前と値を確認できる設定だけを同期します。** 対応モデルの選択、Claude のテーマ、Codex の承認方針などが対象です。MCP サーバー、HTTP ヘッダー、環境変数、鍵を取得するコマンド、独自フック、信頼するフォルダはプロフィールごとに設定してください。旧版では、これらに直書きした鍵も複製される場合がありました。既存プロフィールは個別に確認し、意図しないアカウントと共有された鍵は発行元で更新してください。
+- **名前と値を確認できる設定だけを同期します。** 対応モデルの選択、Claude のテーマと返答の言語、Codex の承認方針などが対象です。返答の言語（`language`）は、`Japanese` や `pt-BR` のような短い言語名のときだけ引き継ぎます。MCP サーバー、HTTP ヘッダー、環境変数、鍵を取得するコマンド、独自フック、信頼するフォルダはプロフィールごとに設定してください。旧版では、これらに直書きした鍵も複製される場合がありました。既存プロフィールは個別に確認し、意図しないアカウントと共有された鍵は発行元で更新してください。
 - 設定ファイルは値を解析してから同期します。既定ファイルに書いたコメントは同期の対象外です。
 - 既定の権限制限、サンドボックス設定、環境変数の指定などは自動では引き継ぎません。足りないプロフィールは「安全設定が未設定」と表示し、**普段の設定から写す**を押すと、写す項目の名前（値は出しません）を確認してから写します。揃うまでセッションは起動しません。**ログイン**はこの確認の対象外です。あとから既定側を変えた場合も同じ表示になり、同じボタンで合わせ直せます。`settings_sync: false` の場合も、起動前にこの確認が入ります。
 - `~/.many-ai-cli/config.yaml` の `settings_sync: false` は、初回だけ同じ基準で設定を取り込み、以後の同期を止めます。`profile_owned_keys` は対応項目をプロフィール側で管理する指定、`default_wins_keys` は対応項目を既定側に合わせる指定です。どちらも同期できる項目の範囲内で効きます。画面でプロフィールを編集しても、これらの手書き設定は保持されます。
@@ -235,7 +239,11 @@ relay の役割も headless で回せます。この経路は「1 指示 = 1 プ
 - 書き込み先は `~/.many-ai-cli/subscriptions/` の中だけで、あなたの `~/.claude` / `~/.codex` / `~/.grok` は読むだけです。`many-ai-cli uninstall` で全部消えます。例外は子セッションのフォルダの信頼だけです（[軽量オーケストレーション](#軽量オーケストレーション)）。「このフォルダを 〈CLI 名〉 の信頼済みとして登録する」にチェックを入れて子を承認すると、その CLI 自身の設定ファイル（既定のログインなら `~/.claude.json` か `~/.codex/config.toml`、profile ならその profile 側のファイル）に 1 項目書きます。既定のログインのファイルに書いた項目は `many-ai-cli uninstall` では消えません（書き込みの途中で止まって `.claude.json` の隣に残った一時ファイルは、Hub の次の起動で回収します）
 - 上記の設定ファイル以外は、あとから既定側を変えた分を自動では追いません。`many-ai-cli doctor` が「既定にあって profile に無いもの」を教え、同期する設定ファイルについては既定と食い違う鍵の名前を教えます（値は出しません）
 
-**ブラウザ連携も設定ディレクトリに付いてきます**: Claude in Chrome は有効化の状態を設定ディレクトリの中に持ちます。この「既定で有効にするか」の設定は上記の持ち込みの対象なので新しい profile にも引き継がれますが、実際にブラウザと繋がるかは別の話です。有効化のときに書かれる native messaging host の登録は Windows ユーザー単位で 1 枠しかなく、Chrome の全ブラウザプロファイルと Edge がそれを共有します。そのため最後に有効化した設定ディレクトリだけがブラウザと繋がり、別の profile で有効化すると枠が増えるのではなく移動します。加えて、ブラウザ拡張がセッションと同じ Claude アカウントでログインしている必要があります。結果として、ブラウザを持てる設定ディレクトリは同時に 1 つだけで、2 アカウントの並行利用はできません。`many-ai-cli` は環境変数を設定するだけで、これらの状態を読み書きしません。
+**ブラウザ連携も設定ディレクトリに付いてきます**: Claude in Chrome は有効化の状態を設定ディレクトリの中に持ちます。この「既定で有効にするか」の設定は上記の持ち込みの対象なので新しい profile にも引き継がれますが、実際にブラウザと繋がるかは別の話です。有効化のときに書かれる native messaging host の登録は Windows ユーザー単位で 1 枠しかなく、Chrome の全ブラウザプロファイルと Edge がそれを共有します。そのため最後に有効化した設定ディレクトリだけがブラウザと繋がり、別の profile で有効化すると枠が増えるのではなく移動します。加えて、ブラウザ拡張がセッションと同じ Claude アカウントでログインしている必要があります。結果として、ブラウザを持てる設定ディレクトリは同時に 1 つだけで、2 アカウントの並行利用はできません。Hub は登録先を読み取って照合します。登録の変更は Claude Code が行います。
+
+**切り替え後に Chrome が使えないとき** は、同じ profile の端末で `/chrome` を開き、拡張のアカウントと接続状態を確認してください。Windows・macOS・Linux の Chrome の登録先が違う、見つからない、または判定できない場合、Hub はセッションに案内を表示します。`many-ai-cli doctor` でも確認できます。登録先の一致だけでは接続を保証できません。
+
+会話 ID が分かる待機中のセッションでは「Chrome 付きで開き直す」を押すと、同じ profile と作業フォルダで会話の続きを開きます。元のセッションは残り、以後の履歴は分かれます。ボタンが出ない場合や同じ履歴に追記したい場合は、作業を終えて元の Claude Code を終了し、同じ設定ディレクトリと作業フォルダで `claude --chrome --resume` を実行して会話を選びます。別の profile の連携が切り替わる場合があります。拡張が見つからなければ Chrome を再起動し、`/chrome` で再接続してください。
 
 `XDG_DATA_HOME`（OpenCode 2 では `XDG_CONFIG_HOME`・`XDG_STATE_HOME` も）は opencode 専用ではなく汎用の変数なので、**そのセッションの中で**エージェントが実行する他の XDG 対応ツールも profile ディレクトリ配下を読み書きします。利用者のシェルには影響しません。opencode に専用の変数ができたら、そちらへ切り替えます。
 
@@ -260,7 +268,7 @@ many-ai-cli provider test my-agent
 many-ai-cli provider remove my-agent
 ```
 
-`--id` は小文字・数字・`.`・`-`・`_`（同梱の id と `shell` は不可）、`--command` は PATH 上の実行ファイルか絶対パスです（CLI のホームを切り替える小さなラッパースクリプトなどを指定できます）。`--arg` は対話起動の引数（繰り返し可）、`--headless-arg` は非対話モードの引数、`--approval-option` はその CLI が承認プロンプトに出す選択肢の文言を表示のとおりに書いたものです（繰り返し可）。`--definition <ファイル>` は JSON の定義を丸ごと登録します（AI が調べた内容をまとめて渡すにはこれが一番楽です）。`--model`・`--letter`・`--color`・`--usage-url`・`--slash-source`・`--permission-mode <名前>=<引数>,...` でよく使う項目を 1 つずつ指定することもできます。`provider test` は headless を 1 回動かして終了コード・所要秒数・出力の先頭を表示し、続けてその CLI の「できること」を **使える** / **未設定で使えない**（宣言がない。理由に足すものが書かれます）/ **未対応**（下記）に分けて並べます。試せるものは実際に試します（スラッシュコマンドの取得元が読めるか、宣言した会話フォルダがあるか、モデル一覧のコマンドが動くか）。many-ai-cli のセッションの中では、これらのコマンドを持つ実行ファイルは環境変数 `MANY_AI_CLI_BIN` が指すものです。PATH 上に別途入れた古い `many-ai-cli`（たとえば npm の 0.9.x）には `provider add` / `list` / `remove` / `test` がありません。
+`--id` は小文字・数字・`.`・`-`・`_`（同梱の id と `shell`・`common`・`declarations`・`confirmations` は不可。この決まりの前に `confirmations` で登録したものは動きますが、画面からは読み直せません）、`--command` は PATH 上の実行ファイルか絶対パスです（CLI のホームを切り替える小さなラッパースクリプトなどを指定できます）。`--arg` は対話起動の引数（繰り返し可）、`--headless-arg` は非対話モードの引数、`--approval-option` はその CLI が承認プロンプトに出す選択肢の文言を表示のとおりに書いたものです（繰り返し可）。`--definition <ファイル>` は JSON の定義を丸ごと登録します（AI が調べた内容をまとめて渡すにはこれが一番楽です）。`--model`・`--letter`・`--color`・`--usage-url`・`--slash-source`・`--permission-mode <名前>=<引数>,...` でよく使う項目を 1 つずつ指定することもできます。`provider test` は headless を 1 回動かして終了コード・所要秒数・出力の先頭を表示し、続けてその CLI の「できること」を **使える** / **未設定で使えない**（宣言がない。理由に足すものが書かれます）/ **未対応**（下記）に分けて並べます。試せるものは実際に試します（スラッシュコマンドの取得元が読めるか、宣言した会話フォルダがあるか、モデル一覧のコマンドが動くか）。many-ai-cli のセッションの中では、これらのコマンドを持つ実行ファイルは環境変数 `MANY_AI_CLI_BIN` が指すものです。PATH 上に別途入れた古い `many-ai-cli`（たとえば npm の 0.9.x）には `provider add` / `list` / `remove` / `test` がありません。
 
 登録した CLI でできること:
 
@@ -268,7 +276,7 @@ many-ai-cli provider remove my-agent
 - **+ 新しいセッション** から、新しいセッションとして起動できます（同梱の CLI と同じく PTY 経由）。
 - `many-ai-cli orchestrate spawn --provider <id>` の子や relay の役割に使えます。headless の子には headless の定義（`--headless-arg` / `--headless-format` / `--prompt-via` のどれか）が要ります。登録した子には同梱の CLI 向けの権限の段やサブスクリプションの扱いは付かず、子の確認ダイアログは表示名を出して権限・モデルの欄を隠します。
 - 承認の検出は同梱の CLI と同じ仕組みです。Yes/No/Allow/Deny などの一般的な文言は登録した全 CLI で検出し、`--approval-option` でその CLI 固有の文言を足せます。
-- Hub が動いていれば `provider add` / `remove` は Hub 経由で行われます。Hub が定義を検査し、控えを残し、読み直し、開いている全ての画面へ知らせるので、画面を再読み込みしなくても新しいセッションの一覧が更新されます。ほかの開いている画面には「<名前> を足しました（command: ...）」と**取り消す**ボタンが出ます（足した画面自身には出ません）。Hub が動いていなければ定義ファイルを直接書き、Hub は次の起動で読みます。
+- Hub が動いていれば `provider add` / `remove` は Hub 経由で行われ、画面での承認を 120 秒まで待ちます。画面には変わる中身（id・実行しうるコマンド・引数・環境変数）が出て、自動許可の引数や許可モードには危険の印が付き、見えない制御文字は `U+XXXX` の形で出ます。拒否するか、時間内に答えなければ何も変わりません。確認待ちは 8 件までです。承認すると、Hub が定義を検査し、控えを残し、読み直し、開いている全ての画面へ知らせるので、画面を再読み込みしなくても新しいセッションの一覧が更新されます。ほかの開いている画面には「<名前> を足しました（command: ...）」と**取り消す**ボタンが出ます（足した画面自身には出ません）。Hub が動いていなければ定義ファイルを直接書き、Hub は次の起動で読みます。
 - `provider remove` が消せるのは `provider add` か画面で登録した CLI だけです（同梱のものと `config.yaml` に書いたものは消せません）。削除前の控え（`before-delete`）は版の履歴に残ります（`many-ai-cli provider backup list <id>`）が、削除した CLI をそこから復元することには対応していません。戻したいときは `provider add` で入れ直します。
 
 **登録した CLI で未対応のもの。** 残量の表示とサブエージェントの木の 2 つは各社専用の処理が要るため、定義では足せず「未対応」と表示します。契約（サブスクリプション）の切り替えは、その CLI の設定フォルダの環境変数を入れれば使えます（[1 つの CLI に複数のサブスクリプション](#1-つの-cli-に複数のサブスクリプション)）。ACP（端末ではなく CLI 自身の通信方式）で動く CLI は人が直接操作するものとして扱い、自動の経路（子・リレー・定期実行・看板など）はすべて断ります。
@@ -327,7 +335,7 @@ Antigravity の公式の CLI `agy` は、ACP ではなく、Claude Code や Code
 
 | 項目 | 要件 |
 |---|---|
-| Rust | 1.90.0、Cargo を含む（ソースビルド時。`rust/rust-toolchain.toml` で固定） |
+| Rust | 1.100.1、Cargo を含む（ソースビルド時。`rust/rust-toolchain.toml` で固定） |
 | Bun | 1.4.5（Cargo より先に Web UI を生成・検査する） |
 | Go | 任意。1.26.8（固定した Go を前提とする過去の互換性テストと fixture 用ツールだけで使う）。many-ai-cli のビルドにも実行にも不要。`go/` に凍結した Go アプリはビルドしない |
 | OS | Windows 10/11、macOS、Linux |
@@ -952,9 +960,9 @@ Hub 自体はどこでも `47777` のままで構いません。変えるのは�
 
 入力欄の定型指示ボタンから、**同じ Hub に接続した** PC とスマホで保存済みの指示を使えます。一覧を開いたときや画面へ戻ったときに更新を取得します。編集中の内容を保持し、別端末の変更と競合した場合は、どちらの一覧を残すかを明示的に選びます。
 
-サイドバーまたはスマホのホームから **ルーティン** を開き、指示・作業フォルダー・利用する AI を保存します。内容を確認して **今すぐ実行** すると、既存の権限設定で新規セッションが起動します。履歴にはその回の指示と受信した結果が残り、有効にした完了通知からも同じ実行回へ戻れます。「終了」は終了信号を受け取った意味で、依頼の全項目の成功を保証する表示ではありません。結果が届かない場合はセッションを開いて確認できます。結果本文の保存上限は 1 回あたり 256 KiB です。
+サイドバーまたはスマホのホームから **ルーティン** を開き、指示・作業フォルダー・利用する AI を保存します。内容を確認して **今すぐ実行** すると、既存の権限設定で新規セッションが起動します。履歴にはその回の指示と受信した結果が残り、有効にした完了通知からも同じ実行回へ戻れます。「終了」は終了信号を受け取った意味で、依頼の全項目の成功を保証する表示ではありません。結果が届かない場合はセッションを開いて確認できます。結果本文の保存上限は 1 回あたり 256 KiB です。Claude Code と Codex では、終了信号を端末の文字ではなく CLI の記録（transcript）から取ります。Claude Code で `/clear`・`/new`・`/resume` をしたあとは、Hub が新しい記録を知るまで端末の信号も数えます。Claude Code のステータスバーを出していればすぐ元に戻り、出していなければその会話の間はそのままです。
 
-毎日・平日の予定は選んだタイムゾーンで動き、Hub とホスト PC の稼働が必要です。停止中に過ぎた予定はスキップし、同じルーティンの実行中は重複起動しません。スマホがオフラインの間は実行できないため、再接続後に操作を再試行してください。Push は従来どおり明示的な有効化と対応ブラウザが必要です。共用範囲は同じ Hub 内で、別の Hub とは同期しません。
+毎日・平日の予定は選んだタイムゾーンで動き、Hub とホスト PC の稼働が必要です。停止中に過ぎた予定はスキップし、同じルーティンの実行中は重複起動しません。スマホがオフラインの間は実行できないため、再接続後に操作を再試行してください。Push は従来どおり明示的な有効化と対応ブラウザが必要です。共用範囲は同じ Hub 内で、別の Hub とは同期しません。タイムゾーンの規則は Hub に同梱した IANA のデータベース（2026f）を使い、どの OS でも同じです。名前は一覧のとおりの綴り（`Asia/Tokyo` など）で書きます。
 
 #### 接続について
 
@@ -1516,10 +1524,10 @@ Claude Code はこの設定に一度も触れていない場合、**端末幅が
 
 - Hub の HTTP / WebSocket サーバは `127.0.0.1` のみにバインドし、外部ホストから直接アクセスすることはできません
 - ランダムトークンを起動時に生成し、URL に付与します（`?token=xxx`）
-- token なしアクセスは明示的な opt-in です。SSH ローカルフォワードやユーザー専用 WireGuard/Docker gateway など、入口が別の私設経路で保護されている場合だけ `hub.allow_loopback_without_token: true`、`hub.trusted_networks: ["172.19.0.1/32"]`、`hub.allowed_hosts: ["10.8.0.1"]` のように狭く設定してください。公開 bind、リバースプロキシ、共有 shell ホスト、`0.0.0.0/0` のような広い CIDR では使わないでください。`/24`（IPv6 は `/64`）より広い CIDR は設定エラーになります。tailnet 全体のような広い私設範囲から届かせたい場合は `hub.trusted_networks` ではなく `hub.allowed_hosts` + token（+ 任意 PIN）を使ってください。 <!-- secrets-scan: allow 172.19.0.1 secrets-scan: allow 10.8.0.1 -->
-- **Tailscale の網の中の自分の端末から、token なしでサインインする（Linux、opt-in）。** `tailscale serve` で Hub を網の中だけの HTTPS に出しているとき、`hub.tailscale_logins: ["you@example.com"]` に自分の Tailscale のログイン名を書くと、そのアカウントの端末のブラウザは住所を開くだけでサインインできます（token を住所に付けないので、ブラウザの履歴に残りません）。Hub が信じるのは、Hub への接続を root（`tailscaled`）が開いたこと・HTTPS で届いたこと・Funnel を通っていないこと・`tailscale serve` が付けた `Tailscale-User-Login` が一覧と一致すること、が全部そろったときだけです。同じ機械のほかの OS の利用者が同じ見出しを付けても通りません。タグを付けた端末・Funnel・一覧に無いアカウントは、今までどおり token が要ります。PIN を設定していれば、そのあと PIN も聞かれます。Linux 以外では使えません（token が要るままです）。
+- token なしアクセスは明示的な opt-in です。SSH ローカルフォワードやユーザー専用 WireGuard/Docker gateway など、入口が別の私設経路で保護されている場合だけ `hub.allow_loopback_without_token: true`、`hub.trusted_networks: ["172.19.0.1/32"]`、`hub.allowed_hosts: ["10.8.0.1"]` のように狭く設定してください。公開 bind、リバースプロキシ、共有 shell ホスト、`0.0.0.0/0` のような広い CIDR では使わないでください。`/24`（IPv6 は `/64`）より広い CIDR は設定エラーになります。tailnet 全体のような広い私設範囲から届かせたい場合は `hub.trusted_networks` ではなく `hub.allowed_hosts` + token（+ 任意 PIN）を使ってください。token なしで開いた画面は、セッションを見て普通の確認に答えることはできますが、全許可・bypass・headless の子の承認、AI CLI の追加・削除、全部承認、危険度の高い確認には答えられません。これらは token で開いた画面から行ってください。 <!-- secrets-scan: allow 172.19.0.1 secrets-scan: allow 10.8.0.1 -->
+- **Tailscale の網の中の自分の端末から、token なしでサインインする（Linux、opt-in）。** `tailscale serve` で Hub を網の中だけの HTTPS に出しているとき、`hub.tailscale_logins: ["you@example.com"]` に自分の Tailscale のログイン名を書くと、そのアカウントの端末のブラウザは住所を開くだけでサインインできます（token を住所に付けないので、ブラウザの履歴に残りません）。Hub が信じるのは、Hub への接続を root（`tailscaled`）が開いたこと・HTTPS で届いたこと・Funnel を通っていないこと・`tailscale serve` が付けた `Tailscale-User-Login` が一覧と一致すること、が全部そろったときだけです。同じ機械のほかの OS の利用者が同じ見出しを付けても通りません。タグを付けた端末・Funnel・一覧に無いアカウントは、今までどおり token が要ります。PIN を設定していれば、そのあと PIN も聞かれます。使えるのは、`tailscaled` を root で動かしている Linux だけです。それ以外では token が要るままです。
 - `many-ai-cli` 自身はテレメトリ・利用状況の送信を一切行いません
-- **1 人が 1 台で使う前提です。** Hub の管理用トークンは所有者の設定ファイルに保存されます。更新後のラッパーは、AI CLI の環境変数 `MANY_AI_CLI_HUB_TOKEN` にセッション専用トークンを渡します。使えるのは、そのセッションの利用量報告と、子セッションやリレーを扱う通常の操作です。OS 上で所有者の設定ファイルを読めるプログラムは、引き続き管理用トークンを取得できます。旧版が渡したトークンは実行中のプロセスに残るため、Hub とラッパーの更新後に既存の AI セッションも起動し直してください。ブラウザを開くコマンドラインには、token ではなく一度だけ使える番号が載ります（1 分だけ有効で、あなたと同じ OS 利用者の接続でしか使えません）。launcher の設定画面（`many-ai-cli-launcher -ui`）は launcher 自身の token をそこに載せますが、この画面はあなたと同じ OS 利用者の接続にしか答えません。launcher が SSH の先の Hub を開くときは、番号も token もコマンドラインに載せず、launcher 自身の一度きりのページからブラウザを Hub へ送ります。launcher の設定画面と、ダッシュボードの Server の画面は、つないでいるリモートの Hub の token を一覧に持ちません。「開く」を押したときに、転送しているポートを今もあなたと同じ OS 利用者が持っているかを確かめ、そのポートを通して token を一度きりの起動の番号に換えます。ダッシュボードは、token・PIN・チケットを送る前と、WebSocket を開く前に、Hub のポートで待っているプログラムに同じ Hub の秘密を持っている証しを求め（`GET /api/hub-proof`）、合わなければ何も送りません。Hub を動かしている PC のブラウザは、サインインをタブを閉じるまでしか保ちません。`127.0.0.1` のブックマークやインストールしたアプリから開くと「サインインしていません」と出るので、毎回 many-ai-cli（またはタスクバーの小さい窓）から開いてください。スマホとタブレットは今までどおり保ちます。同じ Linux・macOS を使う別のユーザーはプロセス一覧からコマンドラインを読める場合があり、指示文を付けて起動するセッション（画面の初期プロンプト・引き継ぎ・orchestration の子・routine・headless の実行）の最初の指示文も、短いものは AI CLI のコマンドラインで渡します。共有の PC では、指示文に秘密を書かないでください。Hub は、あなただけが使う PC やリモートホストで動かしてください。
+- **1 人が 1 台で使う前提です。** Hub の管理用トークンは所有者の設定ファイルに保存されます。更新後のラッパーは、AI CLI の環境変数 `MANY_AI_CLI_HUB_TOKEN` にセッション専用トークンを渡します。使えるのは、そのセッションの利用量報告と、子セッションやリレーを扱う通常の操作です。OS 上で所有者の設定ファイルを読めるプログラムは、引き続き管理用トークンを取得できます。旧版が渡したトークンは実行中のプロセスに残るため、Hub とラッパーの更新後に既存の AI セッションも起動し直してください。ブラウザを開くコマンドラインには、token ではなく一度だけ使える番号が載ります（1 分だけ有効で、あなたと同じ OS 利用者の接続でしか使えません）。launcher の設定画面（`many-ai-cli-launcher -ui`）は launcher 自身の token をそこに載せますが、この画面はあなたと同じ OS 利用者の接続にしか答えません。launcher が SSH の先の Hub を開くときは、番号も token もコマンドラインに載せず、launcher 自身の一度きりのページからブラウザを Hub へ送ります。launcher の設定画面と、ダッシュボードの Server の画面は、つないでいるリモートの Hub の token を一覧に持ちません。「開く」を押したときに、転送しているポートを今もあなたと同じ OS 利用者が持っているかを確かめ、そのポートを通して token を一度きりの起動の番号に換えます。ダッシュボードは、token・PIN・チケットを送る前と、WebSocket を開く前に、Hub のポートで待っているプログラムに同じ Hub の秘密を持っている証しを求め（`GET /api/hub-proof`）、合わなければ何も送りません。ダッシュボードのサインインの cookie は、Hub がメモリにだけ持つ鍵で署名するので、Hub を起動し直すと画面が自分でサインインを取り直します。Hub を動かしている PC のブラウザは、サインインをタブを閉じるまでしか保ちません。`127.0.0.1` のブックマークやインストールしたアプリから開くと「サインインしていません」と出るので、毎回 many-ai-cli（またはタスクバーの小さい窓）から開いてください。スマホとタブレットは今までどおり保ちます。同じ Linux・macOS を使う別のユーザーはプロセス一覧からコマンドラインを読める場合があり、指示文を付けて起動するセッション（画面の初期プロンプト・引き継ぎ・orchestration の子・routine・headless の実行）の最初の指示文も、短いものは AI CLI のコマンドラインで渡します。共有の PC では、指示文に秘密を書かないでください。Hub は、あなただけが使う PC やリモートホストで動かしてください。
 - Hub は、ブランチと変更を表示するために、各セッションのフォルダーで `git` を実行します。Git を使うほかのツールと同じく、他人が `.git/config` を書いたリポジトリ（アーカイブから展開したものなど）では、その人が選んだコマンドを Git が実行することがあります。信頼できるリポジトリだけを開いてください。Hub が自分で打つ Git のコマンド（変更の数・Git タブ・ターンの記録）は、partial clone に無い中身を取りに行かず、通信を始めず、submodule の中を見ません。
 
 ### Claude Workflow journal のメタ情報
@@ -1655,7 +1663,7 @@ Hub UI には「ログフォルダを OS のファイルマネージャで開く
 
 ## ソースからビルド
 
-`develop` の本線は Rust 版です。Rust 1.90.0（`rust/rust-toolchain.toml` で固定）、
+`develop` の本線は Rust 版です。Rust 1.100.1（`rust/rust-toolchain.toml` で固定）、
 Bun 1.4.5 と、Cargo の native 依存に必要な各 OS のコンパイラ・リンカーを用意します。
 Go は不要です。`go/` に凍結したアプリはビルドせず、Go 1.26.8 は固定した Go を前提と
 する過去の互換性テストと fixture 用ツールだけで使います。
@@ -1672,7 +1680,7 @@ bun install --frozen-lockfile
 bun run check
 bun run build
 cd ..
-cargo +1.90.0 build --locked --manifest-path rust/Cargo.toml --bins
+cargo +1.100.1 build --locked --manifest-path rust/Cargo.toml --bins
 ```
 
 2 本の実行ファイルは `rust/target/debug/` にできます（Windows は `.exe` 付き）。

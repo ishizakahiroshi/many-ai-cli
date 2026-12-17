@@ -1,4 +1,4 @@
-RUST_TOOLCHAIN    := 1.90.0
+RUST_TOOLCHAIN    := 1.100.1
 RUST_MANIFEST     := rust/Cargo.toml
 BINARY            := rust/target/debug/many-ai-cli.exe
 

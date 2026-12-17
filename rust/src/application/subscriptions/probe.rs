@@ -324,11 +324,8 @@ impl SubscriptionService {
             .effect_permit()
             .map_err(|_| ServiceError::new(503, "shutdown", "Hub task admission stopped"))?;
         let cancel = TaskCancellation::default();
-        let datetime = chrono::DateTime::from_timestamp(
-            now.unix_nanos().div_euclid(1_000_000_000) as i64,
-            now.unix_nanos().rem_euclid(1_000_000_000) as u32,
-        )
-        .ok_or_else(|| ServiceError::bad("invalid probe timestamp"))?;
+        let datetime = crate::proto::time::utc(now)
+            .map_err(|_| ServiceError::bad("invalid probe timestamp"))?;
         let record = Record {
             // Older readers accept only version 1 and kill by numeric PID.
             // They must never mistake an identity-bound marker for that format.
@@ -338,8 +335,8 @@ impl SubscriptionService {
             label: format!(
                 "usage-probe-{id}-{}",
                 datetime
-                    .with_timezone(&chrono::Local)
-                    .format("%Y%m%d%H%M%S.%9f")
+                    .to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%Y%m%d%H%M%S.%9f")
             ),
             session_id: 0,
             pid: 0,
@@ -513,10 +510,7 @@ impl SubscriptionService {
             }
             if !sent {
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    let Ok((details, _)) = self.core.initial_prompt_observation(binding) else {
-                        break;
-                    };
+                while let Ok((details, _)) = self.core.initial_prompt_observation(binding) {
                     if details.last_output_at.is_some_and(|last| {
                         Timestamp::now().unix_nanos() - last.unix_nanos() >= 300_000_000
                     }) || tokio::time::Instant::now() > deadline

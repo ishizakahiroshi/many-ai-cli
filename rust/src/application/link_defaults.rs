@@ -44,6 +44,7 @@ impl NativeLinkIo {
                     network::Policy::ExternalHttps,
                 )
                 .is_err()
+                    || !network::resource_redirect_allowed(attempt.url())
                 {
                     attempt.error("redirect blocked")
                 } else {

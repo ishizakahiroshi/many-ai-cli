@@ -27,7 +27,8 @@ No second session manager or successful fallback launcher is provided.
   A successful final commit prevents later DONE or launch-wait results from
   replacing it. No stronger first-pending-result policy was adopted.
 - Existing `schedule.rs` retains its 223-case modern/future Go corpus. Whole-TZDB
-  equality remains unproved: chrono-tz2025b versus Go2025c historical Baja changes.
+  equality remains unproved: jiff's bundled 2026f (chrono-tz 2025b before
+  2026-12-16) versus Go 2025c; 2026f has later rule changes Go 2025c lacks.
 
 ## Integration contract
 

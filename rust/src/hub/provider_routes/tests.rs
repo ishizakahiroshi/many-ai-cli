@@ -443,7 +443,7 @@ fn a_person_only_definition_is_added_edited_and_removed_with_its_backups() {
     .unwrap();
     assert!(sample.human_only);
     let id = sample.id.clone();
-    let created = token_only(
+    let created = response(
         &request(
             "POST",
             "/api/providers",
@@ -462,7 +462,7 @@ fn a_person_only_definition_is_added_edited_and_removed_with_its_backups() {
     assert!(registered.definition.human_only);
     let mut desired = sample.clone();
     desired.display_name = "Changed".into();
-    let changed = token_only(
+    let changed = response(
         &request(
             "PATCH",
             &format!("/api/providers/{id}"),
@@ -482,7 +482,7 @@ fn a_person_only_definition_is_added_edited_and_removed_with_its_backups() {
         "expected_revision={}",
         store.snapshot().unwrap().registry.revision()
     );
-    let deleted = token_only(&delete, &store, &paths);
+    let deleted = response(&delete, &store, &paths);
     assert_eq!(
         deleted.status,
         200,
@@ -770,7 +770,7 @@ fn filesystem_warning_is_private_and_runs_after_mutation_lock_release() {
         ),
         &store,
         &paths,
-        None,
+        Some(&dashboard()),
         &|_| true,
         &warning,
     )
@@ -1092,40 +1092,204 @@ fn a_token_only_caller_cannot_change_a_builtin_definition() {
 }
 
 #[test]
-fn a_registered_provider_keeps_its_token_only_routes() {
+fn a_token_only_caller_cannot_add_or_change_a_registered_provider() {
     let (_temp, paths, store) = setup();
-    let created = token_only(
-        &request(
-            "POST",
-            "/api/providers",
-            serde_json::to_value(definition("token-cli")).unwrap(),
-        ),
-        &store,
-        &paths,
+    // Adding needs the dashboard's proof; `validate` writes nothing and does not.
+    let create = request(
+        "POST",
+        "/api/providers",
+        serde_json::to_value(definition("token-cli")).unwrap(),
     );
-    assert_eq!(created.status, 201);
+    let refused = token_only(&create, &store, &paths);
+    assert_eq!(refused.status, 403);
+    assert_eq!(value(&refused)["error"], "ui_required");
+    assert!(
+        store
+            .snapshot()
+            .unwrap()
+            .registry
+            .lookup("token-cli")
+            .is_none()
+    );
+    assert_ne!(
+        token_only(
+            &request(
+                "POST",
+                "/api/providers/validate",
+                serde_json::to_value(definition("token-cli")).unwrap()
+            ),
+            &store,
+            &paths
+        )
+        .status,
+        403
+    );
+    assert_eq!(response(&create, &store, &paths).status, 201);
+    // Neither can it edit, delete, restore or recover a registered one.
+    let revision = store.snapshot().unwrap().registry.revision().to_owned();
     let mut desired = definition("token-cli");
     desired.display_name = "Changed by token".into();
-    let changed = token_only(
-        &request(
+    let mut delete = request("DELETE", "/api/providers/token-cli", json!(null));
+    delete.query = format!("expected_revision={revision}");
+    for refused in [
+        request(
             "PATCH",
             "/api/providers/token-cli",
-            json!({"expected_revision":store.snapshot().unwrap().registry.revision(),"definition":desired}),
+            json!({"expected_revision":revision,"definition":desired}),
         ),
-        &store,
-        &paths,
+        delete.clone(),
+        request(
+            "POST",
+            "/api/providers/token-cli/restore",
+            json!({"revision":"synthetic","expected_revision":revision}),
+        ),
+        request(
+            "POST",
+            "/api/providers/token-cli/backups/synthetic/restore",
+            json!({"expected_revision":revision}),
+        ),
+        request(
+            "POST",
+            "/api/providers/token-cli/recovery",
+            json!({"revision":""}),
+        ),
+    ] {
+        let reply = token_only(&refused, &store, &paths);
+        assert_eq!(reply.status, 403, "{} {}", refused.method, refused.path);
+        assert_eq!(value(&reply)["error"], "ui_required");
+    }
+    let kept = store
+        .snapshot()
+        .unwrap()
+        .registry
+        .lookup("token-cli")
+        .unwrap();
+    assert_eq!(
+        kept.definition.display_name,
+        definition("token-cli").display_name
     );
-    assert_eq!(changed.status, 200);
+    // Reads stay token-only; the dashboard changes and removes it.
+    assert_eq!(
+        token_only(
+            &request("GET", "/api/providers/token-cli", json!(null)),
+            &store,
+            &paths
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        response(
+            &request(
+                "PATCH",
+                "/api/providers/token-cli",
+                json!({"expected_revision":revision,"definition":desired}),
+            ),
+            &store,
+            &paths
+        )
+        .status,
+        200
+    );
     let mut delete = request("DELETE", "/api/providers/token-cli", json!(null));
     delete.query = format!(
         "expected_revision={}",
         store.snapshot().unwrap().registry.revision()
     );
-    assert_eq!(token_only(&delete, &store, &paths).status, 200);
+    assert_eq!(response(&delete, &store, &paths).status, 200);
+}
+
+#[test]
+fn a_person_only_terminal_provider_cannot_fix_an_auto_approve_flag_in_its_launch_args() {
+    let (_temp, paths, store) = setup();
+    let sample: Definition = serde_json::from_str(include_str!(
+        "../../../../docs/samples/antigravity-terminal-sample.json"
+    ))
+    .unwrap();
+    for field in ["args", "model_args", "effort_args"] {
+        let mut bad = sample.clone();
+        let launch = bad.launch.as_mut().unwrap();
+        match field {
+            "args" => launch.args = vec!["--dangerously-skip-permissions".into()],
+            "model_args" => launch.model_args = vec!["--dangerously-skip-permissions=1".into()],
+            _ => launch.effort_args = vec!["--dangerously-skip-permissions".into()],
+        }
+        let reply = response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(&bad).unwrap(),
+            ),
+            &store,
+            &paths,
+        );
+        assert_eq!(
+            reply.status,
+            422,
+            "{field}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert!(store.snapshot().unwrap().registry.lookup(&bad.id).is_none());
+    }
+    // The person's own permission mode (a confirmed choice) is still accepted.
+    assert_eq!(
+        response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(&sample).unwrap()
+            ),
+            &store,
+            &paths
+        )
+        .status,
+        201
+    );
 }
 
 #[test]
 fn a_provider_id_cannot_shadow_the_declarations_route() {
     assert!(crate::profile::store::validate_user_id("declarations").is_err());
     assert!(crate::profile::store::validate_user_id("my-agent").is_ok());
+}
+
+/// A mode of any name but `bypassPermissions` (and the `*` entry) cannot map to
+/// an argument that approves every tool call on its own: such a flag is
+/// declared only where the dashboard asks first.
+#[test]
+fn an_auto_approve_flag_is_declared_only_under_the_bypass_mode() {
+    let (_temp, paths, store) = setup();
+    for (name, accepted) in [("yolo", false), ("*", false), ("bypassPermissions", true)] {
+        let mut def = definition("modes-cli");
+        def.permissions = Some(PermissionsDefinition {
+            modes: std::collections::BTreeMap::from([(
+                name.to_owned(),
+                vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].to_owned()],
+            )]),
+            ..Default::default()
+        });
+        let reply = response(
+            &request(
+                "POST",
+                "/api/providers",
+                serde_json::to_value(&def).unwrap(),
+            ),
+            &store,
+            &paths,
+        );
+        assert_eq!(
+            reply.status == 201,
+            accepted,
+            "{name}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        if accepted {
+            let mut delete = request("DELETE", "/api/providers/modes-cli", json!(null));
+            delete.query = format!(
+                "expected_revision={}",
+                store.snapshot().unwrap().registry.revision()
+            );
+            assert_eq!(response(&delete, &store, &paths).status, 200);
+        }
+    }
 }

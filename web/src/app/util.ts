@@ -171,6 +171,18 @@ export async function apiFetchVerified(path: string, init: RequestInit = {}): Pr
   }
 }
 
+/**
+ * 全アクセス失効で Hub が作り直した token を、いま開いている画面の置き場へ入れる（監査 C03）。
+ * 受け取るのは、送る前に相手を確かめた（K06）この origin の応答だけ。URL には載せない。
+ * 古い token から作った読み取り専用の券は捨てる。呼んだあと画面を読み込み直すこと。
+ */
+export function adoptRotatedToken(next: unknown): boolean {
+  if (typeof next !== 'string' || !next) return false;
+  loadToken(next, tokenTabOnly, tokenStores);
+  try { ticketStore(tokenTabOnly, tokenStores)?.removeItem(ASSET_TICKET_STORAGE_KEY); } catch (_) { /* private mode 等 */ }
+  return loadToken('', tokenTabOnly, tokenStores) === next;
+}
+
 // ---- 読み取り専用の券（asset ticket）----
 // <img>・<video>・<audio>・ダウンロードのリンクは header を付けられないので、Hub の
 // 画像・ファイルの GET にだけ通る券を URL に付ける。券は token から作られ 12 時間で切れ、

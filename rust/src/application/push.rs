@@ -14,7 +14,6 @@ use crate::{
         core::*,
         time::{self, Timestamp},
     },
-    storage::mask_secrets,
     terminal::session::SessionEngine,
 };
 use serde::{Deserialize, Serialize};
@@ -265,11 +264,11 @@ impl PushManager {
         .into_iter()
         .find(|v| !v.is_empty())
         .unwrap();
-        let title = if snapshot.label.is_empty() {
+        let title = crate::notify::mask_outbound(&if snapshot.label.is_empty() {
             format!("{name} #{}", session.0)
         } else {
             format!("{name} #{} [{}]", session.0, snapshot.label)
-        };
+        });
         let text = [
             data.question.trim(),
             data.context.trim(),
@@ -281,7 +280,9 @@ impl PushManager {
         .into_iter()
         .find(|v| !v.is_empty())
         .unwrap();
-        let body = mask_secrets(text)
+        // Push text sits on a lock screen and in notification history, so it
+        // gets the same masking as text sent to ntfy or a webhook (audit C23).
+        let body = crate::notify::mask_outbound(text)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -366,7 +367,10 @@ impl PushManager {
         {
             return Ok(());
         }
-        payload.body = truncate(&payload.body, 180);
+        // Every shown field is masked here too, so a caller that builds a
+        // payload by hand cannot skip it.
+        payload.title = crate::notify::mask_outbound(&payload.title);
+        payload.body = truncate(&crate::notify::mask_outbound(&payload.body), 180);
         let body=serde_json::to_vec(&serde_json::json!({"type":"approval_waiting","id":payload.id,"session_id":payload.session_id,"provider":payload.provider,"title":payload.title,"body":payload.body,"url":payload.url,"risk":payload.risk,"approve_token":payload.approve_token,"reject_token":payload.reject_token})).map_err(|_|SessionError::Transport("push payload invalid".into()))?;
         let owner = self.clone();
         let permit = self.tasks.effect_permit()?;

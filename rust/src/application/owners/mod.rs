@@ -254,7 +254,9 @@ fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 }
 
 fn rfc3339(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    crate::proto::time::Timestamp::from_system_time(time)
+        .and_then(|time| crate::proto::time::format_with_offset(time, 0, false))
+        .unwrap_or_default()
 }
 
 /// The transcript folders to read: each subscription profile's home of the

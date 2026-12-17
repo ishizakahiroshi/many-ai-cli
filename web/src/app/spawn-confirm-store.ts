@@ -70,6 +70,73 @@ export interface SpawnConfirmationRecord {
   approval: Record<string, Record<string, ChildApproval>>;
   // 画面なし実行の払い方（Issue #14）。この 1 回だけの選択で、次回へ覚えない。
   billing: SpawnBillingDisclosure;
+  // AI の指揮役が始めたリレーの確認（子 1 つの起動ではない）。リレーの全ての役を
+  // provider・実際に走る権限の段・フォルダと一緒に 1 回で見せる。無ければ通常の確認。
+  relayRoles?: RelayRoleView[];
+  // Hub が役の一覧から出した指紋。承認はこれを返したときだけ通る。
+  relayPlanAck?: string;
+  // 承認したら子がどこで動くか（新しい worktree か、フォルダのままか）。古い Hub からは無い。
+  runsIn?: ChildRunsIn | null;
+}
+
+// 承認したら子がどこで動くか（Hub の orchestration::child_launch::runs_in）。
+export interface ChildRunsIn {
+  kind: 'worktree' | 'folder';
+  folder: string;
+  repository: string;
+  reason: '' | 'same_tree' | 'disabled' | 'not_git';
+}
+
+// Hub が確認の `data`（base64 の JSON）の runs_in に載せる、子の動く場所。読めなければ null。
+export function runsInFromMessageData(data: unknown): ChildRunsIn | null {
+  if (typeof data !== 'string' || !data || data.length > 65536) return null;
+  let parsed: any;
+  try {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    parsed = JSON.parse(new TextDecoder().decode(bytes))?.runs_in;
+  } catch (_) {
+    return null;
+  }
+  if (!parsed || (parsed.kind !== 'worktree' && parsed.kind !== 'folder')) return null;
+  const text = (value: unknown): string => (typeof value === 'string' && value.length <= 4096 ? value : '');
+  const reason = ['same_tree', 'disabled', 'not_git'].includes(parsed.reason) ? parsed.reason : '';
+  return { kind: parsed.kind, folder: text(parsed.folder), repository: text(parsed.repository), reason };
+}
+
+// リレーの確認に載る 1 つの役。dangerous は権限の段が full の役（見た目で目立たせる）。
+export interface RelayRoleView {
+  role: string;
+  provider: string;
+  tier: string;
+  folder: string;
+  dangerous: boolean;
+  runsIn: string;
+  ownArgs: boolean;
+}
+
+// Hub が確認の `data`（base64 の JSON）の relay_roles に載せるリレーの全ての役。
+// 欄を持たない古い Hub・通常の確認では空で、そのときは通常の起動確認として描く。
+export function relayRolesFromMessageData(data: unknown): RelayRoleView[] {
+  if (typeof data !== 'string' || !data || data.length > 65536) return [];
+  let parsed: any;
+  try {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
+  } catch (_) {
+    return [];
+  }
+  if (!parsed || !Array.isArray(parsed.relay_roles)) return [];
+  const text = (value: unknown, limit: number): string =>
+    typeof value === 'string' && value.length <= limit ? value : '';
+  return parsed.relay_roles.slice(0, 8).map((r: any) => ({
+    role: text(r?.role, 40),
+    provider: text(r?.provider, 64),
+    tier: text(r?.tier, 20),
+    folder: text(r?.folder, 1024),
+    dangerous: r?.dangerous === true,
+    runsIn: text(r?.runs_in, 1200),
+    ownArgs: r?.own_args === true,
+  })).filter((r: RelayRoleView) => r.role);
 }
 
 // Hub が確認の `data`（base64 の JSON）に載せる払い方の開示。取り出し方そのもの
@@ -427,7 +494,28 @@ export function recordFromMessage(m: any): SpawnConfirmationRecord {
     requestedAtMs: Number(m?.spawn_requested_at_ms || 0) || Date.now(),
     approval: approvalsFromMessage(m?.spawn_child_approval),
     billing: billingFromMessageData(m?.data),
+    relayRoles: relayRolesFromMessageData(m?.data),
+    relayPlanAck: relayPlanAckFromMessageData(m?.data),
+    runsIn: runsInFromMessageData(m?.data),
   };
+}
+
+// リレーの確認の `data` にある指紋。無い・壊れていれば空。
+export function relayPlanAckFromMessageData(data: unknown): string {
+  if (typeof data !== 'string' || !data || data.length > 65536) return '';
+  try {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const ack = JSON.parse(new TextDecoder().decode(bytes))?.relay_plan_ack;
+    return typeof ack === 'string' && /^[0-9a-f]{64}$/.test(ack) ? ack : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+// リレーの確認なのに役の一覧か指紋を読めない。通常の確認として描いてはいけない
+//（承認すると別の確認として通るため）。拒否だけを許す。
+export function relayConfirmationUnreadable(record: { role: string; relayRoles?: RelayRoleView[]; relayPlanAck?: string }): boolean {
+  return record.role === 'relay' && (!(record.relayRoles?.length) || !record.relayPlanAck);
 }
 
 // Hub が払い方を理由に承認を断った応答か。払い方の固定文（Hub の BillingError と

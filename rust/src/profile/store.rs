@@ -153,9 +153,11 @@ pub fn is_builtin(id: &str) -> bool {
     BUILTIN_PROVIDER_IDS.contains(&id)
 }
 /// Ids that are reserved without being launchable: `shell` is a launch identity
-/// and `common` is the approval-pattern file every session shares. `declarations`
-/// is the path of the screen's declarations route under `/api/providers/`.
-const RESERVED_NON_PROVIDERS: &[&str] = &["shell", "common", "declarations"];
+/// and `common` is the approval-pattern file every session shares.
+/// `declarations` and `confirmations` are paths of the Hub's own routes under
+/// `/api/providers/` (the screen's declarations, the add/remove confirmations):
+/// a provider of that id could not be read back there.
+const RESERVED_NON_PROVIDERS: &[&str] = &["shell", "common", "declarations", "confirmations"];
 fn reserved(id: &str) -> bool {
     is_builtin(id) || RESERVED_NON_PROVIDERS.contains(&id)
 }

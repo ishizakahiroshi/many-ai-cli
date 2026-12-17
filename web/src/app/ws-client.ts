@@ -3,7 +3,8 @@ import { noteSessionListTurnEnd, preserveSessionListSelection } from './session-
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { PROVIDERS_UPDATED_EVENT, providersUpdatedDetail } from './providers-updated.js';
-import { ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
+import { checkProviderConfirmations } from './provider-confirm.js';
+import { apiFetch, ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
 import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
@@ -267,11 +268,25 @@ export function _connectWs() {
     if (_wsIntentionalClose) return;
     if (proof.outcome === 'verified' || proof.outcome === 'no-token') {
       _hubProofWarned = false;
-      _openWs();
+      // WebSocket の画面の印（Hub が出した UI cookie）は、開くときの要求に載る。Hub を
+      // 起動し直すと前の cookie は効かなくなるので、開く前に token で取り直しておく。
+      // 取り直せなくても開く（印の無い画面は、危険度の高い確認にだけ答えられない）。
+      void refreshUiCookie().finally(() => {
+        if (seq !== _wsConnectSeq || _wsIntentionalClose) return;
+        _openWs();
+      });
       return;
     }
     _retryUnverified(proof.outcome);
   });
+}
+
+// /api/auth/status は、token を持つ要求に、効く UI cookie が無ければ新しく出す（Hub の pin.rs）。
+async function refreshUiCookie(): Promise<void> {
+  if (!token) return;
+  try {
+    await apiFetch('/api/auth/status');
+  } catch (_) { /* 届かなければそのまま開く */ }
 }
 
 // 相手を確かめられなかった（届かない・答えが合わない・確かめの窓口が無い）。何も送らずに、
@@ -361,6 +376,8 @@ function _openWs() {
     _lastMsgAt = Date.now();
     // 全部承認は Hub のメモリにだけあり、Hub の起動し直しや 1 分の不在で消える。つなぐたびに読み直す。
     void refreshApproveAll();
+    // つなぐ前から待っている AI CLI の追加・削除の確認があれば出す。
+    void checkProviderConfirmations();
     // 切断中に他 UI が PTY をリサイズしている可能性があるため、
     // 「この寸法は通知済み」の記録は捨てて再送を許す。
     forgetSentPtySize();
@@ -511,6 +528,12 @@ function _openWs() {
     return;
   }
 
+  if (m.type === 'provider_confirmation') {
+    // 別の経路（CLI・AI）が AI CLI の追加・削除を頼んだ。反映せずに本人の確認を待っている。
+    void checkProviderConfirmations();
+    return;
+  }
+
   if (m.type === 'providers_updated') {
     // AI CLI の登録が変わった（別のタブ・端末・API・CLI を含む）。新しいセッションの一覧と
     // 設定の一覧が、このイベントで Hub の登録を読み直す。お知らせは出さない。
@@ -523,6 +546,13 @@ function _openWs() {
     // 常設バナーの描画は settings.ts が持つので CustomEvent で橋渡しする。
     // ページ読み込み時の /api/info と同じ関数を通るため、表示は 1 箇所に閉じたまま。
     try { window.dispatchEvent(new CustomEvent('many-binary-stale', { detail: { stale: !!m.binary_stale } })); } catch (_) {}
+    return;
+  }
+
+  if (m.type === 'input_refused') {
+    // 画面の印（Hub が出した UI cookie）を持たない画面からは、危険度の高い確認に答えられない
+    // （Hub の websocket.rs）。押したボタンや打った文字は届いていない。
+    showToast(t('toast_input_refused_proof', { id: m.session_id }));
     return;
   }
 

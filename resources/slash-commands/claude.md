@@ -2,6 +2,7 @@
 
 | Command | Purpose | When to use it |
 |---|---|---|
+| `/access` | Open a read-only list of the verification programs your account is in. | When checking which access programs apply to your account. |
 | `/add-dir` | Add a working directory for file access. | When Claude needs files from an external directory. |
 | `/advisor` | Toggle secondary-model advisor guidance. | When you want a second-opinion advisor on the current turn. |
 | `/agents` | Show how to create or manage subagents. | When you want to set up subagents. |
@@ -98,6 +99,7 @@
 | `/setup-bedrock` | Configure Amazon Bedrock authentication and model pins. | When using Bedrock as your API provider. |
 | `/setup-vertex` | Configure Google Vertex AI authentication and model pins. | When using Vertex AI as your API provider. |
 | `/share` | Report a bug and share the session, same as bug. | When something breaks and you want it recorded. |
+| `/ship` | Commit, push, open a pull request if needed, review it, then watch it. | When you want a change taken through to a pull request. |
 | `/simplify` | Review code for cleanup and apply fixes. | When optimizing code without hunting for bugs. |
 | `/skill-doctor` | Show a skill and plugin usage report: cost, tokens, uses, and unused plugins. | Audit which skills and plugins are actually being used. |
 | `/skills` | List available skills. | When discovering what skills are available. |
@@ -105,6 +107,7 @@
 | `/stats` | Show usage statistics on the Stats tab. | When viewing usage statistics. |
 | `/status` | Show current status. | Inspect account, connectivity, and runtime state. |
 | `/statusline` | Configure Claude Code's status line display. | When customizing the status bar. |
+| `/steward` | Watch the current pull request and push fixes without a review step. | When a pull request needs conflicts, CI failures, or comments handled. |
 | `/stickers` | Order Claude Code stickers. | When you want branded merchandise. |
 | `/subtask` | Hand a side task to a subagent that reports back. | When parallelizing work without leaving the main thread. |
 | `/tasks` | List and manage background tasks. | When monitoring or controlling parallel work. |

@@ -134,11 +134,25 @@ pub fn provider_features(provider: &str) -> ProviderFeatures {
         },
     }
 }
+/// Whether the provider writes its tool calls to a transcript the Hub reads
+/// for its approvals (the providers whose approval markers come from the
+/// transcript): a native prompt can then be checked against an unanswered call
+/// (audits U23 and N2a).
+pub fn transcript_approvals(provider: &str) -> bool {
+    provider_features(provider).approval_marker == FeatureSource::Native
+}
 #[derive(Default, Clone)]
 pub struct TranscriptSource {
     pub resolved_path: std::path::PathBuf,
     pub miss_streak: usize,
     pub codex_thread_ambiguous: bool,
+    /// The transcript that was followed when the person started another
+    /// conversation in the same CLI (`/clear`, `/new`, `/resume`). Until the
+    /// followed transcript changes, it no longer holds the assistant's words
+    /// (R5, 2026-12-16: with Claude's status line off nothing tells the Hub
+    /// which file the new conversation writes, so it would follow the old one
+    /// and a routine would wait for its time limit).
+    pub left_behind: Option<std::path::PathBuf>,
 }
 impl TranscriptSource {
     pub fn is_transcript(&self, provider: &str) -> bool {
@@ -146,6 +160,26 @@ impl TranscriptSource {
             && !self.resolved_path.as_os_str().is_empty()
             && self.miss_streak < 3
             && !self.codex_thread_ambiguous
+            && !self.follows_left_behind()
+    }
+    fn follows_left_behind(&self) -> bool {
+        self.left_behind.as_ref() == Some(&self.resolved_path)
+    }
+    /// The person started another conversation in the same CLI: the terminal
+    /// is the source until the followed transcript changes.
+    pub fn conversation_switched(&mut self) {
+        self.left_behind = Some(self.resolved_path.clone());
+    }
+    /// Whether the transcript is, or may still become, the source of the
+    /// assistant's own words: a transcript provider whose transcript has not
+    /// been missed three times and is not an ambiguous Codex thread. Until the
+    /// transcript is found, a block in the terminal stream is not taken for
+    /// the assistant's (audit C24 follow-up, 2026-12-16).
+    pub fn transcript_or_undecided(&self, provider: &str) -> bool {
+        provider_features(provider).approval_marker == FeatureSource::Native
+            && self.miss_streak < 3
+            && !self.codex_thread_ambiguous
+            && !self.follows_left_behind()
     }
     /// Returns true only on transition into fallback, to avoid warning spam.
     pub fn miss(&mut self) -> bool {
@@ -153,6 +187,9 @@ impl TranscriptSource {
         self.miss_streak == 3
     }
     pub fn resolved(&mut self, path: std::path::PathBuf) {
+        if self.left_behind.as_ref() != Some(&path) {
+            self.left_behind = None;
+        }
         self.resolved_path = path;
         self.miss_streak = 0;
     }

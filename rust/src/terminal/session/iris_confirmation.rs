@@ -184,13 +184,7 @@ impl SessionEngine {
                 // A repaint suppressed during resize can leave the cached flag
                 // behind the visible screen. Inspect it at the actual send.
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
-                if crate::approval::detect::detect_native(
-                    &s.snapshot.provider,
-                    &s.vt.tail_lines(90),
-                    &phrases,
-                )
-                .is_some()
-                {
+                if s.detect_native(&s.vt.tail_lines(90), &phrases).is_some() {
                     return Err(SessionError::StaleBinding);
                 }
                 attempted = true;

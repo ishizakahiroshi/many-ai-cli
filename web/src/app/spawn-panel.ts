@@ -3,6 +3,7 @@ import { beginSessionStartup, dropSessionStartup, noteSessionStartupOutcome } fr
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { apiFetch, escapeHtml, showToast, token } from './util.js';
+import { hostActionsAvailable } from './host-actions.js';
 import type { BoardHandoffRef } from './board-handoffs-model.js';
 import { CWD_HISTORY_MAX, STORAGE_CWD_HISTORY_KEY, STORAGE_CWD_FAVORITES_KEY, STORAGE_SPAWN_KEY, flushUserPrefsPut, setUserPref } from './user-prefs.js';
 import { sessions } from './state.js';
@@ -2571,6 +2572,8 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
 
   async function shouldPreferWebDirBrowser(): Promise<boolean> {
     // Remote Hub: native OS dialogs open on the server host, never in the user's browser.
+    // A dashboard opened from another PC is refused the native picker by the Hub (host-actions.ts).
+    if (!hostActionsAvailable()) return true;
     try {
       const res = await apiFetch('/api/info');
       if (res.ok) {

@@ -1,6 +1,7 @@
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { apiFetch, showToast, withAssetTicket } from './util.js';
+import { HOST_ONLY_REASON_KEY, hostActionsAvailable } from './host-actions.js';
 import { sessions } from './state.js';
 import { FilesTabManager, FilesPreview, resolveLiveSessionId } from './files-view.js';
 import { saveTextToMemo } from './memo-model.js';
@@ -149,10 +150,13 @@ export function showPathPopup(filePath, clientX, clientY, sessionId, pathType = 
       },
     });
   }
-  if (!isDir) {
+  // 既定のアプリ・フォルダ・ターミナルで開くのは Hub の PC のデスクトップなので、離れた画面では出さない
+  // （Hub が断る。host-actions.ts）。パスのコピーと、この画面の中で開く操作は残す。
+  const hostActions = hostActionsAvailable();
+  if (!isDir && hostActions) {
     items.push(getPathOpenItem(filePath, sessionId));
   }
-  items.push(
+  if (hostActions) items.push(
     { icon: '📁', key: 'link_open_folder', action: () => {
       if (isDir) return callOpenApi('/api/open-default-file', filePath, 'link_open_default_error', sessionId);
       return callOpenApi('/api/open-folder', filePath, 'link_open_error', sessionId);
@@ -161,6 +165,8 @@ export function showPathPopup(filePath, clientX, clientY, sessionId, pathType = 
       const dir = isDir ? filePath : (dirnameForPath(filePath) || sessions.get(sessionId)?.cwd || filePath);
       callOpenApi('/api/open-terminal', dir, 'link_open_error', sessionId);
     }},
+  );
+  items.push(
     { icon: '📋', key: 'link_copy_path', action: (anchor) => {
       return copyPathText(filePath, anchor).catch(() => {});
     }},
@@ -412,6 +418,11 @@ export async function renameFileViaApi(filePath, sessionId) {
 }
 
 export async function callOpenApi(endpoint, path, errorKey = 'link_open_error', sessionId = null) {
+  // 離れた画面からは Hub が断る。押せる場所が残っていても、理由を出して送らない。
+  if (!hostActionsAvailable()) {
+    showToast(t(HOST_ONLY_REASON_KEY));
+    return;
+  }
   try {
     const sessionQs = (sessionId != null && sessionId !== '') ? `?session=${encodeURIComponent(sessionId)}` : '';
     const res = await apiFetch(`${endpoint}${sessionQs}`, {

@@ -255,14 +255,19 @@ fn response(id: &SpawnConfirmationId, approved: bool) -> SpawnConfirmationRespon
         ..Default::default()
     }
 }
+/// A decision sent from the dashboard (with its proof). A child at the
+/// default tier runs with full access, which only such a decision approves.
+fn dashboard(f: &Fixture) -> VerifiedConfirmationRequest {
+    VerifiedConfirmationRequest::after_server_authentication(f.engine.auth_epoch()).with_ui_origin(
+        Some(VerifiedUiOrigin::after_server_verification(
+            f.engine.auth_epoch(),
+        )),
+    )
+}
 fn accept(f: &Fixture, id: &SpawnConfirmationId, approved: bool) -> Box<dyn AcceptedSpawnDecision> {
     f.engine
         .clone()
-        .accept_decision(
-            response(id, approved),
-            VerifiedConfirmationRequest::after_server_authentication(f.engine.auth_epoch()),
-            now(),
-        )
+        .accept_decision(response(id, approved), dashboard(f), now())
         .unwrap()
 }
 fn messages(effects: &CoreEffects) -> Vec<&proto::Message> {
@@ -274,6 +279,68 @@ fn messages(effects: &CoreEffects) -> Vec<&proto::Message> {
             _ => panic!("unexpected confirmation effect"),
         })
         .collect()
+}
+// Followups stage 0: a child that would run with full access or without a
+// screen is approved only by a decision carrying the dashboard's proof. The Hub
+// token alone gets 403 and the confirmation stays pending; a refusal and an
+// attended child need no proof.
+#[tokio::test]
+async fn stage0_full_access_or_headless_children_need_the_dashboards_proof() {
+    let f = fixture(true).await;
+    let pending = register(&f, "worker");
+    let id = pending.pending.id.clone();
+    let token_only =
+        || VerifiedConfirmationRequest::after_server_authentication(f.engine.auth_epoch());
+    let decided = |preset: Option<&str>, mode: Option<&str>| SpawnConfirmationResponse {
+        permission_preset: preset.map(Into::into),
+        execution_mode: mode.map(Into::into),
+        ..response(&id, true)
+    };
+    for (preset, mode) in [
+        (None, None),
+        (Some("full"), None),
+        (Some("attended"), Some("headless")),
+    ] {
+        let refused = f
+            .engine
+            .clone()
+            .accept_decision(decided(preset, mode), token_only(), now());
+        match refused {
+            Err(SessionError::ChildLaunch { status, code, .. }) => {
+                assert_eq!(
+                    (status, code.as_str()),
+                    (403, "human_confirmation_required")
+                )
+            }
+            other => panic!("{preset:?} {mode:?}: {:?}", other.err()),
+        }
+        assert_eq!(f.engine.pending().len(), 1, "{preset:?} {mode:?}");
+    }
+    assert_eq!(f.executor.spawns.load(Ordering::SeqCst), 0);
+    // An attended child, or a refusal, is answered with the token alone.
+    assert!(
+        f.engine
+            .clone()
+            .accept_decision(decided(Some("attended"), None), token_only(), now())
+            .is_ok()
+    );
+    let f = fixture(true).await;
+    let pending = register(&f, "worker");
+    assert!(
+        f.engine
+            .clone()
+            .accept_decision(response(&pending.pending.id, false), token_only(), now())
+            .is_ok()
+    );
+    // The dashboard's proof approves the full-access child.
+    let f = fixture(true).await;
+    let pending = register(&f, "worker");
+    assert!(
+        f.engine
+            .clone()
+            .accept_decision(response(&pending.pending.id, true), dashboard(&f), now())
+            .is_ok()
+    );
 }
 async fn wait(waiter: Box<dyn ConfirmationWaiter>) -> ConfirmationWaitOutcome {
     tokio::time::timeout(
@@ -701,7 +768,7 @@ async fn rotation_during_confirmation_accept_snapshot_cannot_reserve_a_decision(
     for approved in [false, true] {
         let f = fixture(true).await;
         let registered = register(&f, "worker");
-        let proof = VerifiedConfirmationRequest::after_server_authentication(f.engine.auth_epoch());
+        let proof = dashboard(&f);
         let weak = Arc::downgrade(&f.engine);
         *lock(&f.executor.snapshot_hook) = Some(Arc::new(move || {
             drop(weak.upgrade().unwrap().invalidate_all_ui());
@@ -1214,7 +1281,13 @@ async fn served_confirmation_rejects_epoch_rotation_at_accept_before_same_id_fre
                 cancel,
             ))),
         };
-        let body = serde_json::to_vec(&response(&id, approved)).unwrap();
+        // An attended child: the token alone (this route without the dashboard's
+        // proof) may approve it, so the rotation is what this test shows.
+        let body = serde_json::to_vec(&SpawnConfirmationResponse {
+            permission_preset: approved.then(|| "attended".to_owned()),
+            ..response(&id, approved)
+        })
+        .unwrap();
 
         let rejected = post(port, "synthetic-confirm-old", &body).await;
         assert!(String::from_utf8_lossy(&rejected).starts_with("HTTP/1.1 401"));
@@ -1313,11 +1386,10 @@ async fn approve_with_subscription(
     let mut choice = response(&r.pending.id, true);
     choice.provider = provider.into();
     choice.subscription_profile_id = subscription.map(str::to_owned);
-    let accepted = f.engine.clone().accept_decision(
-        choice,
-        VerifiedConfirmationRequest::after_server_authentication(f.engine.auth_epoch()),
-        now(),
-    );
+    let accepted = f
+        .engine
+        .clone()
+        .accept_decision(choice, dashboard(&f), now());
     let result = match accepted {
         Ok(accepted) => {
             let task = accepted.run(TaskCancellation::default()).unwrap();

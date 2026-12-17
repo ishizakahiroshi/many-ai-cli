@@ -600,14 +600,10 @@ fn window(used: f64, minutes: i64, resets: i64) -> Option<Window> {
     })
 }
 fn observed_display(raw: &str) -> String {
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) else {
+    let Ok((stamp, offset)) = time::parse_rfc3339_with_offset(raw) else {
         return String::new();
     };
-    let Ok(stamp) = Timestamp::from_unix(parsed.timestamp(), parsed.timestamp_subsec_nanos())
-    else {
-        return String::new();
-    };
-    time::format_with_offset(stamp, parsed.offset().local_minus_utc(), false).unwrap_or_default()
+    time::format_with_offset(stamp, offset, false).unwrap_or_default()
 }
 pub(super) fn directory_key(path: &std::path::Path) -> String {
     let clean =

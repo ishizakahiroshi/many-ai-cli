@@ -191,6 +191,9 @@ impl ChildHttp {
             return Response::error(404, "not_found", "parent session not found");
         };
         let requested_provider = body.provider.clone();
+        // Whether the AI itself named a tier, before the Hub fills one in from
+        // what a person remembered for the role.
+        let ai_wrote_tier = !body.permission_preset.trim().is_empty();
         if let Err(error) = self
             .program
             .resolve_child_request(&parent.snapshot, &mut body)
@@ -235,14 +238,40 @@ impl ChildHttp {
                 return Response::error(400, "bad_request", &error.to_string());
             }
         }
-        let body = match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default())
-        {
-            Ok(body) => body,
-            Err(error) => return session_error(error),
-        };
         let cfg = match self.config.snapshot() {
             Ok(cfg) => cfg.config,
             Err(_) => return Response::error(500, "internal", "configuration unavailable"),
+        };
+        // No verified person sent this: it cannot ask for more access than the
+        // Hub is configured to give an unattended child (C26).
+        if body.claimed_origin.is_empty() {
+            crate::orchestration::child_options::confine_autonomous_request(
+                &mut body,
+                &cfg.orchestration,
+                ai_wrote_tier,
+            );
+        }
+        let mut body =
+            match ResolvedChildSpawn::from_request(body, ui, InternalSpawnGrants::default()) {
+                Ok(body) => body,
+                Err(error) => return session_error(error),
+            };
+        // Where the folder lies, for a child nobody has placed: a credential
+        // folder, home or a share is refused here, before any dialog.
+        let outside_folder = if body.origin().is_human() {
+            None
+        } else {
+            match self
+                .executor
+                .child_folder(&parent.snapshot, &body.request().cwd)
+            {
+                Ok(Some(crate::orchestration::child_launch::ChildFolder::Outside {
+                    canonical,
+                    ..
+                })) => Some(canonical),
+                Ok(_) => None,
+                Err(error) => return session_error(error),
+            }
         };
         // A selection that can never launch (an AI CLI without API key billing,
         // a non-headless run, no profile or budget) is refused here, before a
@@ -274,7 +303,27 @@ impl ChildHttp {
                     }
                     _ => true,
                 };
+        if let Some(canonical) = outside_folder {
+            if !confirmation {
+                // Nobody will be shown it: the child stays in the parent's folder.
+                return Response::error(
+                    403,
+                    "cwd_outside_workspace",
+                    "cwd must be inside the parent session's folder or its Git repository; a folder outside it needs the confirmation dialog",
+                );
+            }
+            // The dialog shows this resolved folder, and it is the one launched.
+            body.request_mut().cwd = canonical.to_string_lossy().into_owned();
+        }
         if confirmation {
+            // Where the child will run if approved, for the dialog (F3-5).
+            let runs_in = crate::orchestration::child_launch::runs_in(
+                &parent.snapshot.cwd,
+                &body.request().cwd,
+                body.request().same_tree,
+                &cfg.orchestration,
+            );
+            body.request_mut().runs_in = Some(runs_in);
             if !body.request().force
                 && let Some(error) = crate::orchestration::child_launch::duplicate_role_child(
                     &self.core,

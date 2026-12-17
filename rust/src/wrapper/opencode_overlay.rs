@@ -128,5 +128,92 @@ pub fn permissions(
             }
         }
     }
+    v2_permissions(object, floor, permission, deny);
     serde_json::to_vec_pretty(&doc).map_err(io::Error::other)
+}
+
+/// OpenCode 2 reads its rules from a `permissions` list of
+/// `{action, resource, effect}` (not the `permission` map above), and the rule
+/// that comes later wins (the same order `withhold` relies on). A list the
+/// project already carries is treated as the map is: every `effect` below the
+/// floor is raised to it (`allow` to `ask` in the ask mode, so a project rule
+/// that allows everything does not let OpenCode run without asking), and the
+/// denied bash patterns follow the project's own rules. A project without that
+/// list is left without one: an older OpenCode need not accept the key. That
+/// `effect` takes the value `ask` is the one thing here this tree has not
+/// verified against OpenCode 2 itself.
+fn v2_permissions(object: &mut Map<String, Value>, floor: u8, permission: &str, deny: &[String]) {
+    let Some(Value::Array(rules)) = object.get_mut("permissions") else {
+        return;
+    };
+    for rule in rules.iter_mut() {
+        if let Some(effect) = rule.get_mut("effect") {
+            raise(effect, floor, permission);
+        }
+    }
+    for pattern in deny {
+        let rule = json!({"action": "bash", "resource": pattern, "effect": "deny"});
+        rules.retain(|existing| *existing != rule);
+        rules.push(rule);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_v2_permissions_list_gets_the_denied_bash_patterns_last() {
+        let original = br#"{"permissions":[{"action":"bash","resource":"*","effect":"allow"},{"action":"bash","resource":"rm*","effect":"deny"}],"permission":{"*":"ask"}}"#;
+        let deny = vec!["rm*".to_owned(), "git push*".to_owned()];
+        let written = permissions(Some(original), "allow", &deny).unwrap();
+        let doc: Value = serde_json::from_slice(&written).unwrap();
+        let rules = doc["permissions"].as_array().unwrap();
+        // The project's own rules stay in front, ours come after them.
+        assert_eq!(
+            rules[0],
+            json!({"action":"bash","resource":"*","effect":"allow"})
+        );
+        let tail: Vec<_> = rules.iter().rev().take(2).rev().cloned().collect();
+        assert_eq!(
+            tail,
+            vec![
+                json!({"action":"bash","resource":"rm*","effect":"deny"}),
+                json!({"action":"bash","resource":"git push*","effect":"deny"}),
+            ]
+        );
+        // A deny already there is not repeated.
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|r| r["resource"] == "rm*" && r["effect"] == "deny")
+                .count(),
+            1
+        );
+        // The v1 map still gets them too.
+        assert_eq!(doc["permission"]["bash"]["rm*"], "deny");
+        // The ask mode raises what the project allows, as it does the v1 map.
+        let all = br#"{"permissions":[{"action":"*","resource":"*","effect":"allow"}],"permission":{"*":"allow"}}"#;
+        let asked = permissions(Some(all), "ask", &[]).unwrap();
+        let asked: Value = serde_json::from_slice(&asked).unwrap();
+        assert_eq!(asked["permission"]["*"], "ask");
+        assert_eq!(asked["permissions"][0]["effect"], "ask");
+        // The bounded tier's own floor (allow) leaves them as they are.
+        let kept = permissions(Some(all), "allow", &[]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&kept).unwrap()["permissions"][0]["effect"],
+            "allow"
+        );
+        // No list in the project: none is added; no deny: nothing changes.
+        let plain = permissions(Some(br#"{"theme":"x"}"#), "allow", &deny).unwrap();
+        assert!(serde_json::from_slice::<Value>(&plain).unwrap()["permissions"].is_null());
+        let unchanged = permissions(Some(original), "allow", &[]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&unchanged).unwrap()["permissions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 }

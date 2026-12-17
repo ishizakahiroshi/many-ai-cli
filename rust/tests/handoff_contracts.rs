@@ -128,10 +128,10 @@ fn append_stamps_version_and_preserves_explicit_fields() {
     assert_eq!(records[0].session_id, 42);
     assert_eq!(records[0].kind, "unknown_future");
     // Source uses local RFC3339 time; the same instant can land on November 15
-    // east of UTC. Decode with chrono independently of the shared formatter.
-    let stamped = chrono::DateTime::parse_from_rfc3339(&records[0].ts).unwrap();
-    assert_eq!(stamped.timestamp(), 1_700_000_000);
-    assert_eq!(stamped.timestamp_subsec_nanos(), 0);
+    // east of UTC. Decode with jiff independently of the shared formatter.
+    let stamped: jiff::Timestamp = records[0].ts.parse().unwrap();
+    assert_eq!(stamped.as_second(), 1_700_000_000);
+    assert_eq!(stamped.subsec_nanosecond(), 0);
     assert_eq!(records[1].session_id, 9);
     assert_eq!(records[1].ts, "literal time");
     assert!(store.read_session(999).unwrap().is_empty());

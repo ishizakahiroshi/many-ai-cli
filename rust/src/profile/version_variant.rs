@@ -78,6 +78,22 @@ pub fn select<'a>(
         .find(|variant| pattern(&variant.version_pattern).is_some_and(|re| re.is_match(line)))
 }
 
+/// Whether a version line names an old major version (0 or 1, as `1.19.5` or
+/// `opencode v1.19.5`): the definition as written is the one for it. A line
+/// that names no version, or a newer one that no variant matches, is not.
+pub fn names_an_old_version(version: &str) -> bool {
+    let line = version.trim();
+    let word = line.split_whitespace().last().unwrap_or("");
+    let number = word.strip_prefix(['v', 'V']).unwrap_or(word);
+    let Some((major, rest)) = number.split_once('.') else {
+        return false;
+    };
+    rest.starts_with(|c: char| c.is_ascii_digit())
+        && !major.is_empty()
+        && major.chars().all(|c| c.is_ascii_digit())
+        && major.parse::<u32>().is_ok_and(|major| major <= 1)
+}
+
 /// The login arguments of a variant, when it declares its own.
 pub fn login_args(variant: &VersionVariantDefinition) -> Option<Vec<String>> {
     variant

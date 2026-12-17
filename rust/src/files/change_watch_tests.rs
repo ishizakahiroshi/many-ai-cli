@@ -113,6 +113,7 @@ fn fake(slot: Slot) -> Start {
 }
 
 fn repo() -> (tempfile::TempDir, String) {
+    crate::process::git::test_gate::hold_real_git_slot();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("synthetic repo");
     fs::create_dir_all(root.join(".git")).unwrap();
@@ -271,6 +272,35 @@ fn a_linked_worktree_watches_its_own_and_the_common_git_directory() {
     assert_eq!(dirs[1].origin, Origin::GitFull);
     // A repository's own `.git` directory is inside its work tree.
     assert_eq!(ChangeWatch::dirs(&main).unwrap().len(), 1);
+}
+
+#[test]
+fn a_commondir_or_gitdir_naming_another_machine_is_not_watched() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir
+        .path()
+        .join("main")
+        .join(".git")
+        .join("worktrees")
+        .join("w");
+    fs::create_dir_all(&own).unwrap();
+    let linked = dir.path().join("linked");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    for common in [
+        r"\\attacker.example\share\common.git",
+        "//attacker.example/share/common.git",
+        r"\\?\UNC\attacker.example\share\common.git",
+    ] {
+        fs::write(own.join("commondir"), format!("{common}\n")).unwrap();
+        assert!(ChangeWatch::dirs(&linked).is_none(), "{common}");
+    }
+    fs::write(
+        linked.join(".git"),
+        "gitdir: \\\\attacker.example\\share\\x.git\n",
+    )
+    .unwrap();
+    assert!(ChangeWatch::dirs(&linked).is_none());
 }
 
 /// Watching must not stand in the way of removing a worktree (the Hub's own

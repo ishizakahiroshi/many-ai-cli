@@ -226,6 +226,39 @@ fn memo_images_basename_limits_svg_and_orphan_cleanup() {
 }
 
 #[test]
+fn a_schedule_zone_must_be_spelled_exactly_as_the_database_does() {
+    // The bundled database would match `asia/tokyo`; Go's LoadLocation does not.
+    let after = crate::proto::time::parse_rfc3339("2026-10-04T23:00:00Z").unwrap();
+    for (zone, next) in [
+        ("Asia/Tokyo", Some("2026-10-05T00:00:00Z")),
+        ("asia/tokyo", None),
+        ("ASIA/TOKYO", None),
+        ("utc", None),
+        ("UTC", Some("2026-10-05T09:00:00Z")),
+    ] {
+        let schedule = super::schedule::Schedule {
+            kind: "daily".into(),
+            time: "09:00".into(),
+            timezone: zone.into(),
+        };
+        match next {
+            Some(text) => assert_eq!(
+                super::schedule::next(&schedule, after)
+                    .unwrap()
+                    .map(|time| crate::proto::time::format_with_offset(time, 0, false).unwrap())
+                    .as_deref(),
+                Some(text),
+                "{zone}"
+            ),
+            None => assert_eq!(
+                super::schedule::next(&schedule, after).unwrap_err(),
+                "unknown schedule timezone",
+                "{zone}"
+            ),
+        }
+    }
+}
+#[test]
 fn routine_schedule_matches_223_fixed_go_civil_time_cases() {
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/services/schedules.json")).unwrap();

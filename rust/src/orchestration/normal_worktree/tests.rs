@@ -15,6 +15,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        crate::process::git::test_gate::hold_real_git_slot();
         let temp = tempfile::tempdir().unwrap();
         // Git for Windows cannot read GIT_CONFIG_GLOBAL in Rust's verbatim
         // canonical spelling. Keep the native absolute tempfile spelling for

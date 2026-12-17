@@ -1,0 +1,4 @@
+# 途中データ（target\debug\incremental）を作らない。2026-12-14 に 1 日で約 10 GB 増え、D: を圧迫したため。
+# 2026-11-06 の実測（CLAUDE\development.md）では、置き場が約半分になりビルドも遅くならなかった。
+[build]
+incremental = false

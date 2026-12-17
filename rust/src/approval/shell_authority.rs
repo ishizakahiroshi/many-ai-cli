@@ -28,7 +28,9 @@
 //! The transcript is read by the caller outside the session lock (see
 //! `EngineOptions::pending_shell`); this module only parses and compares.
 use crate::{
-    approval::summary::{command_heading, mask_secrets, risk_before_masking, stricter},
+    approval::summary::{
+        command_heading, mask_secrets, risk_before_masking, stricter, text_is_high,
+    },
     proto::ApprovalSummary,
 };
 use serde_json::Value;
@@ -64,6 +66,15 @@ pub fn mentions_command_heading(bytes: &[u8]) -> bool {
 /// (audit K11 / P04).
 fn is_non_shell_approval_question(question: &str) -> bool {
     let lower = question.trim().to_ascii_lowercase();
+    // Audit C27: Claude asks of a shell command only "Do you want to proceed?".
+    // Any other "Do you want to ..." (fetch this content, use this tool, allow
+    // ...) belongs to a prompt of another kind, even with a `Bash command`
+    // heading still in the scrollback above it.
+    if let Some(rest) = lower.strip_prefix("do you want to ")
+        && rest.trim_end_matches(['?', ' ']) != "proceed"
+    {
+        return true;
+    }
     lower.starts_with("do you want to create ")
         || lower.starts_with("do you want to make this edit")
         || lower.starts_with("do you want to overwrite ")
@@ -105,6 +116,12 @@ pub fn pending_claude_shell_commands(tail: &[u8], starts_mid_line: bool) -> Vec<
 /// time, so a log can be read from its first record on and then followed as it
 /// grows (followup 9 of audit U3-B1: a call left before a tail read is still
 /// pending, and could make another call look like the only one).
+///
+/// A Codex rollout is read the same way (audit N2a, 2026-12-16): its tool calls
+/// (`function_call`, `custom_tool_call`, `local_shell_call`) are kept until the
+/// output with the same `call_id` is written, each as `UNREADABLE_CALL` (a
+/// Codex call never verifies a command; it only shows that the CLI is waiting
+/// on one of its own calls, which "approve all" requires).
 #[derive(Clone, Debug, Default)]
 pub struct PendingCalls {
     pending: Vec<(String, String)>,
@@ -118,7 +135,16 @@ impl PendingCalls {
     /// Takes one record, without its line break.
     pub fn feed(&mut self, line: &[u8]) {
         let has_call = contains(line, b"\"tool_use\"");
-        if !has_call && !contains(line, b"\"tool_result\"") {
+        let codex_call = CODEX_CALLS
+            .iter()
+            .any(|kind| contains(line, format!("\"{kind}\"").as_bytes()));
+        if !has_call
+            && !codex_call
+            && !contains(line, b"\"tool_result\"")
+            && !CODEX_OUTPUTS
+                .iter()
+                .any(|kind| contains(line, format!("\"{kind}\"").as_bytes()))
+        {
             return;
         }
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
@@ -126,11 +152,15 @@ impl PendingCalls {
             // escape, or a record cut by a crash with the next one written on
             // the same line) may hold the call the prompt is for. Without it,
             // a harmless call beside it could look like the only one.
-            if has_call {
+            if has_call || codex_call {
                 self.feed_unreadable(line);
             }
             return;
         };
+        if let Some(payload) = record.get("payload").filter(|payload| payload.is_object()) {
+            self.feed_codex(payload);
+            return;
+        }
         let Some(blocks) = record.pointer("/message/content").and_then(Value::as_array) else {
             return;
         };
@@ -163,14 +193,7 @@ impl PendingCalls {
                 }
                 Some("tool_result") => {
                     if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
-                        self.pending.retain(|(known, _)| known != id);
-                        if let Some(at) = self
-                            .unreadable
-                            .iter()
-                            .position(|ids| ids.iter().any(|known| known == id))
-                        {
-                            self.unreadable.remove(at);
-                        }
+                        self.answered(id);
                     }
                 }
                 _ => {}
@@ -178,18 +201,57 @@ impl PendingCalls {
         }
     }
 
+    /// One Codex rollout item: a call waits until its output is written.
+    fn feed_codex(&mut self, payload: &Value) {
+        let kind = payload
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = payload
+            .get("call_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if id.is_empty() {
+            return;
+        }
+        if CODEX_CALLS.contains(&kind) {
+            self.pending.retain(|(known, _)| known != id);
+            self.pending
+                .push((id.to_owned(), UNREADABLE_CALL.to_owned()));
+            if self.pending.len() > MAX_PENDING {
+                self.pending.remove(0);
+                self.overflowed = true;
+            }
+        } else if CODEX_OUTPUTS.contains(&kind) {
+            self.answered(id);
+        }
+    }
+
+    fn answered(&mut self, id: &str) {
+        self.pending.retain(|(known, _)| known != id);
+        if let Some(at) = self
+            .unreadable
+            .iter()
+            .position(|ids| ids.iter().any(|known| known == id))
+        {
+            self.unreadable.remove(at);
+        }
+    }
+
     /// One mark per call the unreadable record holds (at least one). The ids are
-    /// read without parsing: a quoted `"id"` key outside a string can only be a
-    /// key, since a quote inside a JSON string is escaped. A mark whose id was
-    /// not found is never cleared, and keeps the log's prompts unverified.
+    /// read without parsing: a quoted `"id"` (or Codex `"call_id"`) key outside a
+    /// string can only be a key, since a quote inside a JSON string is escaped. A
+    /// mark whose id was not found is never cleared, and keeps the log's prompts
+    /// unverified.
     fn feed_unreadable(&mut self, line: &[u8]) {
         let ids: Vec<String> = string_values(line, b"\"id\"")
+            .chain(string_values(line, b"\"call_id\""))
             .filter(|id| !id.is_empty())
             .take(MAX_IDS)
             .map(str::to_owned)
             .collect();
         let calls = string_values(line, b"\"type\"")
-            .filter(|value| *value == "tool_use")
+            .filter(|value| *value == "tool_use" || CODEX_CALLS.contains(value))
             .take(MAX_PENDING)
             .count()
             .max(1);
@@ -225,6 +287,10 @@ impl PendingCalls {
 /// Stands for a pending call whose command was not kept. It never matches the
 /// screen, and it makes any other pending call ambiguous.
 pub const UNREADABLE_CALL: &str = "\u{0}unreadable shell call";
+
+/// Codex rollout items that are a tool call, and those that answer one.
+const CODEX_CALLS: &[&str] = &["function_call", "custom_tool_call", "local_shell_call"];
+const CODEX_OUTPUTS: &[&str] = &["function_call_output", "custom_tool_call_output"];
 
 /// Audit U3-B1: the prompt can only be for one call when one call is unanswered
 /// (the same command twice is still one). With two, the screen text the model
@@ -320,7 +386,11 @@ pub fn authorize(
     pending: Option<&[String]>,
 ) -> (ApprovalSummary, CommandAuthority) {
     let Some(after) = heading_tail(question, context) else {
-        let risk = stricter("mid", &summary.risk).to_owned();
+        // Audit C19: nothing confirms which line is the command; a high one
+        // anywhere in the prompt text stops automatic and one-tap approval.
+        let body = format!("{question}\n{context}");
+        let floor = if text_is_high(&body) { "high" } else { "mid" };
+        let risk = stricter(floor, &summary.risk).to_owned();
         return (
             ApprovalSummary { risk, ..summary },
             CommandAuthority::NotHeading,
@@ -342,7 +412,9 @@ pub fn authorize(
             CommandAuthority::Verified,
         );
     }
-    let risk = stricter("mid", &summary.risk).to_owned();
+    // Audit C19: the whole text under the heading, not its first line.
+    let floor = if text_is_high(&after) { "high" } else { "mid" };
+    let risk = stricter(floor, &summary.risk).to_owned();
     (
         ApprovalSummary { risk, ..summary },
         CommandAuthority::Unverified,
@@ -391,6 +463,50 @@ mod tests {
             ]}
         })
         .to_string()
+    }
+
+    #[test]
+    fn audit_n2a_a_codex_rollout_call_waits_until_its_output_is_written() {
+        let call = |id: &str, kind: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"{kind}","name":"shell","arguments":"{{}}","call_id":"{id}"}}}}"#
+            )
+        };
+        let output = |id: &str, kind: &str| {
+            format!(
+                r#"{{"type":"response_item","payload":{{"type":"{kind}","call_id":"{id}","output":"done"}}}}"#
+            )
+        };
+        let mut calls = PendingCalls::default();
+        calls.feed(call("call_a", "function_call").as_bytes());
+        calls.feed(call("call_b", "custom_tool_call").as_bytes());
+        assert_eq!(calls.commands(), vec![UNREADABLE_CALL.to_owned(); 2]);
+        calls.feed(output("call_a", "function_call_output").as_bytes());
+        calls.feed(output("call_b", "custom_tool_call_output").as_bytes());
+        assert!(calls.commands().is_empty());
+        // Other rollout items (messages, events) change nothing.
+        calls.feed(
+            br#"{"type":"event_msg","payload":{"type":"exec_command_begin","call_id":"call_c"}}"#,
+        );
+        calls.feed(br#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}"#);
+        assert!(calls.commands().is_empty());
+        // A call record that does not parse still counts, until its output.
+        let mut broken = call("call_d", "function_call").into_bytes();
+        broken.truncate(broken.len() - 2);
+        calls.feed(&broken);
+        assert_eq!(calls.commands().len(), 1);
+        calls.feed(output("call_d", "function_call_output").as_bytes());
+        assert!(calls.commands().is_empty());
+        // A Codex call never verifies a heading prompt.
+        calls.feed(call("call_e", "function_call").as_bytes());
+        let pending = calls.commands();
+        let (_, authority) = authorize(
+            ApprovalSummary::default(),
+            "Bash command",
+            "  ls\nDo you want to proceed?",
+            Some(&pending),
+        );
+        assert_ne!(authority, CommandAuthority::Verified);
     }
 
     #[test]
@@ -470,6 +586,63 @@ mod tests {
     }
 
     #[test]
+    fn audit_c27_a_question_of_another_kind_never_verifies_against_a_scrollback_heading() {
+        let context = "Bash command\n\n  ls -la\n  List files";
+        let pending = vec!["ls -la".to_owned()];
+        // Only a shell command is asked with "Do you want to proceed?".
+        for question in [
+            "Do you want to allow Claude to fetch this content?",
+            "Do you want to use synthetic_tool?",
+            "Do you want to add this server?",
+        ] {
+            let (summary, authority) = authorize(
+                summarize(question, context),
+                question,
+                context,
+                Some(&pending),
+            );
+            assert_eq!(authority, CommandAuthority::NotHeading, "{question}");
+            assert_ne!(summary.risk, "low", "{question}");
+        }
+        let (_, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Verified);
+    }
+
+    #[test]
+    fn audit_c19_a_high_line_below_the_first_stops_what_the_transcript_cannot_confirm() {
+        // Two unanswered Bash calls: the prompt cannot be tied to either, and
+        // the second one's second line is what would run.
+        let pending = vec!["ls -la".to_owned(), "ls -la\nrm -rf ~/synthetic".to_owned()];
+        let context = "Bash command\n\n  ls -la\n  rm -rf ~/synthetic\n  Synthetic description";
+        let (summary, authority) = authorize(
+            summarize(QUESTION, context),
+            QUESTION,
+            context,
+            Some(&pending),
+        );
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_eq!(summary.risk, "high");
+        // A prompt with no transcript to read, and a harmless body, stay mid.
+        let harmless = "Bash command\n\n  ls -la\n  Synthetic description";
+        let (summary, authority) =
+            authorize(summarize(QUESTION, harmless), QUESTION, harmless, None);
+        assert_eq!(authority, CommandAuthority::Unverified);
+        assert_eq!(summary.risk, "mid");
+        // Codex shows no heading; the line under the question is the command.
+        let question = "Would you like to run the following command?";
+        let context = "  ls\n  rm -rf /synthetic";
+        let (summary, authority) = authorize(summarize(question, context), question, context, None);
+        assert_eq!(authority, CommandAuthority::NotHeading);
+        assert_eq!(summary.risk, "high");
+        let (summary, _) = authorize(summarize(question, "  ls -la"), question, "  ls -la", None);
+        assert_eq!(summary.risk, "mid");
+    }
+    #[test]
     fn transcript_pending_list_is_bounded() {
         let tail = (0..40)
             .map(|i| tool_use(&format!("id{i}"), "Bash", &format!("echo {i}")))
@@ -508,9 +681,10 @@ mod tests {
         assert_eq!(authority, CommandAuthority::Verified);
         assert_eq!(summary.risk, "high");
         assert_eq!(summary.command, "ls -la\nrm -rf ./x");
+        // Audit C19: unconfirmed, the lines under the heading are read too.
         let (summary, authority) = authorize(base, QUESTION, context, None);
         assert_eq!(authority, CommandAuthority::Unverified);
-        assert_eq!(summary.risk, "mid");
+        assert_eq!(summary.risk, "high");
     }
 
     #[test]
@@ -867,12 +1041,12 @@ mod tests {
             assert!(!decision.allowed, "{full}");
             assert_eq!(decision.reason, "危険操作は自動承認できません", "{full}");
         }
-        // Still low and matched: a redirection from a file, and output to
-        // PowerShell's null device.
+        // Still low and matched: a redirection from a file, and output to the
+        // null device (audit C18b: not `$null`, a variable in sh).
         for full in [
             "git status < ./synthetic.txt",
             "cat < ./synthetic.txt",
-            "cat ./synthetic.txt 2>\"$null\"",
+            "cat ./synthetic.txt 2>/dev/null",
         ] {
             let (summary, authority, allowed) = verified_decision(&policy, full);
             assert_eq!(authority, CommandAuthority::Verified, "{full}");

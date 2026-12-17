@@ -560,10 +560,7 @@ impl SubscriptionService {
         self.usage
             .set_account(provider, &resolved.id, status.account);
         if status.logged_in && !status.plan.trim().is_empty() {
-            loop {
-                let Ok(mut snapshot) = self.config.snapshot() else {
-                    break;
-                };
+            while let Ok(mut snapshot) = self.config.snapshot() {
                 if let Some(profile) =
                     snapshot
                         .config

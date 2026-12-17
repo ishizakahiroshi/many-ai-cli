@@ -32,6 +32,7 @@
 
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const BLOCK_NEEDLE = 'any-ai-cli:approval-rules';
 const CLAUDE_IMPORT_NEEDLE = '@~/.many-ai-cli/approval-rules.md';
@@ -58,8 +59,15 @@ function isRootMarkdown(file) {
 // 2026-10-19 に本線を Rust 版へ移したので、Rust の注入処理を読む（Go 版は go/ に凍結）。
 const WIRING_FILE = 'rust/src/wrapper/approval_injection.rs';
 
+// プロジェクトの根（このスクリプトの 1 つ上）。公開リポではリポジトリの直下と同じだが、
+// 開発の本拠地では下の段（projects/many-ai-cli）にある。git はこの根で動かし、パスは
+// 「HEAD:./」「:./」「--relative」でこの根から数える。「HEAD:<パス>」のままだと
+// リポジトリの直下から数えるので、下の段では配線の検査が読めずに落ち、検査の対象の
+// ファイルは別のファイル（直下の CLAUDE.md など）を読んでしまう。
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
 function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return execFileSync('git', args, { cwd: PROJECT_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
 function gitOrNull(args) {
@@ -71,7 +79,7 @@ function gitOrNull(args) {
 }
 
 function checkWiring() {
-  const src = gitOrNull(['show', `HEAD:${WIRING_FILE}`]);
+  const src = gitOrNull(['show', `HEAD:./${WIRING_FILE}`]);
   if (src === null) {
     return [`配線の検査に失敗: ${WIRING_FILE} が HEAD から読めません`];
   }
@@ -93,27 +101,33 @@ function checkWiring() {
 
 function stagedTargets() {
   // -z: 日本語名・引用符入りのパスを八進エスケープで返させない（読めず取りこぼすため）
-  const out = git(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR']);
+  // --relative: プロジェクトの根より下だけを、根から数えたパスで返させる
+  const out = git(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR', '--relative']);
   return out.split('\0').filter(Boolean)
     .filter(p => TARGET_BASENAMES.has(path.basename(p)) || isRootMarkdown(p));
 }
 
 function trackedTargets() {
+  // cwd を根にした ls-tree は、根より下だけを根から数えたパスで返す（--full-tree を付けない）
   const out = git(['ls-tree', '-r', '--name-only', '-z', 'HEAD']);
   return out.split('\0').filter(Boolean)
     .filter(p => TARGET_BASENAMES.has(path.basename(p)) || isRootMarkdown(p));
 }
 
 function readBlob(mode, file) {
-  const spec = mode === 'staged' ? `:${file}` : `HEAD:${file}`;
-  return gitOrNull(['show', spec]) ?? '';
+  const spec = mode === 'staged' ? `:./${file}` : `HEAD:./${file}`;
+  return gitOrNull(['show', spec]);
 }
 
 function findHits(mode, files) {
   const hits = [];
   for (const file of files) {
     const text = readBlob(mode, file);
-    if (!text) continue;
+    // 一覧に出たのに読めないファイルは、黙って飛ばさず落とす（検査したことにしない）
+    if (text === null) {
+      hits.push({ file, line: 0, kind: '読めません（検査できませんでした）' });
+      continue;
+    }
     const lines = text.split('\n');
     const strict = isRootMarkdown(file);
     lines.forEach((line, i) => {

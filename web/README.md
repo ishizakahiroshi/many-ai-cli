@@ -31,7 +31,7 @@
 
 | パッケージ | Version | URL |
 |---|---|---|
-| DOMPurify | 3.4.17 | https://github.com/cure53/DOMPurify/tree/3.4.17/ |
+| DOMPurify | 3.5.1 | https://github.com/cure53/DOMPurify/tree/3.5.1/ |
 | marked | 12.0.2 | https://github.com/markedjs/marked/tree/v12.0.2/ |
 | highlight.js | 11.10.0 | https://github.com/highlightjs/highlight.js/tree/11.10.0/ |
 | qrcode-generator | 1.4.4 | https://github.com/kazuhikoarase/qrcode-generator/tree/v1.4.4/ |

@@ -10,6 +10,8 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-18
+
 ### Added
 
 - An AI CLI you added can have more than one subscription profile. Enter the
@@ -98,8 +100,42 @@ Release artifacts are published at
   version 1 or unreadable, such a profile does not start instead of passing
   them.
 
+### Changed
+
+- **Routine schedules use the time zone rules bundled with the Hub, the same on
+  every OS.** They come from the IANA time zone database 2026f (2025b before).
+  Schedules in zones whose rules changed since 2025b now follow the new rules,
+  for example British Columbia from November 2026, later dates in Alberta,
+  Manitoba and the Northwest Territories, and Morocco and Cuba. A zone is still
+  named exactly as in the database (`Asia/Tokyo`, not `asia/tokyo`).
+- **Date and time handling moved to `jiff`**, because `chrono` and `chrono-tz`
+  are no longer maintained (RUSTSEC-2026-0543, RUSTSEC-2026-0555). Times in
+  logs, file names, the dashboard and HTTP headers keep the same form. The local
+  time zone is now read the same way on every OS: from `TZ` when it is set,
+  otherwise from the OS setting (on Windows `TZ` was ignored before). On Windows,
+  local times before 1970 now follow the IANA history of your zone, as they
+  already did on Linux and macOS.
+- **Approve all no longer answers a Claude Code or Codex prompt that the CLI's
+  own record does not show as waiting.** For these two it answers only while the
+  transcript has a tool call waiting for an answer; a prompt that is only on the
+  screen (numbered choices, the folder-trust question at startup) waits for you.
+- **An AI CLI id cannot be `common`, `declarations` or `confirmations`**, names
+  the dashboard uses itself. One registered as `confirmations` before keeps
+  working but cannot be read again from the dashboard.
+- **Building from source needs Rust 1.100.1** (was 1.90.0).
+
 ### Fixed
 
+- A Claude Code subscription profile now gets the reply language (`language`)
+  of your default settings, so Claude no longer falls back to English after you
+  add a profile. It is copied when the profile is made and kept in step at each
+  launch, like the other synced preferences; a profile that should differ can
+  list it in `profile_owned_keys`. Only a short language name such as
+  `Japanese` or `pt-BR` is carried.
+- A Claude Code child with limited permissions no longer prints six warnings
+  about permission rules when it starts. The Hub stopped passing rule forms that
+  Claude Code does not apply; the rules that keep the child out of Git's
+  metadata and the Hub's own folder are unchanged.
 - Approval popups no longer flicker between stale prompts when a CLI redraws its
   screen (for example after switching session cards): the screen is read once
   it has been quiet for a moment, and only the prompt waiting at the bottom
@@ -155,6 +191,34 @@ Release artifacts are published at
   an `Origin` must still name an allowed one, and every other method still
   needs one (#58).
 
+- **Fixes in the dashboard's confirmations.** A request to change the AI
+  CLIs closes itself when it expires, and a late answer says it is no longer
+  waiting; requests queued behind **Later** are shown one after another; the
+  relay confirmation's table is laid out again; and a confirmation waits while
+  another dialog is open instead of covering it, leaving Esc to the dialog on
+  top. Invisible and direction-changing characters are shown as `U+XXXX` in
+  approval cards and in the child, relay and AI CLI change confirmations (the
+  value sent is unchanged; a model name with such characters gets a note).
+- **The child confirmation shows where the child will run**: in a new worktree
+  of which repository, or in the folder itself and why (worktrees turned off,
+  not a Git repository, or the same tree was asked for).
+- **A dashboard opened from another device hides what only works on the Hub's
+  own desktop**: opening a folder, a file in its default app or a terminal, and
+  the terminal app setting. There the new-session form picks a folder in the
+  page, and the log and attachment folder buttons copy the path instead.
+- **The Hub's own input waits for a prompt that has just appeared.** Before it
+  writes into a session (a first instruction, a board notice), the Hub reads a
+  screen it has not read yet, so a prompt that appeared a moment earlier is not
+  answered by that input.
+- **Claude Code and Codex prompts with a longer explanation under the choices
+  are recognized** while the transcript shows a call waiting for an answer (up
+  to 8 lines under the choices instead of 4).
+- **A done marker printed in the terminal before a Claude Code or Codex
+  session's transcript is found no longer finishes the session**, and a routine
+  after `/clear`, `/new` or `/resume` finishes again without Claude Code's
+  status line: until the Hub learns the new transcript, a marker in the terminal
+  counts too.
+
 ### Security
 
 - **The first instruction is no longer typed into an approval prompt.** A
@@ -164,6 +228,8 @@ Release artifacts are published at
   answer the prompt. The Hub now checks for an open approval before it types
   and again at the moment it writes; when one is open it types nothing and
   tells the board and the conductor that the instruction was not delivered.
+  This also holds when a wrapper reconnects and the Hub sends input it had
+  queued.
 - **CI and release builds use Bun 1.4.5.** Bun 1.4.5 is a security release
   that updates lsquic, c-ares, SQLite, llhttp and BoringSSL, with fixes in
   HTTP/3, TLS and DNS handling. The release jobs run `bun install` with Bun
@@ -180,7 +246,8 @@ Release artifacts are published at
   command heading.** Non-Bash pending tool calls in Claude's transcript now
   prevent a concurrent shell call from verifying as the sole pending command,
   explicit file-edit/create prompts no longer match scrollback shell headings,
-  and heading extraction reads from the last heading on screen.
+  and heading extraction reads from the last heading on screen. A command that
+  was already answered is never used to verify a later prompt.
 - **Hardened Hub identity checks across Service Worker, reconnects, DOM tickets
   and PIN login.** The Service Worker no longer stores the Hub token or appends
   `?token=` to notification-click URLs, `resetHubProof()` scrubs lingering
@@ -192,6 +259,97 @@ Release artifacts are published at
   `-p` credentials, `*_PASS=` / non-path `PWD=`, and multi-value `Cookie:`
   headers. Board `成果:` / `計画:` HTTPS links are restricted to known code
   hosting hosts or the configured board host.
+- **Approving the riskiest requests needs the dashboard itself, not only the
+  Hub token.** Starting a full-access, bypass or headless child, changing the AI
+  CLIs or running a CLI update, Approve all, and answering a high-risk approval
+  prompt (by button or by typing) need the dashboard's proof: the Hub token, a
+  sign-in cookie this Hub issued and still remembers, and the dashboard's own
+  address. The cookie's key now lives only in the Hub's memory, so after a Hub
+  restart the dashboard signs in again by itself. A dashboard reached without
+  the token (`hub.allow_loopback_without_token`, `hub.trusted_networks`) can
+  still watch sessions and answer ordinary prompts, but those requests wait for
+  a dashboard opened with the token. A program that holds the Hub token can
+  still obtain the proof; that token can already type into any session.
+- **`many-ai-cli provider add` / `remove` with a Hub running waits for your
+  approval on the dashboard.** The dashboard shows the id, the command it may
+  run, its arguments and environment variables, marks auto-approve arguments and
+  permission modes as dangerous, and shows invisible characters as `U+XXXX`.
+  Nothing changes until you approve; rejecting it, or no answer within 120
+  seconds, leaves everything as it was. At most 8 changes wait at a time.
+- **A relay that an AI conductor starts (`orchestrate relay`) asks you once.**
+  The confirmation lists each role's AI CLI, permission tier and folder, marking
+  full access as dangerous. Rejecting it, or no answer within 10 minutes, starts
+  nothing; after you approve, its children start without asking, within what you
+  approved, and resuming it after a Hub restart asks again. A relay started from
+  the dashboard is unchanged.
+- **A child in a folder outside the conductor's needs your approval, and some
+  folders are refused even then.** The confirmation shows the folder the request
+  resolves to. Credential and tool-settings folders (`.ssh`, `.claude`, `.aws`,
+  browser profiles, gcloud and the like) and the folders above them, your home
+  folder itself, a drive root, network and device paths, and a worktree of a
+  repository at your home folder or a drive root are refused. With confirmations
+  turned off, children stay inside the parent's folder. A conductor's own
+  request can no longer raise its child's permission tier.
+- **The child confirmation of an AI CLI you added says its permissions come from
+  its own launch arguments** and marks a bypass argument as dangerous; asking
+  for `bounded` no longer turns into full access through a fallback.
+- **Bounded children are narrowed further.** A bounded Claude child commits
+  only with a message on the command line (`git commit -m` / `-am`), never takes
+  paths from a file (`--pathspec-from-file`), and its search tools cannot read
+  the Hub's own folder; a bounded Copilot child asks before every `git add` and
+  `git commit`. The Git that bounded children and the Hub itself run fetches no
+  missing objects, uses no transport, never signs, and opens no editor or commit
+  template.
+- **Signing in through Tailscale is checked more closely.** The Hub accepts it
+  only for the dashboard's own request from another device, over HTTPS through
+  the root `tailscaled`; PIN attempts and push subscriptions ignore a
+  `Tailscale-User-Login` header that did not come that way. It is available only
+  on Linux with `tailscaled` running as root.
+- **Revoke all access no longer returns a link with the new token.** Only the
+  dashboard that asked receives it, after checking the Hub, and keeps it out of
+  the address bar and history. A plain-HTTP browser request is accepted only for
+  the address the Hub actually listens on.
+- **More dangerous command lines are judged high-risk**: escaped `&` and
+  redirections, options in any order and after global options, absolute paths
+  to programs and commands over several lines. Approve all and auto-approval
+  leave them to you.
+- **Paths are checked more strictly.** Every session folder check refuses
+  network and device paths; opening a folder or file on the Hub's desktop is
+  checked the same way, and a remote screen cannot open folders, pick a folder
+  or file on the Hub, or change the terminal app. The Files view no longer
+  writes through a link that leads out of the working folder, and more
+  credential files (AI CLI sign-in files, push subscriptions) are never shown.
+  Downloading a file from a remote machine needs the full sign-in, and the path
+  of a remote file opened through an attached SSH session reaches the remote
+  side without its shell reading it.
+- **Secrets are masked in everything the Hub sends out**: board updates, Web
+  Push and notification titles too, with more forms recognized (variables ending
+  in a secret word, `-p <password>`, quoted values with spaces, user info with
+  `@`, a cut-off PEM block). A CLI update passes only the environment it needs
+  and masks secrets in its saved log, its log API and the command it shows.
+- **An ACP or human-only AI CLI is refused on every automated path**, including
+  re-registering, re-attaching after a Hub restart and resuming a relay; a
+  disabled ACP provider, or one in a folder that is too broad or a network path,
+  cannot be opened. An ACP agent's permission request is answered only for its
+  own conversation and never while a conversation is replayed, and Approve all
+  answers it only with a one-time allow.
+- **Files the Hub keeps are protected further.** An existing `config.yaml` gets
+  owner-only permissions when the Hub starts, not only its folder; on Linux and
+  macOS the database's `-wal` and `-shm` files get the same owner-only checks and
+  links are not followed.
+- **The slash-command lists fetched from GitHub**: a trial-mode Hub fetches
+  nothing, a redirect is followed only to `raw.githubusercontent.com`, and a
+  failed fetch keeps the list already installed.
+- **An OpenCode version the Hub cannot read no longer counts as OpenCode 1** for
+  a subscription profile: the profile does not start.
+- **A relay's plan file reached through a link is checked again**: links
+  tracked by Git and unknown folders outside are refused, while a link of your
+  own that Git ignores keeps working.
+- **Markdown previews drop `id` and `name` attributes** in the Files view, on
+  this PC and over SSH.
+- **Dependencies**: `serde_json` 1.0.157 (RUSTSEC-2026-0650), `rustix` 1.1.6,
+  `ecdsa` 0.17.1 and `pin-project-lite` 0.2.19 (the earlier versions were
+  yanked); `zip` and `tar`, which nothing used, are removed.
 
 ## [0.13.0] - 2026-12-07
 
@@ -5512,7 +5670,8 @@ preparation, so v0.1.1 is the earliest version visible on GitHub.
 - Gemini CLI is intentionally out of scope for wrapping; see
   `docs/v0.2.0-any-ai-cli-design.md` for the rationale.
 
-[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.11.1...v0.12.1
 [0.11.1]: https://github.com/ishizakahiroshi/many-ai-cli/compare/v0.10.0...v0.11.1

@@ -60,6 +60,117 @@ pub(crate) fn loopback_peer_is_superuser(peer_port: u16, server_port: u16) -> io
     }
 }
 
+/// Whether `ip` is an address of this machine. A socket can be bound only to
+/// an address the machine has, so binding one (to port 0, UDP: nothing is
+/// sent, no port is held after) tells. Any other failure than "not an address
+/// of this machine" counts as an answer of yes: callers refuse on yes.
+pub(crate) fn address_is_this_machine(ip: std::net::IpAddr) -> bool {
+    match std::net::UdpSocket::bind((ip, 0)) {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::AddrNotAvailable,
+    }
+}
+
+/// Whether `ip` is this machine's own tailnet address, as tailscaled reports
+/// it (`tailscale ip`). With `--tun=userspace-networking` the tailnet address is
+/// on no interface, so [`address_is_this_machine`] cannot see it; a request
+/// another local user sent through tailscaled's proxy to this machine's own
+/// `tailscale serve` then names that address as its client (audit C01). Only
+/// Linux takes Tailscale's identity (see [`loopback_peer_is_superuser`]); other
+/// systems answer `false` without running anything.
+pub(crate) fn address_is_own_tailnet(ip: std::net::IpAddr) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        tailnet::own_addresses().contains(&ip)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ip;
+        false
+    }
+}
+/// Whether `ip` is this machine's: one of its interface addresses, or its own
+/// tailnet address (`tailnet`).
+pub(crate) fn is_own_address(
+    ip: std::net::IpAddr,
+    interface: impl FnOnce(std::net::IpAddr) -> bool,
+    tailnet: impl FnOnce(std::net::IpAddr) -> bool,
+) -> bool {
+    interface(ip) || tailnet(ip)
+}
+/// The addresses `tailscale ip` prints, one per line. Lines that are not an
+/// address are skipped.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_tailscale_ip(text: &str) -> Vec<std::net::IpAddr> {
+    text.lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+#[cfg(target_os = "linux")]
+mod tailnet {
+    use std::{
+        io::Read,
+        net::IpAddr,
+        process::{Command, Stdio},
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+    /// A successful answer is kept this long: the addresses change only when
+    /// the node is re-registered.
+    const KEEP: Duration = Duration::from_secs(300);
+    /// `tailscale ip` answers from the local daemon at once; a sign-in does not
+    /// wait longer than this for it.
+    const WAIT: Duration = Duration::from_secs(2);
+    static CACHE: Mutex<Option<(Instant, Vec<IpAddr>)>> = Mutex::new(None);
+    /// This node's tailnet addresses, or none when `tailscale ip` cannot be run
+    /// or does not answer in time (then only the interface check applies).
+    pub(super) fn own_addresses() -> Vec<IpAddr> {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((at, addresses)) = cache.as_ref()
+            && at.elapsed() < KEEP
+        {
+            return addresses.clone();
+        }
+        let Some(addresses) = run() else {
+            return Vec::new();
+        };
+        *cache = Some((Instant::now(), addresses.clone()));
+        addresses
+    }
+    fn run() -> Option<Vec<IpAddr>> {
+        let mut child = Command::new("tailscale")
+            .arg("ip")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        let mut text = String::new();
+        child
+            .stdout
+            .take()?
+            .take(64 * 1024)
+            .read_to_string(&mut text)
+            .ok()?;
+        let addresses = super::parse_tailscale_ip(&text);
+        (!addresses.is_empty()).then_some(addresses)
+    }
+}
+
 /// [`loopback_listener_is_own`] for callers that must not send anything when
 /// the answer is unknown.
 pub(crate) fn require_own_loopback_listener(port: u16) -> io::Result<()> {
@@ -659,6 +770,31 @@ mod tests {
     use super::*;
     use crate::process::wrapper_startup::recovery_identity::test_support::Bystander;
 
+    // Audit C01 (userspace networking): the node's own tailnet address counts as
+    // this machine even when no interface has it.
+    #[test]
+    fn audit_c01_the_own_tailnet_address_counts_as_this_machine() {
+        let output = "192.0.2.7\n2001:db8::7\n\nnot an address\n";
+        let tailnet = parse_tailscale_ip(output);
+        assert_eq!(
+            tailnet,
+            vec![
+                "192.0.2.7".parse::<std::net::IpAddr>().unwrap(),
+                "2001:db8::7".parse().unwrap(),
+            ]
+        );
+        let own = |ip| is_own_address(ip, |_| false, |ip| tailnet.contains(&ip));
+        assert!(own("192.0.2.7".parse().unwrap()));
+        assert!(own("2001:db8::7".parse().unwrap()));
+        assert!(!own("192.0.2.8".parse().unwrap()));
+        assert!(is_own_address(
+            "192.0.2.1".parse().unwrap(),
+            |_| true,
+            |_| false
+        ));
+        assert!(parse_tailscale_ip("").is_empty());
+    }
+
     #[test]
     fn audit_u31_the_owner_is_the_process_that_holds_the_loopback_listener() {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -669,6 +805,16 @@ mod tests {
         drop(listener);
         assert!(!loopback_listeners_owned_by(port, std::process::id()).unwrap());
         assert!(!loopback_listeners_owned_by(port, 0).unwrap());
+    }
+
+    #[test]
+    fn audit_c01_an_address_of_this_machine_is_told_from_another_devices() {
+        use std::net::{IpAddr, Ipv4Addr};
+        assert!(address_is_this_machine(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        // 192.0.2.0/24 is documentation space: no machine has it assigned.
+        assert!(!address_is_this_machine(IpAddr::V4(Ipv4Addr::new(
+            192, 0, 2, 77
+        ))));
     }
 
     #[test]

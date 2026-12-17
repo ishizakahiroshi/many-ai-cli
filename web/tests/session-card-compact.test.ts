@@ -152,6 +152,7 @@ test('header omits empty launch/branch values and preserves Git-button focus wit
     providerDisplayName: () => 'Provider', safeClassToken: String, providerIconHtml: () => '', getSessionAgentInfo: () => ({}),
     stateLabel: String, abbreviateBranchName, permissionModeChipHtml: (mode: string) => mode ? '<span>At launch: synthetic</span>' : '',
     openSessionGitTab: (id: number) => opened.push(id), executionModeKind: () => 'interactive',
+    renderChromeNotice: () => {},
   };
   run(between(settings, 'export function renderSessionInfoChip', '// D12:'), ctx);
   ctx.renderSessionInfoChip();

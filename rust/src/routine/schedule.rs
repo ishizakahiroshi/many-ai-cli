@@ -1,6 +1,10 @@
 //! Civil-time routine scheduling, including the Go time.Date ambiguity choice.
 use crate::proto::time::Timestamp;
-use chrono::{DateTime, Datelike, Days, LocalResult, NaiveTime, Offset, TimeZone, Utc, Weekday};
+use jiff::{
+    ToSpan,
+    civil::{Time, Weekday},
+    tz::{AmbiguousOffset, Offset},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,10 +30,10 @@ pub fn next(schedule: &Schedule, after: Timestamp) -> Result<Option<Timestamp>, 
         && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
     {
         parts[0]
-            .parse::<u32>()
+            .parse::<i8>()
             .ok()
-            .zip(parts[1].parse::<u32>().ok())
-            .and_then(|(h, m)| NaiveTime::from_hms_opt(h, m, 0))
+            .zip(parts[1].parse::<i8>().ok())
+            .and_then(|(h, m)| Time::new(h, m, 0, 0).ok())
     } else {
         None
     };
@@ -37,38 +41,48 @@ pub fn next(schedule: &Schedule, after: Timestamp) -> Result<Option<Timestamp>, 
     if schedule.timezone.is_empty() || schedule.timezone == "Local" {
         return Err("schedule timezone is required".into());
     }
-    let zone: chrono_tz::Tz = schedule
-        .timezone
-        .parse()
-        .map_err(|_| "unknown schedule timezone")?;
-    let after: DateTime<Utc> = crate::proto::time::utc(after).map_err(|e| e.to_string())?;
-    let first = after.with_timezone(&zone).date_naive();
+    // The bundled database matches names without regard to case; Go's
+    // LoadLocation takes only the exact name, so a differently cased one is
+    // unknown here too.
+    let zone = jiff::tz::db()
+        .get(&schedule.timezone)
+        .ok()
+        .filter(|zone| zone.iana_name() == Some(schedule.timezone.as_str()))
+        .ok_or("unknown schedule timezone")?;
+    let after = crate::proto::time::utc(after).map_err(|e| e.to_string())?;
+    let first = after.to_zoned_datetime(zone.clone()).date();
     for offset in 0..9 {
         let date = first
-            .checked_add_days(Days::new(offset))
-            .ok_or("no next schedule time")?;
-        if schedule.kind == "weekdays" && matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            .checked_add(offset.days())
+            .map_err(|_| "no next schedule time")?;
+        if schedule.kind == "weekdays"
+            && matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
+        {
             continue;
         }
-        let wall = date.and_time(clock);
-        let candidate = match zone.from_local_datetime(&wall) {
-            LocalResult::Single(v) => v,
-            LocalResult::None => continue,
-            LocalResult::Ambiguous(a, b) => {
+        let wall = date.to_datetime(clock);
+        let chosen = match zone.to_ambiguous_timestamp(wall).offset() {
+            AmbiguousOffset::Unambiguous { offset } => offset,
+            AmbiguousOffset::Gap { .. } => continue,
+            AmbiguousOffset::Fold { before, after } => {
                 // Go first looks up the wall-clock seconds as though they were UTC.
                 // This selects early US and late European fall-back occurrences.
-                let offset = zone.offset_from_utc_datetime(&wall).fix().local_minus_utc();
-                if a.offset().fix().local_minus_utc() == offset {
-                    a
+                let as_utc = Offset::UTC
+                    .to_timestamp(wall)
+                    .map_err(|_| "no next schedule time")?;
+                if zone.to_offset(as_utc) == before {
+                    before
                 } else {
-                    b
+                    after
                 }
             }
         };
-        if candidate.with_timezone(&Utc) > after {
+        let candidate = chosen
+            .to_timestamp(wall)
+            .map_err(|_| "no next schedule time")?;
+        if candidate > after {
             return Ok(Some(
-                crate::proto::time::from_utc(candidate.with_timezone(&Utc))
-                    .map_err(|e| e.to_string())?,
+                crate::proto::time::from_utc(candidate).map_err(|e| e.to_string())?,
             ));
         }
     }

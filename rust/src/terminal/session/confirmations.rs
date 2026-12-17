@@ -51,6 +51,18 @@ pub trait ConfirmationExecutor: Send + Sync {
         request: ConfirmedChildRequest,
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>>;
+    /// Where the folder a request names lies for a child nobody has placed
+    /// (see `ChildPreparer::plan_cwd`), or `None` for an executor that does not
+    /// look at folders. A refusal (a credential folder, home, a share) is an
+    /// error.
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<crate::orchestration::child_launch::ChildFolder>, SessionError> {
+        let _ = (parent, requested);
+        Ok(None)
+    }
     fn record_refusal<'a>(
         &'a self,
         pending: &'a PendingSpawnConfirmation,
@@ -267,9 +279,23 @@ impl SpawnConfirmations for SessionEngine {
         // Snapshot/validation can call application code. Revalidate the exact
         // entry after returning so replacement or auth rotation cannot be lost.
         let presentation = executor.presentation()?;
+        // A relay approval counts only for the plan the dashboard displayed.
+        if response.approved && !pending.body.request().relay_gate.is_empty() {
+            let shown = crate::proto::core::relay_plan_ack(&pending.body.request().relay_gate);
+            if response.relay_plan_ack.as_deref() != Some(shown.as_str()) {
+                return Err(SessionError::InvalidRequest(
+                    "relay_plan_mismatch: the approval does not carry the plan it displayed".into(),
+                ));
+            }
+        }
+        // A full-access or headless child the token alone approved is refused
+        // after the authorization checks below, so an expired one is told first.
+        let mut needs_dashboard = None;
         let body = if response.approved {
             let mut body = pending.body.clone().approve(&response, proof.clone())?;
             validate_launch_options(&mut body)?;
+            needs_dashboard =
+                require_dashboard_for_unattended_access(&body, &proof, &presentation).err();
             validate_chosen_subscription(&body, &response, &presentation.config)?;
             match executor.prepare_billing(body, response.billing_revision.as_deref()) {
                 Ok(body) => Some(body),
@@ -303,6 +329,9 @@ impl SpawnConfirmations for SessionEngine {
         }
         if state.auth_epoch != proof.auth_epoch() {
             return Err(SessionError::AuthenticationExpired);
+        }
+        if let Some(refusal) = needs_dashboard {
+            return Err(refusal);
         }
         let entry = state
             .confirmations
@@ -359,6 +388,32 @@ impl SpawnConfirmations for SessionEngine {
 }
 
 impl SessionEngine {
+    /// The asker gave up waiting (a timeout or a cancel): the confirmation
+    /// leaves the dashboard, its slot is released, and a late answer finds nothing
+    /// pending. A confirmation already being decided is left to finish.
+    pub fn withdraw_confirmation(&self, id: &SpawnConfirmationId) -> CoreEffects {
+        let mut state = lock(&self.state);
+        if state
+            .confirmations
+            .get(id)
+            .is_none_or(|entry| entry.decision.is_some())
+        {
+            return CoreEffects::default();
+        }
+        let entry = state.confirmations.remove(id).expect("checked entry");
+        state.admission.release_children(&entry.pending.admission);
+        entry.completion.finish(ConfirmationWaitOutcome::Decided(
+            ConfirmationOutcome::TimedOut,
+        ));
+        let mut effects = CoreEffects::default();
+        effects.0.push(CoreEffect::Broadcast(closed_message(
+            &entry.pending,
+            &ConfirmationOutcome::TimedOut,
+        )));
+        state.route(effects)
+    }
+}
+impl SessionEngine {
     /// The Hub first stops accepting operations, then calls this hook and
     /// cancels/drains committed tasks through its separate task owner. Pending
     /// waiters stop and reservations release without a fabricated wire reason.
@@ -370,7 +425,9 @@ impl SessionEngine {
             entry.completion.finish(ConfirmationWaitOutcome::HubStopped);
         }
     }
-    fn confirmation_executor(&self) -> Result<Arc<dyn ConfirmationExecutor>, SessionError> {
+    pub(crate) fn confirmation_executor(
+        &self,
+    ) -> Result<Arc<dyn ConfirmationExecutor>, SessionError> {
         self.options
             .confirmation_executor
             .clone()
@@ -379,6 +436,55 @@ impl SessionEngine {
     pub(super) fn confirmation_disclosure(&self) -> Result<ConfirmationPresentation, SessionError> {
         self.confirmation_executor()?.presentation()
     }
+}
+/// A child that would run with full access (the CLI's own prompts bypassed)
+/// or without a screen (headless) is approved only by a decision that carries
+/// the dashboard's proof. A caller holding only the Hub token gets 403 and the
+/// confirmation stays pending, as for API key billing (followups stage 0). The
+/// proof is not a strict barrier (see `VerifiedConfirmationRequest::from_ui`);
+/// it makes a program that holds the token ask for a cookie and forge the
+/// browser's headers instead of posting the answer.
+fn require_dashboard_for_unattended_access(
+    body: &ResolvedChildSpawn,
+    proof: &VerifiedConfirmationRequest,
+    presentation: &ConfirmationPresentation,
+) -> Result<(), SessionError> {
+    // A relay approval has its own check after the answer (`relay_needs_dashboard`),
+    // which closes the confirmation with a reason the conductor reads.
+    if proof.from_ui() || !body.request().relay_gate.is_empty() {
+        return Ok(());
+    }
+    let request = body.request();
+    let orchestration = &presentation.config.orchestration;
+    let approval = child_options::resolve_permission(
+        &request.provider,
+        &request.permission_preset,
+        &request.execution_mode,
+        body.origin(),
+        orchestration,
+    );
+    let mut mode = config::normalize_execution_mode(&request.execution_mode);
+    if mode.is_empty() {
+        mode = orchestration.child_execution_mode_default();
+    }
+    let bypass = |value: &str| value.trim() == "bypassPermissions";
+    let unattended = approval.tier == config::PERMISSION_PRESET_FULL
+        || bypass(&approval.permission_mode)
+        || bypass(&request.permission_mode)
+        || presentation
+            .child_providers
+            .launch_bypass(&request.provider)
+        || mode == config::EXECUTION_MODE_HEADLESS;
+    if unattended {
+        return Err(SessionError::ChildLaunch {
+            status: 403,
+            code: "human_confirmation_required".into(),
+            detail:
+                "a child with full access or without a screen is approved only from the dashboard"
+                    .into(),
+        });
+    }
+    Ok(())
 }
 fn validate_launch_options(body: &mut ResolvedChildSpawn) -> Result<(), SessionError> {
     let body = body.request_mut();
@@ -477,7 +583,7 @@ fn billing_disclosure_data(
     billing: &config::headless_billing::BillingDisclosure,
 ) -> Vec<u8> {
     let api = body.billing_mode.trim() == config::headless_billing::API_KEY;
-    serde_json::to_vec(&serde_json::json!({
+    let mut data = serde_json::json!({
         "version": 1,
         "billing_mode": if api {
             config::headless_billing::API_KEY
@@ -489,8 +595,18 @@ fn billing_disclosure_data(
         "billing_profiles": billing.profiles,
         "billing_revision": billing.revision,
         "billing_unavailable": billing.unavailable.map(|error| error.to_string()),
-    }))
-    .unwrap_or_default()
+    });
+    // A relay start asks once for the whole plan: every role with its provider,
+    // the tier it will really run at and its folder.
+    if !body.relay_gate.is_empty() {
+        data["relay_roles"] = serde_json::json!(body.relay_gate);
+        data["relay_plan_ack"] =
+            serde_json::json!(crate::proto::core::relay_plan_ack(&body.relay_gate));
+    } else if let Some(runs_in) = &body.runs_in {
+        // Where a spawn-child will run (a new worktree or the folder itself).
+        data["runs_in"] = serde_json::json!(runs_in);
+    }
+    serde_json::to_vec(&data).unwrap_or_default()
 }
 impl State {
     pub(super) fn confirmation_frames(
@@ -527,6 +643,7 @@ fn closed_message(
         ConfirmationOutcome::Refused => ("refused", 0, String::new()),
         ConfirmationOutcome::Superseded => ("superseded", 0, String::new()),
         ConfirmationOutcome::ParentEnded => ("parent_gone", 0, String::new()),
+        ConfirmationOutcome::TimedOut => ("timed_out", 0, String::new()),
         ConfirmationOutcome::SpawnFailed(error) => (
             "spawn_failed",
             0,
@@ -695,6 +812,13 @@ impl CommittedDecision {
             }
             ConfirmationOutcome::Refused
         };
+        // A relay approval holds one slot only while it is decided; give it back
+        // before the relay (which reserves its own) is told it was approved.
+        if !self.pending.body.request().relay_gate.is_empty() {
+            lock(&self.engine.state)
+                .admission
+                .release_children(&self.pending.admission);
+        }
         self.completion
             .finish(ConfirmationWaitOutcome::Decided(outcome.clone()));
         let effects = self

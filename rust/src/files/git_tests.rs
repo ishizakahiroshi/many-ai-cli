@@ -24,6 +24,7 @@ fn porcelain(service: &FilesService, root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 async fn repo() -> (tempfile::TempDir, FilesService, PathBuf) {
+    crate::process::git::test_gate::hold_real_git_slot();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("synthetic repo 日本語");
     fs::create_dir(&root).unwrap();
@@ -64,7 +65,10 @@ async fn repo() -> (tempfile::TempDir, FilesService, PathBuf) {
     // (an error naming index.lock, say) became "pipes failed to close".
     // These tests are about the answer, so the pipes get longer to close.
     service.git_pipe_drain = Some(Duration::from_secs(10));
-    Git::new(&service, 5)
+    // Setting up is not what any test here checks: give `git init` the 20 s
+    // the test bodies use, not the 5 s it once had (audit X4: on a machine
+    // running every test thread it was stopped at 5 s with nothing on stderr).
+    Git::new(&service, 20)
         .run(&root, &["init", "-b", "synthetic"])
         .await
         .unwrap();

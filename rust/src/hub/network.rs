@@ -45,6 +45,45 @@ pub fn blocked_public(ip: IpAddr) -> bool {
         }
     }
 }
+/// The only host a release resource fetch may be redirected to. The first
+/// request goes to the configured source; a redirect never leaves GitHub's
+/// raw content host, so a moved or hijacked source cannot hand the client to
+/// an arbitrary public site.
+pub const RESOURCE_REDIRECT_HOST: &str = "raw.githubusercontent.com";
+pub fn resource_redirect_allowed(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none_or(|port| port == 443)
+        && url.host_str().is_some_and(|host| {
+            host.trim_end_matches('.')
+                .eq_ignore_ascii_case(RESOURCE_REDIRECT_HOST)
+        })
+}
+/// Where the project's own resources live. A source under this prefix is the
+/// built-in default; anything else is a source the user chose.
+pub const DEFAULT_RESOURCE_PREFIX: &str =
+    "https://raw.githubusercontent.com/ishizakahiroshi/many-ai-cli/main/resources/";
+/// Whether a fetch that started at `source` may follow a redirect to `next`.
+/// The built-in default source stays on the raw content host. A source the
+/// user set in the configuration may be moved anywhere over https (a gist
+/// raw URL, their own server in front of a CDN), but never to plain http or
+/// to a URL that carries credentials.
+pub fn redirect_allowed(source: &str, next: &url::Url) -> bool {
+    if source.trim().starts_with(DEFAULT_RESOURCE_PREFIX) {
+        return resource_redirect_allowed(next);
+    }
+    let authority_has_userinfo = next
+        .as_str()
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .is_some_and(|authority| authority.contains('@'));
+    next.scheme() == "https"
+        && next.host_str().is_some_and(|host| !host.is_empty())
+        && next.username().is_empty()
+        && next.password().is_none()
+        && !authority_has_userinfo
+}
 pub fn validate_url(raw: &str, policy: Policy) -> Result<url::Url, NetworkError> {
     let url = url::Url::parse(raw).map_err(|_| NetworkError("invalid request URL"))?;
     let scheme_ok = match policy {
@@ -133,6 +172,61 @@ pub fn validate_redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audit_c29_resource_redirects_stay_on_the_raw_content_host() {
+        let ok = |u: &str| resource_redirect_allowed(&url::Url::parse(u).unwrap());
+        assert!(ok(
+            "https://raw.githubusercontent.com/o/r/main/resources/x.md"
+        ));
+        assert!(ok("https://RAW.githubusercontent.com./o/r/main/x"));
+        for bad in [
+            "https://evil.example/x",
+            "https://raw.githubusercontent.com.evil.example/x",
+            "https://example.com/x",
+            "http://raw.githubusercontent.com/x",
+            "https://raw.githubusercontent.com:8443/x",
+            "https://github.com/o/r/raw/main/x",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        // userinfo, assembled so the fixture is not an e-mail lookalike
+        assert!(!ok(&format!("https://u{}raw.githubusercontent.com/x", '@')));
+    }
+    #[test]
+    fn audit_c9_redirect_policy_depends_on_whether_the_user_chose_the_source() {
+        let default = format!("{DEFAULT_RESOURCE_PREFIX}models/defaults.json");
+        let own = "https://example.invalid/my-models.json";
+        let to = |u: &str| url::Url::parse(u).unwrap();
+        // The default source only follows redirects on the raw content host.
+        assert!(redirect_allowed(
+            &default,
+            &to("https://raw.githubusercontent.com/a/b/c")
+        ));
+        assert!(!redirect_allowed(
+            &default,
+            &to("https://gist.githubusercontent.com/a/b")
+        ));
+        // A source the user chose may move to any https host.
+        assert!(redirect_allowed(
+            own,
+            &to("https://gist.githubusercontent.com/a/b")
+        ));
+        assert!(redirect_allowed(
+            own,
+            &to("https://cdn.example.invalid:8443/x")
+        ));
+        // Never to http or to a URL with credentials, whoever chose the source.
+        for source in [default.as_str(), own] {
+            assert!(!redirect_allowed(
+                source,
+                &to("http://raw.githubusercontent.com/x")
+            ));
+            assert!(!redirect_allowed(
+                source,
+                &to(&format!("https://u{}host.example.invalid/x", '@'))
+            ));
+        }
+    }
     #[test]
     fn public_dns_mixed_answers_and_mapped_private_are_blocked_before_dial() {
         let url = validate_url("https://example.invalid/data", Policy::ExternalHttps).unwrap();

@@ -247,7 +247,7 @@ pub async fn run_with_progress_mode(
     } else {
         vec![]
     };
-    let now_ms = || chrono::Utc::now().timestamp_millis();
+    let now_ms = || jiff::Timestamp::now().as_millisecond();
     // The screen decides "measured" vs "unknown" from this flag, so it follows
     // the same format test as the parser (not the provider name).
     let new_tracker = || {

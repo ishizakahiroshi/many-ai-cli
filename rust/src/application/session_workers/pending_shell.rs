@@ -1,5 +1,7 @@
 //! Reads the unanswered shell calls of a Claude transcript for approval
-//! authorization (audit U23, `approval::shell_authority`). Runs on a blocking
+//! authorization (audit U23, `approval::shell_authority`), and the unanswered
+//! tool calls of a Codex rollout, which "approve all" requires (audit N2a). Runs
+//! on a blocking
 //! thread, never under the session lock. Sub-agent calls are drawn in the same
 //! prompt but logged beside the parent (see subagent_activity), so every
 //! sub-agent log is read too: the one waiting on the prompt writes nothing more,
@@ -56,21 +58,22 @@ fn read(
     kept: &Mutex<Kept>,
     identity: &TranscriptSessionIdentity,
 ) -> Option<Vec<String>> {
-    if identity.provider != "claude" {
+    if !crate::approval::marker::transcript_approvals(&identity.provider) {
         return None;
     }
     let transcript = transcript_path::resolve(paths, identity)?;
-    read_transcript(paths, kept, &transcript)
+    read_transcript(paths, kept, &identity.provider, &transcript)
 }
 
-/// The pending calls of a Claude transcript and of its sub-agent logs.
+/// The pending calls of a transcript and of its sub-agent logs (Claude's).
 fn read_transcript(
     paths: &RuntimePaths,
     kept: &Mutex<Kept>,
+    provider: &str,
     transcript: &Path,
 ) -> Option<Vec<String>> {
     let mut pending = follow(paths, kept, transcript)?;
-    if let Some(dir) = subagent_activity::dir_for_transcript("claude", transcript)
+    if let Some(dir) = subagent_activity::dir_for_transcript(provider, transcript)
         && let Ok(found) = entries(paths, &dir)
     {
         let logs: Vec<PathBuf> = found
@@ -429,7 +432,8 @@ mod tests {
             );
         }
         let kept = Mutex::new(Kept::default());
-        let found = read_transcript(&paths, &kept, &transcript).expect("the logs are read");
+        let found =
+            read_transcript(&paths, &kept, "claude", &transcript).expect("the logs are read");
         assert_eq!(found.len(), 2, "{found:?}");
         let context = "Bash command\n\n  ls -la\n  List files";
         let (_, authority) = authorize(
@@ -440,14 +444,17 @@ mod tests {
         );
         assert_eq!(authority, CommandAuthority::Unverified);
         // Read again unchanged, the kept reading gives the same answer.
-        assert_eq!(read_transcript(&paths, &kept, &transcript), Some(found));
+        assert_eq!(
+            read_transcript(&paths, &kept, "claude", &transcript),
+            Some(found)
+        );
         // More sub-agent logs than are read: no answer.
         for i in 5..MAX_SUBAGENT_LOGS {
             write_log(&dir.join(format!("agent-{i}.jsonl")), &[], 3_000);
         }
-        assert!(read_transcript(&paths, &kept, &transcript).is_some());
+        assert!(read_transcript(&paths, &kept, "claude", &transcript).is_some());
         write_log(&dir.join("agent-extra.jsonl"), &[], 3_000);
-        assert_eq!(read_transcript(&paths, &kept, &transcript), None);
+        assert_eq!(read_transcript(&paths, &kept, "claude", &transcript), None);
     }
 
     #[test]

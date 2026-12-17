@@ -76,6 +76,12 @@ impl CatalogIo for NativeCatalogIo {
         source: &'a str,
     ) -> CoreFuture<'a, io::Result<BTreeMap<String, Vec<Model>>>> {
         Box::pin(async move {
+            if !self.paths.automatic_external_actions_allowed() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "model catalog fetch disabled in trial",
+                ));
+            }
             parsers::defaults(&external(source, None, Duration::from_secs(10), 256 * 1024).await?)
         })
     }
@@ -199,11 +205,14 @@ async fn external(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| io::Error::other("invalid catalog redirect"))?;
-            raw = target
+            let next = target
                 .url
                 .join(location)
-                .map_err(|_| io::Error::other("invalid catalog redirect"))?
-                .into();
+                .map_err(|_| io::Error::other("invalid catalog redirect"))?;
+            if !network::redirect_allowed(source, &next) {
+                return Err(io::Error::other("catalog redirect blocked"));
+            }
+            raw = next.into();
             continue;
         }
         if !response.status().is_success() {

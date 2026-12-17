@@ -223,7 +223,7 @@ impl IssueCli {
             .child_dir("reports", true)?;
         let name = format!(
             "report_{}.md",
-            chrono::Local::now().format("%Y%m%d_%H%M%S.%9f")
+            jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S.%9f")
         );
         dir.replace(&name, report::redact(markdown).as_bytes(), 0o600)?;
         let display = PathBuf::from("~/.many-ai-cli/reports").join(name);

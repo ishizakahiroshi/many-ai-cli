@@ -207,12 +207,18 @@ impl WrappedSessionSpawner for Io {
     }
 }
 async fn fixture(provider: &str) -> (tempfile::TempDir, SessionEngine, SessionBinding, Timestamp) {
+    fixture_with(provider, EngineOptions::default()).await
+}
+async fn fixture_with(
+    provider: &str,
+    options: EngineOptions,
+) -> (tempfile::TempDir, SessionEngine, SessionBinding, Timestamp) {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("trial");
     std::fs::create_dir(&runtime).unwrap();
     let paths = RuntimePaths::trial(&runtime, 49674, &root.path().join("installed")).unwrap();
     let engine = SessionEngine::new(
-        EngineOptions::default(),
+        options,
         Arc::new(SessionJournal::new(paths, None, JournalOptions::default())),
         Arc::new(Io),
         Arc::new(Io),
@@ -492,6 +498,7 @@ async fn codex_turn_activity_resumes_after_question_without_a_silent_standby_gap
 #[tokio::test]
 async fn git_work_predicate_and_marker_arriving_during_capture_prevent_false_fallback() {
     let (_root, engine, binding, at) = fixture("claude").await;
+    fall_back_to_the_terminal(&engine, binding);
     let ended = schedule(&engine, binding, at);
     assert!(
         engine
@@ -749,6 +756,7 @@ async fn transcript_prime_ignores_old_question_and_launch_user_acceptance_is_onc
 #[tokio::test]
 async fn reattachment_preserves_done_marker_gate_and_rejects_stale_worker_binding() {
     let (_root, engine, binding, at) = fixture("claude").await;
+    fall_back_to_the_terminal(&engine, binding);
     let ended = schedule(&engine, binding, at);
     output(
         &engine,
@@ -914,6 +922,13 @@ fn a_broken_closing_marker_does_not_swallow_the_next_turn() {
     );
 }
 
+/// The transcript was not found three times: the session falls back to the
+/// terminal as the source of the assistant's words (`TranscriptSource::miss`).
+fn fall_back_to_the_terminal(engine: &SessionEngine, binding: SessionBinding) {
+    for _ in 0..3 {
+        engine.observe_transcript_miss(binding).unwrap();
+    }
+}
 fn completed(effects: &CoreEffects) -> usize {
     effects
         .0
@@ -927,6 +942,7 @@ fn completed(effects: &CoreEffects) -> usize {
 #[tokio::test]
 async fn the_summary_is_read_from_the_screen_when_the_stream_is_garbled() {
     let (_root, engine, binding, at) = fixture("claude").await;
+    fall_back_to_the_terminal(&engine, binding);
     let effects = output(
         &engine,
         binding,
@@ -945,6 +961,7 @@ async fn the_summary_is_read_from_the_screen_when_the_stream_is_garbled() {
 #[tokio::test]
 async fn a_redrawn_summary_is_not_published_twice() {
     let (_root, engine, binding, at) = fixture("claude").await;
+    fall_back_to_the_terminal(&engine, binding);
     let first = "\x1b[1;1H[MANY-AI-CLI-DONE] first turn [/MANY-AI-CLI-DONE]";
     assert_eq!(completed(&output(&engine, binding, first, at)), 1);
     let later = at + Duration::from_secs(120);
@@ -1034,4 +1051,265 @@ fn a_summary_is_classified_by_how_its_first_sentence_ends() {
     ] {
         assert_eq!(classify(text), expected, "{text}");
     }
+}
+
+/// A provider whose transcript is read (claude, codex) takes its DONE block
+/// from the assistant's own transcript text. The same block in the raw terminal
+/// (a file or a command's output) finishes nothing.
+#[tokio::test]
+async fn a_done_block_in_raw_terminal_output_does_not_finish_a_transcript_session() {
+    use crate::approval::transcript::parser::AgentChatMessage;
+    for provider in ["claude", "codex"] {
+        let (_root, engine, binding, at) = fixture(provider).await;
+        let assistant = |text: &str| AgentChatMessage {
+            role: "assistant".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        // The transcript is being read.
+        engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("owned.jsonl"),
+                &[assistant("working on it")],
+                false,
+                at,
+            )
+            .unwrap();
+        // `cat notes.md` shows a block that a file contains.
+        let shown = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] planted by a file [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(5),
+        );
+        assert_eq!(completed(&shown), 0, "{provider}");
+        // Shown on the card, but no completion event: nothing a routine, the
+        // handoff board or the board sync would act on.
+        assert!(
+            !shown.0.iter().any(|effect| matches!(
+                effect,
+                CoreEffect::Notify(CoreEvent::CompletionRecord { .. })
+            )),
+            "{provider}"
+        );
+        assert_eq!(
+            engine.details(binding.session).unwrap().done.unwrap().text,
+            "planted by a file",
+            "{provider}"
+        );
+        // A repeat of the same terminal block is not shown twice.
+        let again = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] planted by a file [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(6),
+        );
+        assert!(
+            !again.0.iter().any(|effect| matches!(
+                effect,
+                CoreEffect::Broadcast(message) if message.r#type == "done_summary"
+            )),
+            "{provider}"
+        );
+        // The assistant's own message is the source that counts.
+        let said = engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("owned.jsonl"),
+                &[assistant(
+                    "All set.\n[MANY-AI-CLI-DONE] really finished [/MANY-AI-CLI-DONE]",
+                )],
+                false,
+                at + Duration::from_secs(70),
+            )
+            .unwrap();
+        assert_eq!(completed(&said), 1, "{provider}");
+        assert_eq!(
+            engine.details(binding.session).unwrap().done.unwrap().text,
+            "really finished",
+            "{provider}"
+        );
+        // History read on startup (prime) is never a new completion.
+        let (_root, engine, binding, at) = fixture(provider).await;
+        let primed = engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("owned.jsonl"),
+                &[assistant("[MANY-AI-CLI-DONE] old [/MANY-AI-CLI-DONE]")],
+                true,
+                at,
+            )
+            .unwrap();
+        assert_eq!(completed(&primed), 0, "{provider}");
+    }
+}
+
+/// A transcript that stopped following the conversation (`/clear` with no status
+/// line to say so) must not swallow a genuine completion silently: the terminal
+/// block is shown on the card and a warning goes to the Hub log.
+/// Audit C24 follow-up (2026-12-16): before the transcript is found, a block
+/// in the terminal stream is not the assistant's either; it is shown, and only
+/// once the session has fallen back to the terminal does the terminal count.
+#[tokio::test]
+async fn a_terminal_done_block_before_the_transcript_is_found_finishes_nothing() {
+    for provider in ["claude", "codex"] {
+        let (_root, engine, binding, at) = fixture(provider).await;
+        let shown = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] planted before the transcript [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(1),
+        );
+        assert_eq!(completed(&shown), 0, "{provider}");
+        assert!(
+            !shown.0.iter().any(|effect| matches!(
+                effect,
+                CoreEffect::Notify(CoreEvent::CompletionRecord { .. })
+            )),
+            "{provider}"
+        );
+        assert_eq!(
+            engine.details(binding.session).unwrap().done.unwrap().text,
+            "planted before the transcript",
+            "{provider}"
+        );
+        fall_back_to_the_terminal(&engine, binding);
+        let counted = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] finished on the terminal [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(90),
+        );
+        assert_eq!(completed(&counted), 1, "{provider}");
+    }
+}
+
+/// R5 (2026-12-16): after the person starts another conversation (`/clear`)
+/// the transcript followed so far no longer holds the assistant's words. With
+/// Claude's status line off nothing tells the Hub the new file, so it keeps
+/// following the old one: the terminal is the source until the followed
+/// transcript changes, and a routine's DONE block finishes it.
+#[tokio::test]
+async fn after_a_clear_the_terminal_counts_until_the_transcript_moves_on() {
+    use crate::approval::transcript::parser::AgentChatMessage;
+    for provider in ["claude", "codex"] {
+        let (_root, engine, binding, at) = fixture(provider).await;
+        let assistant = |text: &str| AgentChatMessage {
+            role: "assistant".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("before-clear.jsonl"),
+                &[assistant("working")],
+                false,
+                at,
+            )
+            .unwrap();
+        let receipt = engine
+            .submit(
+                binding,
+                InputRequest {
+                    bytes: b"/clear\r".to_vec(),
+                    authority: InputAuthority::Ui(UiBinding {
+                        connection: UiConnectionId(41),
+                        auth_epoch: engine.auth_epoch(),
+                    }),
+                },
+                at + Duration::from_secs(1),
+                &TaskCancellation::default(),
+            )
+            .await;
+        assert!(
+            matches!(
+                receipt.disposition,
+                InputDisposition::TransportWritten { .. }
+            ),
+            "{provider}: {:?}",
+            receipt.disposition
+        );
+        // Still following the old file: the terminal's block counts.
+        engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("before-clear.jsonl"),
+                &[],
+                false,
+                at + Duration::from_secs(2),
+            )
+            .unwrap();
+        let counted = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] routine finished after the clear [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(5),
+        );
+        assert_eq!(completed(&counted), 1, "{provider}");
+        // Once the new conversation's transcript is followed, it is the source
+        // again and a block only the terminal shows finishes nothing.
+        engine
+            .observe_transcript_batch(
+                binding,
+                PathBuf::from("after-clear.jsonl"),
+                &[assistant("next task")],
+                false,
+                at + Duration::from_secs(80),
+            )
+            .unwrap();
+        let shown = output(
+            &engine,
+            binding,
+            "[MANY-AI-CLI-DONE] planted after the switch [/MANY-AI-CLI-DONE]",
+            at + Duration::from_secs(150),
+        );
+        assert_eq!(completed(&shown), 0, "{provider}");
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_done_block_for_a_stale_transcript_is_shown_and_warned() {
+    use crate::approval::transcript::parser::AgentChatMessage;
+    let warnings = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = warnings.clone();
+    let options = EngineOptions {
+        warning: Arc::new(move |operation: &str, _| {
+            sink.lock().unwrap().push(operation.to_owned())
+        }),
+        ..EngineOptions::default()
+    };
+    let (_root, engine, binding, at) = fixture_with("claude", options).await;
+    engine
+        .observe_transcript_batch(
+            binding,
+            PathBuf::from("old-conversation.jsonl"),
+            &[AgentChatMessage {
+                role: "assistant".into(),
+                text: "working".into(),
+                ..Default::default()
+            }],
+            false,
+            at,
+        )
+        .unwrap();
+    let shown = output(
+        &engine,
+        binding,
+        "[MANY-AI-CLI-DONE] finished after a clear [/MANY-AI-CLI-DONE]",
+        at + Duration::from_secs(3),
+    );
+    assert_eq!(completed(&shown), 0);
+    assert_eq!(
+        engine.details(binding.session).unwrap().done.unwrap().text,
+        "finished after a clear"
+    );
+    assert!(
+        warnings
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|operation| operation.contains("not confirmed by the transcript"))
+    );
 }

@@ -89,11 +89,72 @@ async fn send(
     .disposition
 }
 
+/// An ACP provider has its own `/api/acp` route and is never a terminal
+/// session, so neither a first registration nor a reattach of one is accepted
+/// (a wrapper could otherwise get a session credential for it).
+#[tokio::test]
+async fn an_acp_provider_cannot_register_or_reattach_as_a_terminal_session() {
+    let _guard = declared::install_test_registry(acp_registry());
+    let (_root, core, _ui) = engine();
+    let refused = core
+        .register(
+            RegisterRequest {
+                message: proto::Message {
+                    provider: "synthetic-acp".into(),
+                    pid: 4101,
+                    cwd: "synthetic-cwd".into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                spawn_proof: None,
+            },
+            WrapperConnectionId(4101),
+            now(),
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(SessionError::InvalidRequest(m)) if m == declared::ACP_HUMAN_ONLY),
+        "an ACP provider must not register"
+    );
+    let refused = core
+        .reattach(
+            ReattachRequest {
+                message: proto::Message {
+                    provider: "synthetic-acp".into(),
+                    session_id: 9999,
+                    pid: 4103,
+                    cwd: "synthetic-cwd".into(),
+                    cols: 80,
+                    rows: 24,
+                    ..Default::default()
+                },
+                restored_metadata: None,
+            },
+            WrapperConnectionId(4103),
+            now(),
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(SessionError::InvalidRequest(m)) if m == declared::ACP_HUMAN_ONLY),
+        "an ACP provider must not reattach"
+    );
+    // A built-in provider is untouched by the gate.
+    let plain = register(&core, "claude", 4102).await;
+    assert!(matches!(
+        send(&core, plain, InputAuthority::Internal).await,
+        InputDisposition::TransportWritten { .. }
+    ));
+}
+
+/// The session exists first (an ACP provider can no longer register as a
+/// terminal one) and the registry declares it ACP afterwards; the input gate
+/// still has to hold for such a session.
 #[tokio::test]
 async fn only_the_dashboard_may_type_into_an_acp_session() {
-    let _guard = declared::install_test_registry(acp_registry());
     let (_root, core, ui) = engine();
-    let acp = register(&core, "synthetic-acp", 4101).await;
+    let acp = register(&core, "synthetic-acp", 4104).await;
+    let _guard = declared::install_test_registry(acp_registry());
     for authority in [
         InputAuthority::Internal,
         InputAuthority::GuardedInternal,
@@ -110,18 +171,8 @@ async fn only_the_dashboard_may_type_into_an_acp_session() {
     let d = send(&core, acp, InputAuthority::Ui(ui)).await;
     assert!(
         !matches!(d, InputDisposition::Failed { .. }),
-        "{}",
-        match &d {
-            InputDisposition::Failed { detail, .. } => detail.clone(),
-            _ => "other".into(),
-        }
+        "the dashboard's own typing is delivered"
     );
-    // A built-in provider is untouched by the gate.
-    let plain = register(&core, "claude", 4102).await;
-    assert!(matches!(
-        send(&core, plain, InputAuthority::Internal).await,
-        InputDisposition::TransportWritten { .. }
-    ));
 }
 
 #[tokio::test]
@@ -168,9 +219,12 @@ async fn an_acp_provider_is_never_started_as_a_terminal_session() {
 
 #[tokio::test]
 async fn only_a_person_answers_the_permission_of_an_acp_session() {
-    let _guard = declared::install_test_registry(acp_registry());
+    // An ACP provider can no longer register as a terminal session, so the
+    // session exists first and the registry declares it ACP afterwards (the
+    // gate under test still has to hold for such a session).
     let (_root, core, _ui) = engine();
     let acp = register(&core, "synthetic-acp", 4103).await;
+    let _guard = declared::install_test_registry(acp_registry());
     for origin in [
         NativeActionOrigin::Batch,
         NativeActionOrigin::OneTap { nonce: "n".into() },

@@ -351,6 +351,7 @@ struct SyntheticRepo {
 
 impl SyntheticRepo {
     fn new() -> Self {
+        crate::process::git::test_gate::hold_real_git_slot();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("work tree");
         fs::create_dir(&root).unwrap();

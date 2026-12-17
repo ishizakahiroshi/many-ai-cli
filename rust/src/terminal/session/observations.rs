@@ -1,5 +1,5 @@
 use super::*;
-use crate::approval::{detect, identity, marker};
+use crate::approval::{identity, marker};
 impl SessionEngine {
     pub fn observe_output(
         &self,
@@ -15,6 +15,7 @@ impl SessionEngine {
         }
         let mut effects = CoreEffects::default();
         let mut marker_warning = None;
+        let mut unverified_done = false;
         let model_clean = identity::strip_ansi(&proto::wire::go_utf8_lossy(&chunk.bytes));
         let model_change = crate::application::output_model::change(
             &s.snapshot.provider,
@@ -68,7 +69,9 @@ impl SessionEngine {
         s.snapshot.last_output_at = stamp;
         if !s.usage_probe {
             let clean = identity::strip_ansi(&proto::wire::go_utf8_lossy(&chunk.bytes));
+            let unverified_before = s.completion.unverified_done;
             effects.0.extend(s.scan_completion(&clean, now)?.0);
+            unverified_done = s.completion.unverified_done != unverified_before;
             effects
                 .0
                 .push(CoreEffect::Notify(CoreEvent::OutputObserved {
@@ -181,6 +184,15 @@ impl SessionEngine {
         }
         if let Some(warning) = marker_warning {
             self.warn("approval marker suppressed: corrupt block", &warning);
+        }
+        if unverified_done {
+            self.warn(
+                "completion marker not confirmed by the transcript",
+                &SessionError::InvalidRequest(
+                    "a DONE block in terminal output only finishes nothing until the assistant transcript carries it; it was shown, not recorded as a completion"
+                        .into(),
+                ),
+            );
         }
         Ok(effects)
     }
@@ -675,14 +687,19 @@ impl Session {
     fn scan_native_prompt(&mut self, phrases: &[String], now: Timestamp) -> CoreEffects {
         let mut effects = CoreEffects::default();
         let lines = self.vt.tail_lines(90);
-        let native = detect::detect_native(&self.snapshot.provider, &lines, phrases);
+        let native = self.detect_native(&lines, phrases);
         // Kept apart from the record: `observe` below opens none for a
         // prompt it takes for the one just answered (audit N03).
         self.native_prompt_visible = native.is_some();
         if let Some(native) = native {
             // The record shows the whole command when the transcript
             // confirms it, and never a low risk for an unconfirmed one.
-            let (native, _) = self.authorize_native(native);
+            let (native, authority) = self.authorize_native(native);
+            // Audit C27: a prompt that is not a shell command's takes no part in
+            // the transcript read kept from an earlier one.
+            if authority == crate::approval::shell_authority::CommandAuthority::NotHeading {
+                self.pending_shell = None;
+            }
             let candidate = identity::candidate(
                 &self.snapshot.provider,
                 &native.kind,
@@ -743,8 +760,30 @@ impl Session {
     /// marks the screen for a settled read, which opens one.
     pub(super) fn rescan_native_prompt(&mut self, phrases: &[String], now: Timestamp) {
         self.native_prompt_visible = self.native_detection_eligible(now)
-            && detect::detect_native(&self.snapshot.provider, &self.vt.tail_lines(90), phrases)
+            && self
+                .detect_native(&self.vt.tail_lines(90), phrases)
                 .is_some();
+    }
+    /// Reads a screen that output has marked but that has not settled yet,
+    /// before the Hub's own text or the first instruction is checked (audit N1,
+    /// 2026-12-16). The settled read waits `NATIVE_SETTLE` after the last byte,
+    /// so a prompt drawn inside that window is on the screen but not counted,
+    /// and the input's Enter would answer it. This only ever raises
+    /// `native_prompt_visible` and opens no record: the settled read in
+    /// `evaluate_idle` still decides, so an old prompt passing through a redraw
+    /// holds the input at most until then (it is resent, never dropped).
+    /// The resize debounce is not waited for here, for the same reason.
+    pub(super) fn read_unsettled_screen(&mut self, phrases: &[String]) {
+        if self.native_scan_pending
+            && !self.native_prompt_visible
+            && !self.usage_probe
+            && self.snapshot.provider != "shell"
+            && !terminal(&self.snapshot.state)
+        {
+            self.native_prompt_visible = self
+                .detect_native(&self.vt.tail_lines(90), phrases)
+                .is_some();
+        }
     }
     /// Record growth and return the frame to push when one is due; otherwise the
     /// value waits for `evaluate_idle` (so it is at most one interval late).

@@ -781,3 +781,22 @@ async fn detection_runs_the_version_command_once_per_unchanged_executable() {
     );
     assert_eq!(cache.lookup(&stamp(&other).unwrap()), None);
 }
+
+#[test]
+fn only_a_line_naming_an_old_major_version_is_old() {
+    for line in ["1.19.5", "opencode v1.19.5", "v0.9.2", "  opencode 1.2.3  "] {
+        assert!(names_an_old_version(line), "{line}");
+    }
+    for line in [
+        "",
+        "opencode",
+        "nightly-build",
+        "2.0.1",
+        "opencode v2.5.1",
+        "v10.1.0",
+        "1",
+        "1.x",
+    ] {
+        assert!(!names_an_old_version(line), "{line}");
+    }
+}

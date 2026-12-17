@@ -276,6 +276,17 @@ impl WebSocketService {
                     .auth
                     .treated_remote(&request, &snapshot.config, now_seconds)
             });
+            // The dashboard's proof on this socket (followups stage 0). Without
+            // it the socket still works, but does not answer a high-risk
+            // approval (`ui_loop`).
+            let proven = ui_socket_proof(
+                &request,
+                &first,
+                &self.services.auth,
+                &config.config,
+                i64::from(self.services.bound_port()),
+                now_seconds,
+            );
             let pin = if pin_applies {
                 Some(self.services.auth.bind_remote_ui(
                     &request,
@@ -295,7 +306,7 @@ impl WebSocketService {
             };
             let closed = self.sockets.insert_ui(binding, writer)?;
             let result = self
-                .ui_loop(binding, first, &mut reader, &closed, pin.as_ref())
+                .ui_loop(binding, first, &mut reader, &closed, pin.as_ref(), proven)
                 .await;
             // Exact binding only. A revoke may already have detached/closed it.
             let detached = self.core.detach_ui(binding);
@@ -565,6 +576,7 @@ impl WebSocketService {
         reader: &mut SplitStream<WebSocket>,
         closed: &Cancellation,
         pin: Option<&super::pin::RemotePinUi<'_>>,
+        proven: bool,
     ) -> Result<(), SessionError> {
         let active =
             (first.ui_active_session_id > 0).then_some(LiveSessionId(first.ui_active_session_id));
@@ -634,6 +646,15 @@ impl WebSocketService {
                                 Ok(effects) => if let Err(error) = self.apply(effects).await { break Err(error); },
                                 Err(SessionError::NotFound(_)) => continue,
                                 Err(error) => break Err(error),
+                            }
+                            // A socket without the dashboard's proof (a program that
+                            // holds only the token, or a dashboard let in without
+                            // it) does not answer a high-risk approval: not with the
+                            // card's button and not by typing (followups stage 0).
+                            if !proven && self.core.high_risk_approval_open(session) {
+                                let refused = serde_json::json!({"type":"input_refused","session_id":session.0,"reason":"proof_required"});
+                                if let Err(error) = self.sockets.send_ui_value(binding, &refused).await { break Err(error); }
+                                continue;
                             }
                             if let Some(details) = self.core.details(session) {
                                 let authority = if !message.approval_candidate_key.is_empty()
@@ -907,6 +928,27 @@ fn pin_satisfied(
             now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64,
         )
 }
+/// The dashboard's proof on a UI WebSocket (followups stage 0): the Hub token
+/// in the first frame (not a source the config trusts without it), a UI cookie
+/// this Hub handed out and still remembers, and an allowed Origin, which a
+/// browser always sends on a WebSocket. A program holding only the token has to
+/// ask the Hub for a cookie and forge the Origin; one let in without the token
+/// gets no cookie at all.
+fn ui_socket_proof(
+    request: &Request,
+    first: &proto::Message,
+    auth_service: &super::pin::AuthService,
+    config: &Config,
+    port: i64,
+    now: i64,
+) -> bool {
+    let origin = request.header("Origin").trim();
+    !auth::presents_child_token(request)
+        && auth::valid_token(&first.token, &config.token)
+        && !origin.is_empty()
+        && auth::request_origin_allowed(request, origin, port, &config.hub.allowed_hosts)
+        && auth_service.valid_ui_cookie(request, config, now)
+}
 fn authorize_first(
     request: &Request,
     auth_service: &super::pin::AuthService,
@@ -1079,6 +1121,77 @@ fn decode_payload(bytes: &[u8]) -> Result<proto::Message, SessionError> {
 mod tests {
     use super::*;
     use crate::hub::pin::AuthService;
+    // Followups stage 0: a UI socket has the dashboard's proof only with the
+    // Hub token in its first frame (not a source trusted without it), a cookie
+    // this Hub handed out, and an allowed Origin.
+    #[test]
+    fn stage0_a_ui_socket_needs_the_token_a_remembered_cookie_and_its_origin() {
+        let auth = AuthService::default();
+        let config = Config {
+            token: "synthetic-token".into(),
+            ..Default::default()
+        };
+        let now = 1_000;
+        let page = Request {
+            method: "GET".into(),
+            path: "/".into(),
+            query: "token=synthetic-token".into(),
+            host: "127.0.0.1:47777".into(),
+            remote_addr: "127.0.0.1:50000".into(),
+            ..Default::default()
+        };
+        let cookie = auth.issue_ui_cookie(&page, &config, now).unwrap();
+        let pair = cookie.split(';').next().unwrap().trim().to_owned();
+        let upgrade = |headers: &[(&str, &str)]| Request {
+            method: "GET".into(),
+            path: "/ws".into(),
+            host: "127.0.0.1:47777".into(),
+            remote_addr: "127.0.0.1:50001".into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            ..Default::default()
+        };
+        let first = |token: &str| proto::Message {
+            r#type: "register".into(),
+            role: "ui".into(),
+            token: token.into(),
+            ..Default::default()
+        };
+        let origin = "http://127.0.0.1:47777";
+        let proof = |request: &Request, message: &proto::Message| {
+            ui_socket_proof(request, message, &auth, &config, 47777, now)
+        };
+        let token = first("synthetic-token");
+        assert!(proof(
+            &upgrade(&[("Cookie", &pair), ("Origin", origin)]),
+            &token
+        ));
+        assert!(!proof(&upgrade(&[("Origin", origin)]), &token), "no cookie");
+        assert!(!proof(&upgrade(&[("Cookie", &pair)]), &token), "no Origin");
+        assert!(
+            !proof(
+                &upgrade(&[("Cookie", &pair), ("Origin", "http://evil.example")]),
+                &token
+            ),
+            "another origin"
+        );
+        assert!(
+            !proof(
+                &upgrade(&[("Cookie", &pair), ("Origin", origin)]),
+                &first("")
+            ),
+            "let in without the token"
+        );
+        assert!(
+            !proof(
+                &upgrade(&[("Cookie", &pair), ("Origin", origin)]),
+                &first("another-token")
+            ),
+            "a wrong token"
+        );
+    }
     #[test]
     fn audit_a01_preauth_capacity_is_released_by_permit_drop() {
         let capacity = Arc::new(tokio::sync::Semaphore::new(MAX_PREAUTH_SOCKETS));

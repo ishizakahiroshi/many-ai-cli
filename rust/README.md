@@ -29,15 +29,15 @@ cutover acceptance remains pending.
 
 ## Validation
 
-Use Rust 1.90.0 and Bun 1.4.5. The original dependency snapshot and official input
+Use Rust 1.100.1 and Bun 1.4.5. The original dependency snapshot and official input
 checksums are in `inventory/dependencies.json`; the current `Cargo.lock` fixes
 resolved inputs. Final dependency license/SBOM distribution acceptance is pending.
 
 ```sh
 (cd ../web && bun install --frozen-lockfile && bun run check && bun run build)
-cargo +1.90.0 fmt -- --check
-cargo +1.90.0 clippy --locked --all-targets -- -D warnings
-cargo +1.90.0 test --locked
+cargo +1.100.1 fmt -- --check
+cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+cargo +1.100.1 test --locked
 ```
 
 The build requires the real generated Web bundle and embeds it plus the existing
@@ -53,7 +53,7 @@ those fixed inputs; routine validation does not regenerate them or rebuild the
 frozen Go application. From the repository root, run:
 
 ```sh
-cargo +1.90.0 test --locked --manifest-path rust/Cargo.toml --test proto_golden
+cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --test proto_golden
 ```
 
 Some historical compatibility tests explicitly require a pinned Go oracle. Their

@@ -35,14 +35,9 @@ impl RollingLog {
         })
     }
     pub fn write(&self, config: &LogConfig, bytes: &[u8]) -> io::Result<()> {
-        self.write_at(config, bytes, chrono::Utc::now())
+        self.write_at(config, bytes, jiff::Timestamp::now())
     }
-    fn write_at(
-        &self,
-        config: &LogConfig,
-        bytes: &[u8],
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> io::Result<()> {
+    fn write_at(&self, config: &LogConfig, bytes: &[u8], now: jiff::Timestamp) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         self.write_locked(&mut state, config, bytes, now)
     }
@@ -51,7 +46,7 @@ impl RollingLog {
         state: &mut State,
         config: &LogConfig,
         bytes: &[u8],
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> io::Result<()> {
         let maximum = if config.max_size_mb > 0 {
             config.max_size_mb as u64
@@ -101,7 +96,7 @@ impl RollingLog {
     /// inclusive existing-file threshold on the next write.
     pub fn write_and_close(&self, config: &LogConfig, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let result = self.write_locked(&mut state, config, bytes, chrono::Utc::now());
+        let result = self.write_locked(&mut state, config, bytes, jiff::Timestamp::now());
         let closing = match state.file.take() {
             Some(mut file) => file.flush(),
             None => Ok(()),
@@ -112,13 +107,13 @@ impl RollingLog {
         &self,
         state: &mut State,
         config: &LogConfig,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> io::Result<()> {
         state.file.take();
         match self.directory.metadata(&self.name) {
             Ok(_) => {
                 let (stem, ext) = self.parts();
-                let backup = format!("{stem}-{}{ext}", now.format("%Y-%m-%dT%H-%M-%S%.3f"));
+                let backup = format!("{stem}-{}{ext}", now.strftime("%Y-%m-%dT%H-%M-%S%.3f"));
                 self.directory
                     .rename_to(&self.name, &self.directory, &backup)?;
             }
@@ -149,9 +144,7 @@ impl RollingLog {
             else {
                 continue;
             };
-            if time.len() != 23
-                || chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H-%M-%S%.3f").is_err()
-            {
+            if !backup_time(time) {
                 continue;
             }
             files.push((name.clone(), plain.to_owned()));
@@ -211,6 +204,18 @@ impl RollingLog {
         }
         result
     }
+}
+/// Whether `time` is the stamp `rotate` writes: `YYYY-MM-DDTHH-MM-SS.mmm`,
+/// every digit where a digit goes and a real calendar date and clock time.
+fn backup_time(time: &str) -> bool {
+    let shape = time.len() == 23
+        && time.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 | 13 | 16 => byte == b'-',
+            10 => byte == b'T',
+            19 => byte == b'.',
+            _ => byte.is_ascii_digit(),
+        });
+    shape && jiff::civil::DateTime::strptime("%Y-%m-%dT%H-%M-%S%.f", time).is_ok()
 }
 fn cleanup_backups(
     config: &LogConfig,

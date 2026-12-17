@@ -9,7 +9,7 @@
 use super::{
     provider_args::{AddArgs, TestArgs},
     provider_checks,
-    provider_hub::HubApi,
+    provider_hub::{HubApi, HubReply},
 };
 use crate::{
     config::{Config, HeadlessDef, RuntimePaths},
@@ -148,6 +148,17 @@ fn expected_revision(args: &[String], allow_empty: bool) -> io::Result<String> {
         .ok_or_else(|| error("--expected-revision is required"))
 }
 
+/// How long `provider add` / `remove` wait for the person's answer on the
+/// dashboard: a little longer than the Hub keeps the request
+/// (`hub::provider_confirmations::LIFETIME`), so the Hub's own "expired" answer
+/// reaches the command before it gives up.
+const CONFIRMATION_WAIT: std::time::Duration = std::time::Duration::from_secs(130);
+/// How often the command asks the Hub whether the person has answered.
+#[cfg(not(test))]
+const CONFIRMATION_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const CONFIRMATION_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
 pub struct Registry<'a, H: HubApi> {
     pub hub: Option<&'a H>,
     pub store: &'a Arc<ProviderRegistryStore>,
@@ -157,6 +168,76 @@ pub struct Registry<'a, H: HubApi> {
     pub cwd: &'a Path,
 }
 impl<H: HubApi> Registry<'_, H> {
+    /// A call that a running Hub may hold for the person's confirmation (adding
+    /// or removing an AI CLI). The Hub answers 202 with an id; this waits for
+    /// the person's answer on the dashboard and returns what the Hub then
+    /// answered for the change. A denial, no answer in time, or a Hub that
+    /// stopped answering is an error that says so, and nothing was changed.
+    async fn confirmed_call(
+        &self,
+        hub: &H,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> io::Result<HubReply> {
+        let reply = hub.call(method, path, body).await?;
+        if reply.status != 202 {
+            return Ok(reply);
+        }
+        let Some(id) = reply.json()["pending_confirmation"]
+            .as_str()
+            .map(str::to_owned)
+        else {
+            return Ok(reply);
+        };
+        eprintln!(
+            "Waiting for your confirmation on the dashboard (up to {} seconds). Open it and approve or deny the change.",
+            crate::hub::provider_confirmations::LIFETIME.as_secs()
+        );
+        let started = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(CONFIRMATION_POLL).await;
+            let state = hub
+                .call(
+                    "GET",
+                    &format!("/api/providers/confirmations/{}", segment(&id)),
+                    None,
+                )
+                .await?;
+            let value = state.json();
+            match value["state"].as_str() {
+                Some("applied") => {
+                    return Ok(HubReply {
+                        status: value["status"].as_u64().unwrap_or(0) as u16,
+                        body: serde_json::to_vec(&value["result"]).unwrap_or_default(),
+                    });
+                }
+                Some("denied") => {
+                    return Err(error(
+                        "you denied the change on the dashboard; nothing was changed",
+                    ));
+                }
+                Some("expired") => {
+                    return Err(error(format!(
+                        "no answer on the dashboard within {} seconds; nothing was changed",
+                        crate::hub::provider_confirmations::LIFETIME.as_secs()
+                    )));
+                }
+                Some("pending") => {}
+                _ => {
+                    return Err(error(format!(
+                        "the Hub did not report the confirmation ({}); nothing was changed",
+                        state.reason()
+                    )));
+                }
+            }
+            if started.elapsed() > CONFIRMATION_WAIT {
+                return Err(error(
+                    "gave up waiting for the dashboard; nothing was changed unless you approved it just now (run `provider list` to check)",
+                ));
+            }
+        }
+    }
     /// Registry revision and every provider, from the Hub when one runs.
     async fn summaries(&self) -> io::Result<(String, Vec<Summary>)> {
         if let Some(hub) = self.hub {
@@ -265,6 +346,10 @@ impl<H: HubApi> Registry<'_, H> {
             format!(
                 "{reason}\n  hint: this command wrote the phrase file under {}, which the running Hub does not read. The CLI and the Hub use different data folders (HOME / USERPROFILE of this shell differs from the Hub's). Run it with the Hub's HOME, or register without --approval-option",
                 self.paths.root().display()
+            )
+        } else if reason.contains("only from the dashboard") {
+            format!(
+                "{reason}\n  hint: a running Hub takes an added or changed AI CLI only from the dashboard (Settings -> AI CLI integrations). To use this command, stop the Hub first and run it again, or do it in the dashboard"
             )
         } else {
             reason
@@ -461,7 +546,9 @@ impl<H: HubApi> Registry<'_, H> {
     /// Returns the Hub's warning lines (for example a command it cannot find).
     async fn create(&self, definition: &Definition, raw: Vec<u8>) -> io::Result<Vec<String>> {
         if let Some(hub) = self.hub {
-            let reply = hub.call("POST", "/api/providers", Some(raw)).await?;
+            let reply = self
+                .confirmed_call(hub, "POST", "/api/providers", Some(raw))
+                .await?;
             if reply.status != 201 {
                 return Err(error(self.explain_source_refusal(format!(
                     "the Hub did not add it: {}",
@@ -632,8 +719,9 @@ impl<H: HubApi> Registry<'_, H> {
                     == self.approval_file(id)
         });
         if let Some(hub) = self.hub {
-            let reply = hub
-                .call(
+            let reply = self
+                .confirmed_call(
+                    hub,
                     "DELETE",
                     &format!(
                         "/api/providers/{}?expected_revision={}",
@@ -644,10 +732,10 @@ impl<H: HubApi> Registry<'_, H> {
                 )
                 .await?;
             if reply.status != 200 {
-                return Err(error(format!(
+                return Err(error(self.explain_source_refusal(format!(
                     "the Hub did not remove it: {}",
                     reply.reason()
-                )));
+                ))));
             }
         } else {
             let _guard = self

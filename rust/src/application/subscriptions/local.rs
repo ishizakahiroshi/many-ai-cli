@@ -270,14 +270,10 @@ pub fn read_profile(paths: &RuntimePaths, provider: &str, profile: &Path) -> Opt
 }
 fn observed_time(raw: &str, trim: bool) -> (Option<Timestamp>, String) {
     let raw = if trim { raw.trim() } else { raw };
-    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) else {
+    let Ok((time, offset)) = time::parse_rfc3339_with_offset(raw) else {
         return (None, String::new());
     };
-    let Ok(time) = Timestamp::from_unix(parsed.timestamp(), parsed.timestamp_subsec_nanos()) else {
-        return (None, String::new());
-    };
-    let display = time::format_with_offset(time, parsed.offset().local_minus_utc(), false)
-        .unwrap_or_default();
+    let display = time::format_with_offset(time, offset, false).unwrap_or_default();
     (Some(time), display)
 }
 fn newest_rollout(root: &Path) -> io::Result<Option<PathBuf>> {

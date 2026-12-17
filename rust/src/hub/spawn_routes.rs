@@ -120,6 +120,16 @@ impl SpawnHttp {
         now: Timestamp,
         offset_seconds: i32,
     ) -> Response {
+        if request.path == "/api/spawn/chrome" {
+            return match self
+                .service
+                .chrome(&request.body, verified, waiter, now, offset_seconds)
+                .await
+            {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(error.status, error.code, error.detail),
+            };
+        }
         let body: OrdinarySpawnRequest = match decode_json(request) {
             Ok(body) => body,
             Err(response) => return response,

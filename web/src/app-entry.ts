@@ -38,6 +38,7 @@ import { initWorkflowProgress } from './app/workflow-modal.js';
 import { initLiveStatusColor } from './app/live-status-color.js';
 import { initMobileConnect } from './app/mobile-connect.js';
 import { initHostExpose } from './app/host-expose.js';
+import { applyHostActionVisibility } from './app/host-actions.js';
 import { initRemoteAuth } from './app/remote-auth.js';
 import { initActionBarResize } from './app/action-bar-resize.js';
 import { initApprovalDock } from './app/approval-dock.js';
@@ -75,6 +76,8 @@ initMobileConnect();
 initHostExpose();
 // 🔒 リモートアクセス保護（全アクセス失効 / 任意 PIN / PIN ログイン）の配線
 initRemoteAuth();
+// 離れた画面では、この PC のデスクトップで何かを開くボタン（フォルダを開く・参照…など）を隠す
+applyHostActionVisibility();
 // 質問エリア（#action-bar）の上端ドラッグで縦に伸縮
 initActionBarResize();
 // 質問エリアの下端を入力欄・添付欄の帯まで下げる（デスクトップのみ・ターミナルを覆わない）

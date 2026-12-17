@@ -122,7 +122,15 @@ pub fn index_with_source(
             .cookies
             .push(super::pin::cookie(TOKEN_COOKIE, "", false, 0, request));
     }
-    if let Some(cookie) = auth.issue_ui_cookie(request, config, now) {
+    // The signed UI cookie is half of the dashboard's proof (`ui_proof`), so
+    // the page does not hand it to a request that came with nothing: only one
+    // that holds the token itself (the first load with `?token=`) gets it; a
+    // source trusted without the token does not (followups stage 0). A
+    // dashboard that reloads without the token in its address gets it from
+    // `/api/auth/status` (audit C02).
+    if token_or_trusted_without_ticket(request, config)
+        && let Some(cookie) = auth.issue_ui_cookie(request, config, now)
+    {
         response.cookies.push(cookie);
     }
     response

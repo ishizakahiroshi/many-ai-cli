@@ -160,6 +160,8 @@ impl HubComposition {
         // Hub restart. Saved through the store loaded from disk, before the
         // port override below replaces it, so the override is never written.
         // A failed save keeps the Hub running as before (set-pin creates it).
+        let config_permissions_repaired = context.config.config_permissions_repaired();
+        let config_permission_warning = context.config.config_permission_warning();
         let secret_error = context
             .config
             .ensure_auth_cookie_secret(|| {
@@ -221,6 +223,16 @@ impl HubComposition {
             config.log.clone(),
             options.debug,
         )?;
+        if config_permissions_repaired {
+            logger.write(
+                "INFO",
+                "config.yaml permissions repaired",
+                "it was readable by others and is now private",
+            );
+        }
+        if let Some(warning) = config_permission_warning {
+            logger.write("WARN", warning, "");
+        }
         if storage.is_none() {
             logger.write(
                 "WARN",
@@ -1253,6 +1265,7 @@ impl HubComposition {
             crate::application::acp_sessions::AcpSessions::new(
                 crate::application::acp_sessions::native_connector(context.environment.clone()),
                 Some(paths.resource(Resource::Logs).as_path()),
+                Some(context.vendor_home.as_path()),
             ),
         ))
         .with_approval_patterns(
@@ -1419,7 +1432,9 @@ impl HubComposition {
                 crate::hub::spawn_routes::SpawnHttp::new(ordinary.clone())
                     .with_board(board.clone()),
             ),
-            Arc::new(|| chrono::Local::now().offset().local_minus_utc()),
+            Arc::new(|| {
+                crate::proto::time::local_offset_seconds(crate::proto::time::Timestamp::now())
+            }),
         );
         // An Iris configuration mistake disables only Iris; the Hub and every
         // AI session must keep starting. The message is a fixed text or code.

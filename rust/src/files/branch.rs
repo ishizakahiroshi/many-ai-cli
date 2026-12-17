@@ -61,6 +61,12 @@ pub trait GitBranchSource: Send + Sync {
     ) -> CoreFuture<'a, Option<String>> {
         Box::pin(async { None })
     }
+    /// `https://github.com/<owner>/<repo>`, the repository `origin` names for
+    /// the clone at `cwd`. `None` when `origin` is not on GitHub or Git did not
+    /// answer. A link a summary writes is trusted only below this page.
+    fn origin_page<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 impl FilesService {
@@ -87,7 +93,8 @@ impl FilesService {
 async fn head_file_branch(cwd: &str) -> Option<String> {
     let cwd = PathBuf::from(cwd);
     tokio::task::spawn_blocking(move || {
-        if !cwd.is_dir() {
+        // `is_dir` on a UNC spelling would connect to that machine.
+        if !super::git_lock::plain_spelling(&cwd) || !cwd.is_dir() {
             return None;
         }
         let (_, git_dir) = super::git_lock::locate(&cwd)?;
@@ -266,6 +273,17 @@ impl GitBranchSource for FilesService {
             Some(format!("{repository}/commit/{commit}"))
         })
     }
+
+    fn origin_page<'a>(&'a self, cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if cwd.trim().is_empty() {
+                return None;
+            }
+            let git = Lookup::unhurried(self);
+            let origin = git.run(cwd, &["remote", "get-url", "origin"]).await.ok()?;
+            super::git::github_url(origin.trim())
+        })
+    }
 }
 
 impl FilesService {
@@ -361,6 +379,11 @@ impl<'a> Lookup<'a> {
     fn plan(&self, cwd: &str, args: &[&str]) -> Result<ProcessPlan, LookupError> {
         if self.expired() {
             return Err(LookupError::Expired);
+        }
+        // `git -C <cwd>` follows a `.git` file to the `gitdir:` it names, and
+        // would open a share the repository's author chose.
+        if super::git_lock::refuses_git(Path::new(cwd)) {
+            return Err(LookupError::Start);
         }
         let executable = lookup_executable(self.service)?;
         let timeout = self.until.saturating_duration_since(Instant::now());
@@ -569,6 +592,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            crate::process::git::test_gate::hold_real_git_slot();
             let owned = tempfile::tempdir().unwrap();
             let root = owned.path().join("synthetic repo 日本語");
             let runtime = owned.path().join("runtime");
@@ -1349,5 +1373,53 @@ mod tests {
         )
         .await;
         assert_eq!(f.service.commit_page(f.cwd(), &pushed[..8]).await, None);
+    }
+
+    /// Git recorded by what it prints: a plain repository gets "main" from it.
+    fn fake_git(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        let (name, body) = ("fake-git.cmd", "@echo off\r\necho main\r\n");
+        #[cfg(unix)]
+        let (name, body) = ("fake-git", "#!/bin/sh\necho main\n");
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        path
+    }
+
+    #[tokio::test]
+    async fn git_is_not_started_in_a_repository_whose_gitdir_names_a_share() {
+        let mut f = Fixture::new();
+        f.service.git_executable = fake_git(f.owned.path());
+        let plain = f.owned.path().join("plain");
+        fs::create_dir_all(plain.join(".git")).unwrap();
+        let plain = plain.to_string_lossy().into_owned();
+        // Positive control: the stand-in is started and answers.
+        assert_eq!(f.service.branch(&plain).await, "main");
+        for target in [
+            r"\\attacker.example\share\r.git",
+            "//attacker.example/share/r.git",
+            r"\\?\UNC\attacker.example\share\r.git",
+        ] {
+            let linked = f.owned.path().join("linked");
+            fs::create_dir_all(&linked).unwrap();
+            fs::write(linked.join(".git"), format!("gitdir: {target}\n")).unwrap();
+            let linked = linked.to_string_lossy().into_owned();
+            assert_eq!(f.service.branch(&linked).await, "", "{target}");
+            let (counts, answered) = f.service.changes_counted(&linked).await;
+            assert_eq!((counts, answered), ((0, 0, 0), false), "{target}");
+        }
+        // A commondir naming a share is refused the same way.
+        let own = f.owned.path().join("main.git").join("worktrees").join("w");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("commondir"), "//attacker.example/share/common\n").unwrap();
+        let linked = f.owned.path().join("linked2");
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        assert_eq!(f.service.branch(&linked.to_string_lossy()).await, "");
     }
 }

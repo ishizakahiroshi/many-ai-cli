@@ -47,9 +47,16 @@ pub struct AuditRecord {
 pub type AuditWriter = Arc<dyn Fn(&AuditRecord) -> io::Result<()> + Send + Sync>;
 /// Broadcast when an "approve all" switch changes; dashboards read the state again.
 pub const APPROVE_ALL_CHANGED: &str = "approve_all_changed";
-fn approve_all_decision(summary: &proto::ApprovalSummary) -> Decision {
+fn approve_all_decision(summary: &proto::ApprovalSummary, unbacked: bool) -> Decision {
     let (allowed, reason) = if summary.risk == "high" {
         (false, "危険度が high の確認は、全部承認でも人が答えます")
+    } else if unbacked {
+        // Audit N2a (2026-12-16): numbered options drawn by text on the
+        // screen (the model's words, a file being shown) are not the CLI's.
+        (
+            false,
+            "AI CLI の記録に答えを待つ呼び出しが無いため、全部承認でも人が答えます",
+        )
     } else {
         (true, "全部承認がオンです")
     };
@@ -220,7 +227,10 @@ impl ApprovalRules {
             // Audit N08: without a heading nothing confirms that the extracted
             // line is what this prompt approves, so no rule is consulted.
             let decision = if approve_all {
-                approve_all_decision(&summary)
+                let unbacked =
+                    crate::approval::marker::transcript_approvals(&details.snapshot.provider)
+                        && !core.transcript_call_pending(session);
+                approve_all_decision(&summary, unbacked)
             } else if authority != CommandAuthority::Verified {
                 Decision {
                     allowed: false,
@@ -241,7 +251,7 @@ impl ApprovalRules {
                 history.push_back(Candidate {
                     at: format_go_rfc3339_layout(
                         Timestamp::now(),
-                        chrono::Local::now().offset().local_minus_utc(),
+                        crate::proto::time::local_offset_seconds(Timestamp::now()),
                         true,
                     )
                     .map_err(|_| SessionError::InvalidRequest("invalid audit time".into()))?,
@@ -268,7 +278,7 @@ impl ApprovalRules {
             // Reserve retained effect ownership before any irreversible send.
             let audit_timestamp = format_go_rfc3339_layout(
                 Timestamp::now(),
-                chrono::Local::now().offset().local_minus_utc(),
+                crate::proto::time::local_offset_seconds(Timestamp::now()),
                 false,
             )
             .map_err(|_| SessionError::InvalidRequest("invalid audit time".into()))?;
@@ -375,7 +385,9 @@ impl ApprovalRules {
 
 /// The record's terminal-text summary checked against the transcript. Claude
 /// writes the tool call before drawing the prompt, so a miss is retried a few
-/// times for a line still being written; other providers have no source.
+/// times for a line still being written; a Codex rollout is read the same way
+/// for the call "approve all" requires (audit N2a). Other providers have no
+/// source.
 async fn authorized_summary(
     core: &SessionEngine,
     session: LiveSessionId,
@@ -383,19 +395,26 @@ async fn authorized_summary(
     question: &str,
     context: &str,
 ) -> (proto::ApprovalSummary, CommandAuthority) {
-    let mut result = core.authorize_approval(session, question, context);
-    if provider != "claude" {
-        return result;
+    if !crate::approval::marker::transcript_approvals(provider) {
+        return core.authorize_approval(session, question, context);
     }
+    // Audit C27: never decide on the transcript read kept from an earlier
+    // prompt. A call already answered, or a read from before this prompt's own
+    // tool call was written, would let a prompt of another kind borrow its
+    // `Verified`. Read the transcript again for every decision.
+    let mut result = (
+        proto::ApprovalSummary::default(),
+        CommandAuthority::Unverified,
+    );
     for attempt in 0..3 {
-        if result.1 != CommandAuthority::Unverified {
-            break;
-        }
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         core.refresh_pending_shell(session).await;
         result = core.authorize_approval(session, question, context);
+        if result.1 != CommandAuthority::Unverified && core.transcript_call_pending(session) {
+            break;
+        }
     }
     result
 }

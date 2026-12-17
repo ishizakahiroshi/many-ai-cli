@@ -5,7 +5,6 @@ use crate::{
     profile::registry::{self, Registry},
     proto::provider::Layers,
 };
-use chrono::{Datelike, Local};
 fn view(
     binding: SessionBinding,
     identity: TranscriptSessionIdentity,
@@ -81,7 +80,7 @@ async fn custom_definition_adapter_runs_real_codex_reader_clears_once_and_replay
         .set_observation_registry(Arc::new(move || Ok(registry.clone())))
         .unwrap();
     let now = Timestamp::now();
-    let date = proto::time::utc(now).unwrap().with_timezone(&Local);
+    let date = proto::time::local_date(now).unwrap();
     let directory = root
         .path()
         .join("profile/sessions")

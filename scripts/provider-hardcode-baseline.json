@@ -8,10 +8,6 @@
       "count": 14,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す。うち大半は、以前は #[cfg(test)] より下で検査の対象外だった行を 2026-11-28 に台帳へ入れた"
     },
-    "rust/src/application/approval_rules.rs": {
-      "count": 1,
-      "reason": "vendor: Claude のトランスクリプトを読み直して承認の裏取りをする処理。以前は #[cfg(test)] より下で検査の対象外だった行を 2026-11-28 に台帳へ入れた"
-    },
     "rust/src/application/cli_updates.rs": {
       "count": 1,
       "reason": "vendor: Codex の CLI 更新後の後始末。以前は #[cfg(test)] より下で検査の対象外だった行を 2026-11-28 に台帳へ入れた"
@@ -87,10 +83,6 @@
     "rust/src/application/session_workers/observations/native.rs": {
       "count": 10,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
-    },
-    "rust/src/application/session_workers/pending_shell.rs": {
-      "count": 2,
-      "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す。pending の読み取りは Claude の会話ログと sub-agent ログの形にだけ対応するので、読む前に提供元を確かめる 1 件を足した"
     },
     "rust/src/application/session_workers/subagent_activity.rs": {
       "count": 1,
@@ -168,6 +160,10 @@
       "count": 7,
       "reason": "identity: Core 固定版から取り込む同梱 7 件の列挙。設定とプロトコルが持っていた識別子と登録順をここで共用する。"
     },
+    "rust/src/files/scope.rs": {
+      "count": 1,
+      "reason": "vendor: OpenCode が自分のデータフォルダ（opencode）に置く旧式のログインのファイル auth.json を、ファイル画面の秘密の読取拒否に入れる行（2026-12-13 の監査 C3）。フォルダ名が製品名そのもので、宣言へ出せる値ではない"
+    },
     "rust/src/orchestration/child_options.rs": {
       "count": 7,
       "reason": "identity: 同梱 7 本そのものの一覧・予約 id・画面や設定の固定項目（宣言の置き場に当たる。登録した CLI の分岐ではない）"
@@ -190,10 +186,6 @@
     },
     "rust/src/terminal/session.rs": {
       "count": 2,
-      "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
-    },
-    "rust/src/terminal/session/approvals.rs": {
-      "count": 1,
       "reason": "vendor: 各社の画面・API・保存形式・起動規則に結びつく処理（plan で「各社専用のまま残す」と分類した C）。登録した CLI は未対応と出す"
     },
     "rust/src/terminal/session/board_input.rs": {

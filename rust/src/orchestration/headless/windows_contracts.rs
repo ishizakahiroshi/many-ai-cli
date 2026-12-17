@@ -1002,7 +1002,7 @@ struct BuiltOracle {
     assignment_variant: Value,
 }
 
-fn build_oracle(root: &Path) -> BuiltOracle {
+fn build_oracle(root: &Path) -> Option<BuiltOracle> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let manifest = oracle_manifest();
     let go: PathBuf = std::env::var_os("MANY_AI_GO_BINARY")
@@ -1011,7 +1011,7 @@ fn build_oracle(root: &Path) -> BuiltOracle {
     // Resolve prepared caches before replacing HOME/USERPROFILE. This query
     // inherits the caller's cache settings and GOENV; it cannot fetch a toolchain
     // or dependencies. The subsequent compile uses only its measured paths.
-    let cache_env = [
+    let cache_env: BTreeMap<OsString, Option<OsString>> = [
         ("GOTOOLCHAIN", "local"),
         ("GOWORK", "off"),
         ("GOTELEMETRY", "off"),
@@ -1021,6 +1021,38 @@ fn build_oracle(root: &Path) -> BuiltOracle {
     .into_iter()
     .map(|(key, value)| (key.into(), Some(value.into())))
     .collect();
+    // The oracle compiles the frozen Go sources only with the pinned Go. CI
+    // installs that Go and refuses to start with any other
+    // (`scripts/rust-windows-check-ci.py`, `scripts/rust-candidate-ci.py`), so
+    // there this never skips. A developer machine with another local Go cannot
+    // rebuild the oracle faithfully: say why on raw stderr (libtest does not
+    // capture it) and return without producing any evidence. The version is
+    // asserted again under the final build environment below.
+    let local_go = String::from_utf8(tool_output(
+        "Go version (pin check)",
+        ProcessPlan {
+            executable: go.clone(),
+            args: vec!["version".into()],
+            cwd: repo.into(),
+            env: cache_env.clone(),
+            stdin: vec![],
+            timeout: Duration::from_secs(30),
+            output_cap: 16 * 1024,
+            pipe_drain_timeout: Duration::from_secs(2),
+        },
+        false,
+    ))
+    .unwrap();
+    if local_go.trim() != manifest.go_version {
+        writeln!(
+            io::stderr().lock(),
+            "SKIPPED the fixed Go oracle: it needs `{}`, the local Go reports `{}`; no evidence was produced",
+            manifest.go_version,
+            local_go.trim()
+        )
+        .unwrap();
+        return None;
+    }
     let caches: BTreeMap<String, String> = serde_json::from_slice(&tool_output(
         "Go env",
         ProcessPlan {
@@ -1139,14 +1171,14 @@ fn build_oracle(root: &Path) -> BuiltOracle {
         ],
     );
     assert!(executable.is_file());
-    BuiltOracle {
+    Some(BuiltOracle {
         executable,
         manifest,
         input_commit,
         preparation_git_version,
         helper_sha256,
         assignment_variant,
-    }
+    })
 }
 
 fn go_case(oracle: &BuiltOracle, root: &Path, case: &str) {
@@ -1288,7 +1320,9 @@ fn go_case(oracle: &BuiltOracle, root: &Path, case: &str) {
 #[test]
 fn fixed_go_failed_job_attachment_retains_grandchild_pipes_until_owned_harness_cleanup() {
     let temporary = tempfile::tempdir().unwrap();
-    let oracle = build_oracle(temporary.path());
+    let Some(oracle) = build_oracle(temporary.path()) else {
+        return;
+    };
     for case in ["cancel", "deadline"] {
         go_case(&oracle, &temporary.path().join(case), case);
     }

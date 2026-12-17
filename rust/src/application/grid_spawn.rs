@@ -124,6 +124,10 @@ impl GridRequest {
         if !(1..=18).contains(&self.count) {
             return Err(bad("count must be 1-18"));
         }
+        // A network share or device path would make this machine contact
+        // another host just to check the folder.
+        crate::files::scope::local_spelling(&self.cwd)
+            .map_err(|_| bad("cwd must be a local folder"))?;
         let cwd = if self.cwd.is_empty() {
             hub_cwd.to_owned()
         } else {

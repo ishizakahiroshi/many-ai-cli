@@ -136,6 +136,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(outcome: SpawnStartOutcome) -> Self {
+        crate::process::git::test_gate::hold_real_git_slot();
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("isolated-home");
         let repo = root.path().join("repository");
@@ -294,6 +295,26 @@ impl Fixture {
                                 "plan".into(),
                                 "bypassPermissions".into(),
                             ],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    // A registered AI anyone with the Hub token may start (not
+                    // person-only) that declares a full-access mode.
+                    crate::proto::provider::Definition {
+                        schema_version: 1,
+                        id: "synthetic-open".into(),
+                        display_name: "Synthetic Open".into(),
+                        launch: Some(crate::proto::provider::LaunchDefinition {
+                            executable: "synthetic-open-bin".into(),
+                            ..Default::default()
+                        }),
+                        permissions: Some(crate::proto::provider::PermissionsDefinition {
+                            modes: std::collections::BTreeMap::from([(
+                                "bypassPermissions".into(),
+                                vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+                            )]),
+                            choices: vec!["default".into(), "bypassPermissions".into()],
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -510,6 +531,43 @@ async fn caller_native_acceptance_retains_exact_metadata_and_startup_failure_rol
         );
         assert_eq!(f.hooks.warnings.load(Ordering::SeqCst), 0);
     }
+}
+
+/// Audit D02: a bounded request takes the tier's own mode, sandbox and approval
+/// policy. One named next to it would loosen the tier while the tier's tool list
+/// is still granted.
+#[tokio::test]
+async fn a_bounded_request_cannot_loosen_the_tier_with_a_mode_of_its_own() {
+    for (provider, mode, sandbox, expected_mode, expected_sandbox) in [
+        ("copilot", "bypassPermissions", "", "bounded", ""),
+        ("claude", "acceptEdits", "", "dontAsk", ""),
+        ("codex", "", "danger-full-access", "", "workspace-write"),
+    ] {
+        let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+        let mut body = f.body();
+        body.provider = provider.into();
+        body.permission_preset = "bounded".into();
+        body.permission_mode = mode.into();
+        body.sandbox = sandbox.into();
+        body.ask_for_approval = "on-request".into();
+        body.risk_confirmed = true;
+        let _ = f.spawn(body).await;
+        let request = f.capture.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(request.spec.permission_mode, expected_mode, "{provider}");
+        assert_eq!(request.spec.sandbox, expected_sandbox, "{provider}");
+        if provider == "codex" {
+            assert_eq!(request.spec.ask_for_approval, "never");
+        }
+    }
+    // Attended and full keep what the request named.
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let mut body = f.body();
+    body.permission_preset = "full".into();
+    body.permission_mode = "acceptEdits".into();
+    body.risk_confirmed = true;
+    let _ = f.spawn(body).await;
+    let request = f.capture.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(request.spec.permission_mode, "acceptEdits");
 }
 
 #[tokio::test]
@@ -796,7 +854,7 @@ fn ordinary_risk_matches_pinned_provider_switch_without_preset_confirmation() {
         ("grok", false),
         ("opencode", true),
         ("command-code", true),
-        ("synthetic-custom", false),
+        ("synthetic-custom", true),
         ("shell", false),
     ] {
         let body = OrdinarySpawnRequest {
@@ -1153,6 +1211,7 @@ async fn a_human_only_provider_starts_only_from_the_dashboard() {
 async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
     let request_body = |model: &str, effort: &str, permission_mode: &str| -> OrdinarySpawnRequest {
+        // The new-session form confirms a full-access choice, then sends it.
         let json = serde_json::json!({
             "provider": "synthetic-person",
             "cwd": f.repo.to_string_lossy(),
@@ -1161,6 +1220,7 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
             "model": model,
             "effort": effort,
             "permission_mode": permission_mode,
+            "risk_confirmed": permission_mode == "bypassPermissions",
         });
         crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
     };
@@ -1280,4 +1340,168 @@ async fn an_added_ai_gets_the_model_and_effort_the_dashboard_sends() {
     body.provider = "fixture-person".into();
     let error = f.spawn_with(body, true).await.unwrap_err();
     assert_eq!((error.status, error.detail), (400, "invalid effort"));
+}
+
+/// An AI the person added can declare a full-access mode. Choosing it needs the
+/// person's confirmation on the server too, and a `bounded` (or `full`) preset
+/// never turns into it: a registered AI gets no built-in permission flags from
+/// a preset.
+#[tokio::test]
+async fn a_registered_ai_needs_the_confirmation_for_full_access_and_a_preset_never_adds_it() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request = |extra: serde_json::Value| -> OrdinarySpawnRequest {
+        let mut json = serde_json::json!({
+            "provider": "synthetic-person",
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+        });
+        json.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    // The full-access mode without the confirmation is refused, before any start.
+    let error = f
+        .spawn_with(
+            request(serde_json::json!({"permission_mode": "bypassPermissions"})),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code),
+        (400, "risk_confirmation_required")
+    );
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // A preset starts it without any permission mode, whatever the preset says.
+    for preset in ["bounded", "full", "attended"] {
+        f.spawn_with(
+            request(serde_json::json!({"permission_preset": preset})),
+            true,
+        )
+        .await
+        .unwrap();
+        let started = f.capture.requests.lock().unwrap().pop().unwrap();
+        assert_eq!(started.spec.permission_mode, "", "{preset}");
+        assert!(!started.spec.risk_confirmed, "{preset}");
+    }
+}
+
+/// A network share or device path as the start's folder is refused by its
+/// spelling (before any file system call reaches the other host). The verbatim
+/// spelling of a local disk path is a local folder.
+#[tokio::test]
+async fn a_start_folder_that_is_a_network_share_or_device_path_is_refused() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    for bad in [r"\\h\s\p", "//h/s/p", r"\\?\UNC\h\s", r"\\.\pipe\x"] {
+        let mut body = f.body();
+        body.cwd = bad.into();
+        let error = f.spawn(body).await.unwrap_err();
+        assert_eq!(
+            (error.status, error.detail),
+            (400, "cwd must be a local folder"),
+            "{bad}"
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    if cfg!(windows) {
+        let mut body = f.body();
+        body.cwd = format!(r"\\?\{}", f.repo.display());
+        let error = f.spawn(body).await.err();
+        assert!(
+            error.is_none_or(|e| e.detail != "cwd must be a local folder"),
+            "the verbatim spelling of a local disk path is a local folder"
+        );
+    }
+}
+
+/// A registered AI that maps a mode of its own name (or its `*` entry) to an
+/// auto-approve flag gets no such flag without the person's confirmation, and
+/// takes only a mode it declares.
+#[tokio::test]
+async fn a_registered_ai_cannot_reach_an_auto_approve_flag_through_another_mode_name() {
+    let policy = ResolvedSpawnPolicy {
+        base_environment: vec![],
+        route_environment: vec![],
+        subscription_environment: vec![],
+        effective_route: String::new(),
+        current_model: String::new(),
+        resolved_model: String::new(),
+        effort_args: vec![],
+        ordinary_model_args: vec![],
+        ordinary_permission_args: vec![crate::profile::declared::AUTO_APPROVE_ARGS[0].into()],
+    };
+    let body = OrdinarySpawnRequest {
+        provider: "synthetic-custom".into(),
+        permission_mode: "yolo".into(),
+        ..Default::default()
+    };
+    let mut spec = body.spec(
+        PathBuf::from("/synthetic"),
+        SpawnAttemptId(1),
+        InternalSpawnGrants::default(),
+    );
+    assert!(
+        risk(&spec, &policy),
+        "the resolved flag needs a confirmation"
+    );
+    spec.risk_confirmed = true;
+    assert!(!risk(&spec, &policy));
+    // A mode name the definition does not declare is refused before any start.
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let json = serde_json::json!({
+        "provider": "synthetic-person",
+        "cwd": f.repo.to_string_lossy(),
+        "label": "",
+        "isolate_worktree": false,
+        "permission_mode": "yolo",
+        "risk_confirmed": true,
+    });
+    let request: OrdinarySpawnRequest =
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    let error = f.spawn_with(request, true).await.unwrap_err();
+    assert_eq!(error.status, 400);
+    assert_eq!(error.code, "bad_request");
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+}
+
+/// The body's own `risk_confirmed` is not a confirmation: only a start that
+/// carries the signed-in dashboard's proof (whose screen asked the person)
+/// counts. A caller holding just the Hub token cannot declare it away.
+#[tokio::test]
+async fn a_token_only_start_cannot_declare_its_own_risk_confirmation() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let request = |provider: &str, mode: &str| -> OrdinarySpawnRequest {
+        let json = serde_json::json!({
+            "provider": provider,
+            "cwd": f.repo.to_string_lossy(),
+            "label": "",
+            "isolate_worktree": false,
+            "permission_mode": mode,
+            "risk_confirmed": true,
+        });
+        crate::proto::decode_http_json(&serde_json::to_vec(&json).unwrap()).unwrap()
+    };
+    // A registered AI's full-access mode, and a built-in's.
+    for (provider, mode) in [
+        ("synthetic-open", "bypassPermissions"),
+        ("claude", "bypassPermissions"),
+    ] {
+        let error = f
+            .spawn_with(request(provider, mode), false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.status, error.code),
+            (400, "risk_confirmation_required"),
+            "{provider}"
+        );
+    }
+    assert!(f.capture.requests.lock().unwrap().is_empty());
+    // The dashboard's proof carries the person's confirmation through.
+    f.spawn_with(request("synthetic-open", "bypassPermissions"), true)
+        .await
+        .unwrap();
+    assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
 }
