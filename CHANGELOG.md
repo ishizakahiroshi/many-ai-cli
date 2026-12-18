@@ -347,6 +347,39 @@ Release artifacts are published at
   own that Git ignores keeps working.
 - **Markdown previews drop `id` and `name` attributes** in the Files view, on
   this PC and over SSH.
+- **A Tailscale login counts only when `tailscale serve` puts the Hub behind its
+  HTTP(S) proxy alone.** The Hub reads `tailscale serve status --json` (kept for
+  10 seconds) and takes the login, for the token-less sign-in and for PIN
+  attempts, only when the Hub's port is served through tailscaled's HTTP(S)
+  proxy, as the setup wizard sets it up (`tailscale serve --bg <port>`). A raw
+  TCP forward (`--tcp`, `--tls-terminated-tcp`) passes on whatever headers the
+  client sent, so it, Funnel, another app on the Hub's address
+  (`--set-path`), or a `tailscale` command that cannot be run keeps the token
+  required.
+- **PIN attempts check a Tailscale login against this machine's own tailnet
+  address too**, as the token-less sign-in already did. With userspace
+  networking, a request another OS user loops back through `tailscaled` no
+  longer counts as your device for the PIN's rate limit, device binding and
+  lock notification.
+- **More full-access arguments count as approving everything on their own.**
+  Besides Claude Code's `--dangerously-skip-permissions`, the list now holds
+  the full-access arguments the bundled AI CLIs use: Codex's
+  `--dangerously-bypass-approvals-and-sandbox` and `--sandbox
+  danger-full-access`, Copilot's `--allow-all` and `--allow-all-tools`, Cursor
+  Agent's `--force`, OpenCode's `--auto`, Command Code's `--yolo`, and
+  `--permission-mode bypassPermissions`. Starting an AI CLI you added with one
+  of them asks you first, an ACP agent launched with one is refused, and a
+  definition you add may pass one only in its `bypassPermissions` mode (a
+  definition that passes one in another mode is refused until it is moved
+  there).
+- **Starting an agent session with "Skip permission checks" asks you first**,
+  with the same wording as a terminal session that skips the CLI's approval
+  prompts. Nothing is sent until you choose to launch; cancelling leaves the
+  form as it was.
+- **Signing in to an AI CLI you added starts it in an empty temporary
+  folder** outside the Hub's own folder, which is removed when the sign-in
+  session ends. Before, it started inside the Hub's data folder. The
+  built-in AI CLIs run their own login commands as before.
 - **Dependencies**: `serde_json` 1.0.157 (RUSTSEC-2026-0650), `rustix` 1.1.6,
   `ecdsa` 0.17.1 and `pin-project-lite` 0.2.19 (the earlier versions were
   yanked); `zip` and `tar`, which nothing used, are removed.

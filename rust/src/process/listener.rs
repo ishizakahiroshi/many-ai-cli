@@ -79,6 +79,10 @@ pub(crate) fn address_is_this_machine(ip: std::net::IpAddr) -> bool {
 /// Linux takes Tailscale's identity (see [`loopback_peer_is_superuser`]); other
 /// systems answer `false` without running anything.
 pub(crate) fn address_is_own_tailnet(ip: std::net::IpAddr) -> bool {
+    #[cfg(test)]
+    if let Some(found) = TAILNET_FOR_TEST.with(|t| t.borrow().as_ref().map(|a| a.contains(&ip))) {
+        return found;
+    }
     #[cfg(target_os = "linux")]
     {
         tailnet::own_addresses().contains(&ip)
@@ -97,6 +101,49 @@ pub(crate) fn is_own_address(
     tailnet: impl FnOnce(std::net::IpAddr) -> bool,
 ) -> bool {
     interface(ip) || tailnet(ip)
+}
+/// Whether `ip` is this machine's own address, as every use of a Tailscale
+/// login judges it: the token-less sign-in, and the PIN's rate limit, device
+/// binding and lock notification. One check for all of them, so none of them
+/// takes a request looped back from this machine's own tailnet address for
+/// another device's.
+pub(crate) fn is_this_machine(ip: std::net::IpAddr) -> bool {
+    is_own_address(ip, address_is_this_machine, address_is_own_tailnet)
+}
+#[cfg(test)]
+thread_local! {
+    static TAILNET_FOR_TEST: std::cell::RefCell<Option<Vec<std::net::IpAddr>>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Makes [`address_is_own_tailnet`] answer from `addresses` on this thread
+/// until the guard drops: a test cannot ask `tailscale ip`.
+#[cfg(test)]
+pub(crate) fn tailnet_for_test(addresses: Vec<std::net::IpAddr>) -> TailnetForTest {
+    TAILNET_FOR_TEST.with(|t| *t.borrow_mut() = Some(addresses));
+    TailnetForTest
+}
+#[cfg(test)]
+pub(crate) struct TailnetForTest;
+#[cfg(test)]
+impl Drop for TailnetForTest {
+    fn drop(&mut self) {
+        TAILNET_FOR_TEST.with(|t| *t.borrow_mut() = None);
+    }
+}
+/// Whether `tailscale serve` puts the Hub on 127.0.0.1:`port` behind
+/// tailscaled's own HTTP(S) reverse proxy and nothing else: no raw TCP forward
+/// to the port, no Funnel, no other app on the Hub's `host:port` (see
+/// [`super::tailscale_serve`]). Only then did tailscaled write the identity and
+/// forwarding headers of a request; through a TCP forward they are the
+/// client's own. Asked from `tailscale serve status --json` on Linux, the one
+/// system that takes Tailscale's identity; other systems, and an answer that
+/// cannot be read, are no.
+pub(crate) fn tailscale_serve_fronts_only_the_hub(port: u16) -> bool {
+    #[cfg(target_os = "linux")]
+    let status = tailnet::serve_status();
+    #[cfg(not(target_os = "linux"))]
+    let status: Option<String> = None;
+    super::tailscale_serve::fronts_only_the_hub(status.as_deref(), port)
 }
 /// The addresses `tailscale ip` prints, one per line. Lines that are not an
 /// address are skipped.
@@ -118,10 +165,28 @@ mod tailnet {
     /// A successful answer is kept this long: the addresses change only when
     /// the node is re-registered.
     const KEEP: Duration = Duration::from_secs(300);
-    /// `tailscale ip` answers from the local daemon at once; a sign-in does not
-    /// wait longer than this for it.
+    /// `tailscale ip` and `tailscale serve status` answer from the local daemon
+    /// at once; a sign-in does not wait longer than this for them.
     const WAIT: Duration = Duration::from_secs(2);
     static CACHE: Mutex<Option<(Instant, Vec<IpAddr>)>> = Mutex::new(None);
+    /// The serve configuration is kept only briefly, failures too: a change
+    /// the person makes (`tailscale serve --tcp`, `tailscale funnel`) counts
+    /// within seconds, and a CLI that hangs is not waited for on every request.
+    const KEEP_SERVE: Duration = Duration::from_secs(10);
+    static SERVE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    /// What `tailscale serve status --json` printed, or `None` when it cannot
+    /// be run, fails or does not answer in time.
+    pub(super) fn serve_status() -> Option<String> {
+        let mut cache = SERVE.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((at, status)) = cache.as_ref()
+            && at.elapsed() < KEEP_SERVE
+        {
+            return status.clone();
+        }
+        let status = output(&["serve", "status", "--json"]);
+        *cache = Some((Instant::now(), status.clone()));
+        status
+    }
     /// This node's tailnet addresses, or none when `tailscale ip` cannot be run
     /// or does not answer in time (then only the interface check applies).
     pub(super) fn own_addresses() -> Vec<IpAddr> {
@@ -138,8 +203,13 @@ mod tailnet {
         addresses
     }
     fn run() -> Option<Vec<IpAddr>> {
+        let addresses = super::parse_tailscale_ip(&output(&["ip"])?);
+        (!addresses.is_empty()).then_some(addresses)
+    }
+    /// The standard output of `tailscale <args>` when it succeeds in time.
+    fn output(args: &[&str]) -> Option<String> {
         let mut child = Command::new("tailscale")
-            .arg("ip")
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -166,8 +236,7 @@ mod tailnet {
             .take(64 * 1024)
             .read_to_string(&mut text)
             .ok()?;
-        let addresses = super::parse_tailscale_ip(&text);
-        (!addresses.is_empty()).then_some(addresses)
+        Some(text)
     }
 }
 

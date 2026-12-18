@@ -982,3 +982,110 @@ async fn login_spawn_error_names_the_way_the_launch_failed() {
         assert_eq!(error.detail, format!("login session spawn error: {reason}"));
     }
 }
+
+/// Records where each sign-in started and how many entries that folder held
+/// at that moment, then reports a failed start.
+#[derive(Default)]
+struct RecordCwd(std::sync::Mutex<Vec<(PathBuf, usize)>>);
+impl WrappedSessionSpawner for RecordCwd {
+    fn spawn_and_wait<'a>(
+        &'a self,
+        spec: WrappedSpawnSpec,
+        _: Duration,
+        _: &'a HttpWaitCancellation,
+    ) -> CoreFuture<'a, SpawnWaitOutcome> {
+        Box::pin(async move {
+            assert!(spec.subscription_login);
+            let entries = std::fs::read_dir(&spec.cwd)
+                .map(|entries| entries.count())
+                .unwrap_or(usize::MAX);
+            self.0.lock().unwrap().push((spec.cwd.clone(), entries));
+            SpawnWaitOutcome::Failed("synthetic startup failure".into())
+        })
+    }
+}
+/// A registry with one AI CLI the person added, whose definition names the
+/// variable for its config folder (so it has subscription profiles).
+fn added_cli_registry(id: &str, human_only: bool) -> crate::profile::declared::TestRegistryGuard {
+    use crate::proto::provider::{Definition, LaunchDefinition, Layers};
+    crate::profile::declared::install_test_registry(crate::profile::registry::Registry::build(
+        Layers {
+            embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+            user: Some(vec![Definition {
+                schema_version: 1,
+                id: id.into(),
+                display_name: "Synthetic".into(),
+                human_only,
+                launch: Some(LaunchDefinition {
+                    executable: format!("{id}-bin"),
+                    config_dir_env: "SYNTHETIC_ADDED_HOME".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        },
+        &crate::profile::registry::default_adapters(),
+    ))
+}
+
+/// Audit 2026-12-18 M7: an AI CLI the person added starts as is for its
+/// sign-in, so it works in a fresh, empty folder outside the Hub's own, which
+/// goes when the sign-in is over. A built-in keeps the Hub's private login
+/// folder for its own login command.
+#[tokio::test]
+async fn audit_m7_an_added_ai_clis_sign_in_runs_in_a_fresh_folder_outside_the_hub() {
+    let _registry = added_cli_registry("synthetic-added", false);
+    let record = Arc::new(RecordCwd::default());
+    let f = fixture_with_spawner(record.clone());
+    for provider in ["synthetic-added", "claude"] {
+        f.service
+            .add(provider, "p1", "synthetic")
+            .unwrap_or_else(|e| panic!("{provider}: {}", e.detail));
+        let error = f
+            .service
+            .login(provider, "p1", &TaskCancellation::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "spawn_error", "{provider}: {}", error.detail);
+    }
+    let seen = record.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    let (added, entries) = &seen[0];
+    assert!(added.is_absolute());
+    assert!(!added.starts_with(f.service.paths.root()), "{added:?}");
+    assert_eq!(*entries, 0);
+    // The sign-in did not start: its folder is gone already.
+    assert!(!added.exists());
+    let (builtin, _) = &seen[1];
+    assert_eq!(*builtin, f.service.paths.root().join("subscription-login"));
+}
+
+/// Audit 2026-12-18 M2 (not reproduced): a terminal AI CLI declared
+/// `human_only` that names a config folder variable has subscription
+/// profiles, but its sign-in is refused before anything starts, whoever asks:
+/// the Hub's start that waits for registration serves automated paths only
+/// and refuses every provider only a person drives (`automation_refusal`).
+#[tokio::test]
+async fn audit_m2_a_human_only_ai_cli_is_not_started_for_a_sign_in() {
+    let _registry = added_cli_registry("synthetic-person", true);
+    let record = Arc::new(RecordCwd::default());
+    let f = fixture_with_spawner(record.clone());
+    f.service
+        .add("synthetic-person", "p1", "synthetic")
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    let error = f
+        .service
+        .login("synthetic-person", "p1", &TaskCancellation::default())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "spawn_error");
+    assert!(
+        error.detail.contains(crate::profile::declared::HUMAN_ONLY),
+        "{}",
+        error.detail
+    );
+    assert!(record.0.lock().unwrap().is_empty());
+}

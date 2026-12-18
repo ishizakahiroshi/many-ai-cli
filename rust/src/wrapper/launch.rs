@@ -1936,8 +1936,8 @@ mod tests {
         let mut def = user_definition("fixture-agent-x");
         def.permissions = Some(PermissionsDefinition {
             modes: [
-                ("auto".to_owned(), argv(&["--yolo"])),
-                ("default".to_owned(), argv(&["--yolo"])),
+                ("auto".to_owned(), argv(&["--fixture-auto"])),
+                ("default".to_owned(), argv(&["--fixture-auto"])),
             ]
             .into(),
             allowed_tools_args: argv(&["--allow", "{tools}"]),
@@ -1961,7 +1961,7 @@ mod tests {
         let found = registry.lookup("fixture-agent-x").unwrap();
         assert_eq!(
             crate::profile::registry::permission_args(&found, "auto"),
-            argv(&["--yolo"])
+            argv(&["--fixture-auto"])
         );
         assert!(crate::profile::registry::permission_args(&found, "plan").is_empty());
         // The Hub passes `default` without a person's confirmation, so a

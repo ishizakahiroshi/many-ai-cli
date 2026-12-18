@@ -9,6 +9,7 @@ pub mod pty;
 mod pty_unix;
 #[cfg(windows)]
 mod pty_windows;
+pub(crate) mod tailscale_serve;
 #[cfg(test)]
 pub(crate) mod test_temp;
 #[cfg(test)]

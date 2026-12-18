@@ -770,6 +770,11 @@ impl AuthService {
     /// only when all of these hold:
     /// - the connection is loopback and its client end belongs to root, which
     ///   is `tailscaled` (another local user cannot pose as the proxy);
+    /// - tailscaled's serve configuration puts the Hub's port behind its own
+    ///   HTTP(S) reverse proxy and nothing else: a raw TCP forward
+    ///   (`--tcp`, `--tls-terminated-tcp`) passes every header the client
+    ///   wrote, Funnel lets anyone in, and another app on the Hub's
+    ///   `host:port` shares its origin (`tailscale_serve`);
     /// - it arrived over HTTPS (one `X-Forwarded-Proto`) and not through Funnel
     ///   (Funnel requests carry `Tailscale-Funnel-Request` and no identity);
     /// - it is the dashboard's own same-origin fetch (Fetch Metadata and an
@@ -788,17 +793,13 @@ impl AuthService {
             |peer| {
                 crate::process::listener::loopback_peer_is_superuser(peer, port).unwrap_or(false)
             },
-            |ip| {
-                crate::process::listener::is_own_address(
-                    ip,
-                    crate::process::listener::address_is_this_machine,
-                    crate::process::listener::address_is_own_tailnet,
-                )
-            },
+            crate::process::listener::tailscale_serve_fronts_only_the_hub,
+            crate::process::listener::is_this_machine,
         )
     }
     /// `tailscale` with the OS's answers about the connection and this
-    /// machine's addresses given.
+    /// machine's addresses given, behind the serve configuration the setup
+    /// wizard leaves (`tailscale serve --bg <port>`).
     #[cfg(test)]
     pub fn tailscale_for_test(
         &self,
@@ -808,11 +809,34 @@ impl AuthService {
         root_peer: bool,
         this_machine: &[std::net::IpAddr],
     ) -> Response {
+        let status = crate::process::tailscale_serve::tests::wizard_status(port);
+        self.tailscale_served_for_test(
+            request,
+            config,
+            port,
+            root_peer,
+            this_machine,
+            Some(&status),
+        )
+    }
+    /// `tailscale` with the text `tailscale serve status --json` printed
+    /// (`None`: it could not be read) given as well.
+    #[cfg(test)]
+    pub fn tailscale_served_for_test(
+        &self,
+        request: &Request,
+        config: &Config,
+        port: u16,
+        root_peer: bool,
+        this_machine: &[std::net::IpAddr],
+        serve_status: Option<&str>,
+    ) -> Response {
         tailscale_with(
             request,
             config,
             port,
             |_| root_peer,
+            |port| crate::process::tailscale_serve::fronts_only_the_hub(serve_status, port),
             |ip| this_machine.contains(&ip),
         )
     }
@@ -1063,6 +1087,7 @@ fn tailscale_with(
     config: &Config,
     port: u16,
     root_peer: impl FnOnce(u16) -> bool,
+    served: impl FnOnce(u16) -> bool,
     this_machine: impl FnOnce(std::net::IpAddr) -> bool,
 ) -> Response {
     let refused =
@@ -1107,6 +1132,12 @@ fn tailscale_with(
         return refused();
     };
     if !root_peer(peer.port()) {
+        return refused();
+    }
+    // Root opened the connection, but only tailscaled's HTTP(S) proxy writes
+    // the headers read here; a TCP forward or Funnel to the Hub's port, or
+    // another app on its origin, and they are not Tailscale's.
+    if !served(port) {
         return refused();
     }
     // The browser must be on another device. `tailscale serve` puts the

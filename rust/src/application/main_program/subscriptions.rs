@@ -3,7 +3,7 @@ use crate::{
     application::{
         event_observer::{ApplicationEventObserver, EventWarning},
         ordinary_spawn::OrdinarySpawnService,
-        subscriptions::probe::SubscriptionProbeHooks,
+        subscriptions::{SubscriptionService, probe::SubscriptionProbeHooks},
     },
     hub::{sockets::OrderedEventObserver, task_owner::HubTaskHandle},
     proto::{core::*, time::Timestamp},
@@ -73,6 +73,8 @@ impl SubscriptionProbeHooks for ProbeHooks {
 pub(super) struct LoginObserver {
     inner: Arc<ApplicationEventObserver>,
     hooks: OnceLock<Weak<ProbeHooks>>,
+    /// Told when a sign-in session ends, so its working folder goes.
+    subscriptions: OnceLock<Weak<SubscriptionService>>,
     tasks: HubTaskHandle,
     warning: EventWarning,
 }
@@ -85,6 +87,7 @@ impl LoginObserver {
         Self {
             inner,
             hooks: OnceLock::new(),
+            subscriptions: OnceLock::new(),
             tasks,
             warning,
         }
@@ -93,6 +96,11 @@ impl LoginObserver {
         self.hooks
             .set(hooks)
             .map_err(|_| io::Error::other("subscription login lifecycle already bound"))
+    }
+    pub fn bind_subscriptions(&self, service: Weak<SubscriptionService>) -> io::Result<()> {
+        self.subscriptions
+            .set(service)
+            .map_err(|_| io::Error::other("subscription login service already bound"))
     }
 }
 impl OrderedEventObserver for LoginObserver {
@@ -117,9 +125,13 @@ impl OrderedEventObserver for LoginObserver {
                     let permit = self.tasks.effect_permit()?;
                     let binding = *binding;
                     let warning = self.warning.clone();
+                    let subscriptions = self.subscriptions.get().and_then(Weak::upgrade);
                     drop(permit.start(async move {
                         if let Err(error) = hooks.dismiss(binding).await {
                             warning("subscription login dismiss", &error);
+                        }
+                        if let Some(subscriptions) = subscriptions {
+                            subscriptions.login_ended(binding);
                         }
                     }));
                 }

@@ -248,13 +248,20 @@ pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
         return true;
     }
     if let Some(home) = home {
-        let home = clean_path(home);
-        if same_folder(&cwd, &home)
-            || home
-                .parent()
-                .is_some_and(|parent| same_folder(&cwd, parent))
-        {
-            return true;
+        // Home as written (HOME / USERPROFILE) and as it really is: callers
+        // pass a resolved cwd, and a home reached through a link (a symlinked
+        // /home, a junction, an 8.3 name, macOS's /var -> /private/var) must
+        // still count as home.
+        let written = clean_path(home);
+        let resolved = fs::canonicalize(home).ok().map(plain_disk_path);
+        for home in std::iter::once(written).chain(resolved) {
+            if same_folder(&cwd, &home)
+                || home
+                    .parent()
+                    .is_some_and(|parent| same_folder(&cwd, parent))
+            {
+                return true;
+            }
         }
     }
     let spelled = cwd.to_string_lossy();

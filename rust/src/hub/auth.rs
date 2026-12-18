@@ -317,7 +317,9 @@ pub(crate) fn single_header<'a>(request: &'a Request, name: &str) -> Option<&'a 
     found.next().is_none().then_some(first.1.as_str())
 }
 /// The header the transport adds, once, to a request whose connection it found
-/// to be a root process's on 127.0.0.1 (`tailscaled` on Linux). The transport
+/// to be a root process's on 127.0.0.1 (`tailscaled` on Linux) while tailscaled
+/// serves the Hub's port only through its own HTTP(S) reverse proxy (not a TCP
+/// forward, not Funnel, no other app on the same `host:port`). The transport
 /// first removes any header of this name a client sent, so only it can set it.
 pub const TAILSCALE_PEER_MARK: &str = "X-Many-AI-CLI-Tailscale-Peer";
 /// The Tailscale login of a request that `tailscale serve` forwarded, or
@@ -327,9 +329,12 @@ pub const TAILSCALE_PEER_MARK: &str = "X-Many-AI-CLI-Tailscale-Peer";
 /// ([`TAILSCALE_PEER_MARK`]). The name is also refused when the request was
 /// not https, came through Funnel, or names a login twice. Only this login
 /// stands for a person in the PIN's rate limit, device binding and the
-/// security notifications (audit C06).
+/// security notifications (audit C06). The client address must be another
+/// device's by the same check as the sign-in, this machine's own tailnet
+/// address included: with userspace networking a request another local user
+/// sent through tailscaled carries the machine owner's login.
 pub fn verified_tailscale_login(request: &Request) -> Option<String> {
-    verified_tailscale_login_with(request, crate::process::listener::address_is_this_machine)
+    verified_tailscale_login_with(request, crate::process::listener::is_this_machine)
 }
 /// The client address `tailscale serve` put in `X-Forwarded-For`: one header,
 /// one address, which is not loopback, unspecified or this machine's own (the

@@ -164,11 +164,18 @@ class ReleaseChannels(unittest.TestCase):
         self.assertEqual(self.run_cli().returncode, 0)
         cask = (self.output / 'homebrew/many-ai-cli.rb').read_text()
         installer = (self.output / f'winget/{ID}.installer.yaml').read_text()
+        self.assertIn('version "1.0.0"', cask)
         for suffix in ('macos-intel', 'macos-apple-silicon'):
-            self.assertIn(f'https://github.com/example/project/releases/download/v1.0.0/{self.zip_path(suffix).name}', cask)
+            # `brew audit` wants the version interpolated into the URL
+            self.assertIn(f'url "https://github.com/example/project/releases/download/v#{{version}}/many-ai-cli-#{{version}}-{suffix}.zip"', cask)
+            self.assertEqual(f'many-ai-cli-1.0.0-{suffix}.zip', self.zip_path(suffix).name)
             self.assertIn(digest(self.zip_path(suffix).read_bytes()), cask)
         self.assertIn('on_intel do', cask)
         self.assertIn('on_arm do', cask)
+        # the order `brew style` asks for (the tap's CI rejects the cask otherwise)
+        self.assertLess(cask.index('on_arm do'), cask.index('on_intel do'))
+        self.assertLess(cask.index('homepage "'), cask.index('depends_on :macos'))
+        self.assertIn('"\n\n    url "', cask)
         for name in BINS:
             self.assertIn(f'binary "{name}"', cask)
             self.assertIn(f'RelativeFilePath: {name}.exe', installer)

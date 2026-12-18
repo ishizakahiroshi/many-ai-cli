@@ -236,9 +236,12 @@ async fn handle(
     };
     // The mark a verified `tailscaled` connection carries is the transport's
     // alone: whatever a client sent under that name goes, then the mark is put
-    // back only when the OS says the connection's client end is root. Whose
+    // back only when the OS says the connection's client end is root and
+    // tailscaled serves the Hub's port only through its own HTTP(S) proxy (a
+    // TCP forward or Funnel passes the client's own headers). Whose
     // connection this is is known here and nowhere later. Only a request that
-    // names a Tailscale login needs the socket tables read.
+    // names a Tailscale login needs the socket tables and the serve
+    // configuration read.
     // The socket tables are read from a blocking thread, not on the async
     // worker that serves every other connection.
     // A client's own mark is removed first, with no table read.
@@ -253,6 +256,7 @@ async fn handle(
             mark_tailscale_peer(&mut request, |peer_port| {
                 crate::process::listener::loopback_peer_is_superuser(peer_port, bound_port)
                     .unwrap_or(false)
+                    && crate::process::listener::tailscale_serve_fronts_only_the_hub(bound_port)
             });
             request
         })
@@ -385,7 +389,8 @@ async fn handle(
     }
 }
 /// Gives the request the [`auth::TAILSCALE_PEER_MARK`] when `root_peer` (asked
-/// with the client's port) says the connection's client end belongs to root.
+/// with the client's port) says the connection's client end belongs to root
+/// and tailscaled's HTTP(S) proxy is the only way it serves the Hub's port.
 /// A header of that name a client sent is removed either way.
 fn mark_tailscale_peer(request: &mut Request, root_peer: impl FnOnce(u16) -> bool) {
     request.headers.retain(|(name, _)| {

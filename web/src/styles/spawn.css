@@ -350,6 +350,22 @@ body.spawn-provider-list-open #hub-tooltip { display: none !important; }
   font-size: var(--fs-sm);
   font-weight: 700;
 }
+/* ACP の AI（端末ではなく「エージェントセッション」の画面で開く）の前の区切りと見出し
+   （spawn-provider-entries.ts）。選べる項目ではないので、カーソルも hover の色も付けない。 */
+.spawn-provider-group {
+  margin-top: 2px;
+  padding: 6px 6px 2px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+  cursor: default;
+}
+/* 選んでも起動の対象にならない印（↗）。✓ と同じ場所に、目立たない色で出す。 */
+.spawn-provider-option-opens {
+  color: var(--muted);
+  font-weight: 400;
+}
 .spawn-cwd-row { display: flex; gap: var(--space-1); align-items: center; }
 .spawn-cwd-row > .spawn-input { flex: 1; }
 .spawn-model-row { display: flex; gap: var(--space-1); align-items: center; }

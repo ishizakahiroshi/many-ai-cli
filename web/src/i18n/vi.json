@@ -178,6 +178,7 @@
   "spawn_cli_missing_badge": "Không thấy",
   "spawn_cli_missing_note": "Không thấy. Hãy cài CLI terminal chính thức \"{command}\" rồi mới khởi chạy. Không phải trang chat hay ứng dụng Desktop.",
   "spawn_cli_missing_btn": "Không khởi chạy được: CLI chính thức không có trên PATH",
+  "spawn_provider_agent_session_group": "Mở trong Phiên tác tử (không mở terminal)",
   "no_project": "Không có project",
   "last_output": "Đầu ra gần nhất: ",
   "dismiss_session": "Đóng session",

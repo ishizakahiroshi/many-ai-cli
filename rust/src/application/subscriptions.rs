@@ -3,6 +3,7 @@
 pub mod appserver;
 pub mod cli;
 pub mod local;
+mod login_workspace;
 pub mod probe;
 pub mod usage;
 use crate::{
@@ -68,6 +69,8 @@ pub struct SubscriptionService {
     pub(super) environment: Vec<String>,
     pub(super) tasks: HubTaskHandle,
     pub(super) warning: Arc<dyn Fn(&'static str) + Send + Sync>,
+    /// The working folders of the sign-ins of AI CLIs the person added.
+    login_workspaces: login_workspace::LoginWorkspaces,
 }
 impl SubscriptionService {
     pub(crate) fn effect_permit(
@@ -89,7 +92,12 @@ impl SubscriptionService {
             environment: deps.environment,
             tasks: deps.tasks,
             warning: deps.warning,
+            login_workspaces: Default::default(),
         })
+    }
+    /// The sign-in session `binding` ended: its working folder goes.
+    pub fn login_ended(&self, binding: SessionBinding) {
+        self.login_workspaces.release(binding.session);
     }
     pub fn resolve(&self, provider: &str, raw: &str) -> Result<Option<Resolved>, ServiceError> {
         let id = config::normalize_subscription_id(raw);
@@ -610,10 +618,31 @@ impl SubscriptionService {
         let resolved = self
             .resolve(provider, raw)?
             .ok_or_else(|| ServiceError::bad("subscription id is required"))?;
-        let cwd = self.paths.root().join("subscription-login");
-        Dir::open_or_create_private(&cwd).map_err(|e| {
+        // A built-in runs its own login command in the Hub's private login
+        // folder. An AI CLI the person added starts as is, so it works in a
+        // fresh, empty folder outside the Hub's own, removed when its sign-in
+        // ends (or, if that end was missed, at the next sign-in).
+        self.login_workspaces
+            .prune(|session| self.core.details(session).is_some());
+        let workspace_error = |e: std::io::Error| {
             ServiceError::new(500, "login_cwd", format!("login workspace error: {e}"))
-        })?;
+        };
+        let workspace = if crate::profile::store::is_builtin(provider) {
+            None
+        } else {
+            Some(
+                login_workspace::LoginWorkspace::create(self.paths.root())
+                    .map_err(workspace_error)?,
+            )
+        };
+        let cwd = match &workspace {
+            Some(workspace) => workspace.path().to_path_buf(),
+            None => {
+                let cwd = self.paths.root().join("subscription-login");
+                Dir::open_or_create_private(&cwd).map_err(workspace_error)?;
+                cwd
+            }
+        };
         let label = format!("login-{provider}-{}", resolved.id);
         if !crate::profile::validation::valid_spawn_model_label(&label) {
             return Err(ServiceError::bad("invalid subscription id"));
@@ -653,6 +682,9 @@ impl SubscriptionService {
             .await
         {
             SpawnWaitOutcome::Registered(binding) => {
+                if let Some(workspace) = workspace {
+                    self.login_workspaces.keep(binding.session, workspace);
+                }
                 self.usage.invalidate_auth(provider, &resolved.id);
                 // A new login can land on another account; forget the old one so a
                 // stale "same account" warning does not outlive it.

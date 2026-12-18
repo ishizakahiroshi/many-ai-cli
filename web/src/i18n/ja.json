@@ -178,6 +178,7 @@
   "spawn_cli_missing_badge": "未検出",
   "spawn_cli_missing_note": "未検出。公式のターミナル CLI「{command}」を入れてから起動してください。チャット画面や Desktop ではありません。",
   "spawn_cli_missing_btn": "公式 CLI が PATH に無いため起動できません",
+  "spawn_provider_agent_session_group": "エージェントセッションの画面で開く（端末は起動しません）",
   "no_project": "プロジェクト未設定",
   "last_output": "最終応答: ",
   "dismiss_session": "セッションを閉じる",

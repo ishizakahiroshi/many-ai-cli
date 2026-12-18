@@ -791,7 +791,8 @@ mod tests {
             actual.allowed_tools = prepared.grants().allowed_tools().to_vec();
             // U49 changed the built-in bounded lists on purpose for Copilot and
             // where Claude Code has no sandbox (config's tests pin them). Where
-            // it has one, Claude's list is still the Go version's.
+            // it has one, Claude's list is still the Go version's, apart from
+            // the `git commit` forms (below).
             let mut expected = case["approval"].clone();
             if input["tools"].is_null()
                 && input["existing_tools"].as_array().is_none_or(Vec::is_empty)
@@ -802,7 +803,29 @@ mod tests {
                 )
                 .unwrap();
                 if body.provider == "claude" && config::CLAUDE_SANDBOX {
-                    assert_eq!(expected["allowed_tools"], built_in, "unchanged {name}");
+                    // The one deliberate change since the Go version (2026-12-16,
+                    // followups plan B): `git commit` only as `-m` / `-am`, so a
+                    // bounded child cannot commit a message read from a file.
+                    let go_with_commit_forms: Vec<serde_json::Value> = expected["allowed_tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|tool| {
+                            if tool == "Bash(git commit *)" {
+                                vec![
+                                    "Bash(git commit -m *)".into(),
+                                    "Bash(git commit -am *)".into(),
+                                ]
+                            } else {
+                                vec![tool.clone()]
+                            }
+                        })
+                        .collect();
+                    assert_eq!(
+                        serde_json::Value::Array(go_with_commit_forms),
+                        built_in,
+                        "unchanged {name}"
+                    );
                 }
                 expected["allowed_tools"] = built_in;
             }

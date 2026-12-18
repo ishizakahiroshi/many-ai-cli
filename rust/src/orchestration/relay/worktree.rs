@@ -2015,7 +2015,9 @@ mod trial_boundary_tests {
         );
     }
     /// A production run (not a trial) over a synthetic repository whose
-    /// `.gitignore` lists `notes/private/`.
+    /// `.gitignore` lists `notes/private` (no trailing slash: Git does not
+    /// apply a directory-only pattern to a symbolic link, so on Unix the link
+    /// would show as untracked).
     struct PlanFixture {
         repo: PathBuf,
         outside: PathBuf,
@@ -2034,7 +2036,7 @@ mod trial_boundary_tests {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("plan.md"), "# synthetic plan\n").unwrap();
         fs::write(repo.join("docs/inside.md"), "# synthetic inside\n").unwrap();
-        fs::write(repo.join(".gitignore"), "notes/private/\n").unwrap();
+        fs::write(repo.join(".gitignore"), "notes/private\n").unwrap();
         let (worktree_git, env) = synthetic_git(root.path());
         run_git(&repo, &env, &["init", "-q"]);
         let git = RelayGit::new(
@@ -2091,7 +2093,7 @@ mod trial_boundary_tests {
                 &format!("120000,{},docs/Shipped", blob.trim()),
             ],
         );
-        fs::write(f.repo.join(".gitignore"), "notes/private/\ndocs/shipped\n").unwrap();
+        fs::write(f.repo.join(".gitignore"), "notes/private\ndocs/shipped\n").unwrap();
         link_dir(&f.repo.join("docs/shipped"), &f.outside);
         for spelling in [
             "docs/shipped/plan.md",
@@ -2123,7 +2125,7 @@ mod trial_boundary_tests {
         {
             let (_, env) = synthetic_git(f._root.path());
             link_dir(&f.repo.join("docs/shipped"), &f.outside);
-            fs::write(f.repo.join(".gitignore"), "notes/private/\ndocs/shipped\n").unwrap();
+            fs::write(f.repo.join(".gitignore"), "notes/private\ndocs/shipped\n").unwrap();
             run_git(&f.repo, &env, &["add", "-f", "docs/shipped"]);
             assert!(plan_of(&f, "docs/shipped/plan.md").await.is_err());
             // The plan file itself may not be a link, even beyond a good link.

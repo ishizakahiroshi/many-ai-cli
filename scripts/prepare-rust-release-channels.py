@@ -236,20 +236,33 @@ install -Dpm 0755 "%{{_sourcedir}}/many-ai-cli-launcher" "%{{buildroot}}/usr/bin
     if prerelease:
         skipped = dict.fromkeys(('homebrew', 'winget'), 'prerelease: stable channel metadata intentionally omitted')
     else:
+        # Stanza order and empty lines follow `brew style` (the tap's CI runs it).
+        # The URLs use #{version}: `brew audit` treats a written-out version as an
+        # unversioned URL. Make sure that form names exactly the verified files.
+        for suffix in ('macos-intel', 'macos-apple-silicon'):
+            expected = f'https://github.com/{repo}/releases/download/v{version}/many-ai-cli-{version}-{suffix}.zip'
+            if urls[suffix] != expected:
+                raise ValueError(f'homebrew cask URL template does not match {urls[suffix]}')
         add('homebrew/many-ai-cli.rb', f'''cask "many-ai-cli" do
   version "{version}"
-  on_intel do
-    sha256 "{hashes['macos-intel']}"
-    url "{urls['macos-intel']}"
-  end
+
   on_arm do
     sha256 "{hashes['macos-apple-silicon']}"
-    url "{urls['macos-apple-silicon']}"
+
+    url "https://github.com/{repo}/releases/download/v#{{version}}/many-ai-cli-#{{version}}-macos-apple-silicon.zip"
   end
-  depends_on :macos
+  on_intel do
+    sha256 "{hashes['macos-intel']}"
+
+    url "https://github.com/{repo}/releases/download/v#{{version}}/many-ai-cli-#{{version}}-macos-intel.zip"
+  end
+
   name "many-ai-cli"
   desc "Local workspace for AI command-line tools"
   homepage "https://github.com/{repo}"
+
+  depends_on :macos
+
   binary "many-ai-cli"
   binary "many-ai-cli-launcher"
 end

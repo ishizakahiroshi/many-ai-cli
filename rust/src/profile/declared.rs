@@ -56,13 +56,35 @@ pub const HUMAN_ONLY: &str = "this AI is declared human_only and is driven by a 
 /// of a terminal provider declared `human_only`.
 pub const HUMAN_ONLY_DASHBOARD: &str = "this AI is declared human_only and starts only from the signed-in dashboard; a request that carries only the Hub token, or a terminal that runs `many-ai-cli wrap` directly, cannot start it";
 
-/// Known arguments that make an AI CLI approve every tool call on its own. For
-/// an ACP provider (`acp::spawn`), a person answers the permission requests
+/// Known arguments that make an AI CLI approve every tool call on its own: the
+/// full-access arguments of the bundled providers (Claude Code's
+/// `--dangerously-skip-permissions`, Codex's
+/// `--dangerously-bypass-approvals-and-sandbox`, Copilot's `--allow-all` and
+/// `--allow-all-tools`, Cursor Agent's `--force`, OpenCode's `--auto`, which
+/// runs any command a deny rule does not name, and Command Code's `--yolo`).
+/// For an ACP provider (`acp::spawn`), a person answers the permission requests
 /// over ACP, so a launch whose arguments carry such a flag is refused. A
 /// terminal provider declared `human_only` starts interactively from the
 /// dashboard and may use its own permission modes (including
 /// `bypassPermissions`) when chosen by the person.
-pub const AUTO_APPROVE_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+pub const AUTO_APPROVE_ARGS: &[&str] = &[
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--allow-all",
+    "--allow-all-tools",
+    "--force",
+    "--auto",
+    "--yolo",
+];
+
+/// Mode flags of the bundled providers that approve every tool call when they
+/// take this value (as the next argument or `flag=value`): the
+/// `bypassPermissions` permission mode (Claude Code, Grok) and Codex's
+/// full-access sandbox.
+pub const AUTO_APPROVE_MODES: &[(&str, &str)] = &[
+    ("--permission-mode", "bypassPermissions"),
+    ("--sandbox", "danger-full-access"),
+];
 
 /// Why an ACP launch stops when its arguments carry one of [`AUTO_APPROVE_ARGS`].
 pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only and a person answers its permission prompts; a launch argument that approves every tool call on its own (such as --dangerously-skip-permissions) cannot be passed to it";
@@ -73,17 +95,44 @@ pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only an
 pub const HUMAN_ONLY_NOT_RUN: &str = "not run: only a person starts this AI (it is reached over ACP or declared human_only), so the Hub does not run it on its own";
 
 /// The first of [`AUTO_APPROVE_ARGS`] that `args` carry, written alone or as
-/// `flag=value`.
+/// `flag=value`, or the flag of one of [`AUTO_APPROVE_MODES`] followed by its
+/// value (the next argument, or `flag=value`).
 pub fn auto_approve_arg<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
-    args.iter().find_map(|arg| {
+    args.iter().enumerate().find_map(|(at, arg)| {
         let arg = arg.as_ref();
-        AUTO_APPROVE_ARGS.iter().copied().find(|flag| {
-            arg == *flag
-                || arg
-                    .strip_prefix(flag)
-                    .is_some_and(|rest| rest.starts_with('='))
-        })
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        if let Some(found) = AUTO_APPROVE_ARGS.iter().copied().find(|f| *f == flag) {
+            return Some(found);
+        }
+        let value = value.or_else(|| args.get(at + 1).map(AsRef::as_ref))?;
+        AUTO_APPROVE_MODES
+            .iter()
+            .find(|(f, v)| *f == flag && value.trim().eq_ignore_ascii_case(v))
+            .map(|(f, _)| *f)
     })
+}
+
+/// [`auto_approve_arg`] over launch arguments that may hold a whole command
+/// line a shim was wrapped into (`"agent.cmd" --acp --yolo` after `cmd.exe /c`)
+/// or pass a flag on as a value (`--agent-args=--yolo`): every word of every
+/// argument, split at spaces, `=` and `,`, counts as an argument of its own,
+/// with quotes and `cmd.exe`'s `^` escapes removed. A flag is found inside such
+/// a line, but not inside another word.
+pub fn auto_approve_in_command_line<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
+    let words: Vec<String> = args
+        .iter()
+        .flat_map(|arg| {
+            arg.as_ref()
+                .split(|c: char| c.is_whitespace() || c == '=' || c == ',')
+                .map(|word| word.replace('^', "").trim_matches(['"', '\'']).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    auto_approve_arg(&words)
 }
 
 /// `Some(HUMAN_ONLY_AUTO_APPROVE)` when `def` is reached over ACP and the
@@ -933,7 +982,7 @@ mod tests {
             );
         }
         // Without `human_only`, the same declarations stay accepted.
-        let raw = r#"{"schema_version":1,"id":"synthetic-plain","display_name":"Synthetic","launch":{"executable":"synthetic-plain-bin"},"permissions":{"modes":{"auto":["--auto"]}},"routines":{"enabled":true}}"#;
+        let raw = r#"{"schema_version":1,"id":"synthetic-plain","display_name":"Synthetic","launch":{"executable":"synthetic-plain-bin"},"permissions":{"modes":{"auto":["--mode","auto"]}},"routines":{"enabled":true}}"#;
         let (def, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
         assert!(
             diagnostics.iter().all(|d| d.severity.as_str() != "error"),
@@ -1037,7 +1086,7 @@ mod tests {
         }
         let good = format!(
             "{base}{}",
-            r#","connection":"acp","links":{"usage_url":"https://example.com/usage"},"slash_commands":{"items":[{"cmd":"/help","desc":"Help"}]},"input":{"interrupt_key":"ctrl-c"},"permissions":{"modes":{"auto":["--auto"]},"allowed_tools_args":["--allow","{tools}"]},"routines":{"enabled":false},"instructions":{"rules_file":"AGENTS.md"}}"#
+            r#","connection":"acp","links":{"usage_url":"https://example.com/usage"},"slash_commands":{"items":[{"cmd":"/help","desc":"Help"}]},"input":{"interrupt_key":"ctrl-c"},"permissions":{"modes":{"auto":["--mode","auto"]},"allowed_tools_args":["--allow","{tools}"]},"routines":{"enabled":false},"instructions":{"rules_file":"AGENTS.md"}}"#
         );
         let (def, diagnostics) = validate_definition(good.as_bytes(), &adapters).unwrap();
         assert!(
@@ -1178,6 +1227,94 @@ mod tests {
         assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
         def.human_only = false;
         assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
+    }
+
+    /// Audit 2026-12-18 M3: the full-access arguments every bundled provider
+    /// passes count as auto-approve (the risk confirmation of an added AI CLI,
+    /// its validation, the ACP refusal and the add dialog all read the same
+    /// list), and their milder modes do not.
+    #[test]
+    fn every_bundled_full_access_argument_counts_as_auto_approve() {
+        let mut declared = 0;
+        for id in BUILTIN_PROVIDER_IDS {
+            let def = builtin(id).unwrap();
+            let (args, applied) = permission_args(Some(&def), "bypassPermissions");
+            if applied.is_empty() {
+                continue;
+            }
+            declared += 1;
+            assert!(auto_approve_arg(&args).is_some(), "{id}: {args:?}");
+            for mode in ["default", "plan", "acceptEdits", "dontAsk"] {
+                let (args, _) = permission_args(Some(&def), mode);
+                assert_eq!(auto_approve_arg(&args), None, "{id} {mode}: {args:?}");
+            }
+        }
+        // Claude Code, Grok, Copilot, Cursor Agent, OpenCode, Command Code.
+        assert_eq!(declared, 6);
+        // Codex takes full access through its own flags (`wrapper/launch.rs`),
+        // or the one that skips both.
+        for args in [
+            vec![
+                "--sandbox",
+                "danger-full-access",
+                "--ask-for-approval",
+                "never",
+            ],
+            vec!["--sandbox=danger-full-access"],
+            vec!["--dangerously-bypass-approvals-and-sandbox"],
+        ] {
+            assert!(auto_approve_arg(&args).is_some(), "{args:?}");
+        }
+        assert_eq!(
+            auto_approve_arg(&[
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never"
+            ]),
+            None
+        );
+        // A flag is a whole argument, not part of another word or a value.
+        for args in [
+            vec!["--autopilot"],
+            vec!["--auto-accept"],
+            vec!["--force-color"],
+            vec!["--allow-all-paths-x"],
+            vec!["--model", "--yolo-model"],
+            vec!["--permission-mode", "plan"],
+            vec!["--permission-mode"],
+        ] {
+            assert_eq!(auto_approve_arg(&args), None, "{args:?}");
+        }
+        // Inside a command line a shim was wrapped into, word by word.
+        assert_eq!(
+            auto_approve_in_command_line(&["\"synthetic-agent.cmd\" --acp \"--yolo\""]),
+            Some("--yolo")
+        );
+        assert_eq!(
+            auto_approve_in_command_line(&[
+                "synthetic-agent",
+                "--permission-mode",
+                "bypassPermissions"
+            ]),
+            Some("--permission-mode")
+        );
+        assert_eq!(
+            auto_approve_in_command_line(&["\"synthetic-agent.cmd\" --acp --autopilot"]),
+            None
+        );
+        for line in [
+            "synthetic-agent --agent-args=--yolo",
+            "synthetic-agent --args=--model,m,--force",
+            "synthetic-agent ^--dangerously-skip-permissions",
+            "synthetic-agent --permission-mode=bypassPermissions",
+        ] {
+            assert!(auto_approve_in_command_line(&[line]).is_some(), "{line}");
+        }
+        assert_eq!(
+            auto_approve_in_command_line(&["synthetic-agent --model=auto --mode=plan"]),
+            None
+        );
     }
 
     /// The values of the per-provider tables that C2 removed from the code,

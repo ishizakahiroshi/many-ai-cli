@@ -11,7 +11,9 @@ import { activateSession, providerIconHtml } from './session-list.js';
 import { appConfirm, appConfirmOllamaEncoding } from './settings.js';
 import { browserUseHint, loadSubscriptions, onSubscriptionsChanged, selectableProfiles } from './subscriptions.js';
 import { hasProviderCapability, loadProviderSummaries } from './provider-store.js';
-import { onProviderDeclarationsChanged, permissionLabelText, providerIsAcp, providerIsBuiltin, providerModelChoice, providerPermissionChoices } from './provider-declarations.js';
+import { acpProviderIds, onProviderDeclarationsChanged, permissionLabelText, providerIsAcp, providerIsBuiltin, providerLongLabel, providerModelChoice, providerPermissionChoices } from './provider-declarations.js';
+import { SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR, spawnProviderEntries, spawnProviderListHtml, type SpawnProviderEntry } from './spawn-provider-entries.js';
+import { openAgentSessions } from './agent-session.js';
 import { customSpawnFields, subscriptionForSpawnBody } from './spawn-custom-fields.js';
 import { commandMissingIds, isAiLaunchProvider, spawnLaunchBlockReason } from './cli-availability.js';
 import { reconcileSpawnProviderOptions } from './spawn-provider-options.js';
@@ -783,9 +785,10 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     });
   }
 
+  // 並び順として保存するのは端末の AI の項目だけ（ACP の項目は並べ替えの対象にしない）。
   function persistCurrentSpawnProviderOrder(): void {
     if (!spawnProviderList) return;
-    const values = Array.from(spawnProviderList.querySelectorAll<HTMLElement>('.spawn-provider-option'))
+    const values = Array.from(spawnProviderList.querySelectorAll<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR))
       .map((item) => item.dataset.value)
       .filter((value): value is string => !!value);
     saveProviderOrder(values);
@@ -797,26 +800,35 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     });
   }
 
-  function getSpawnProviderOptions() {
+  // ドラッグの的になる項目（端末の AI だけ）。ACP の項目や区切りの上では null。
+  function terminalProviderItemAt(target: EventTarget | null): HTMLElement | null {
+    const item = (target as Element | null)?.closest?.<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR) || null;
+    return item && spawnProviderList?.contains(item) ? item : null;
+  }
+
+  // 一覧の項目。端末の AI（<select> の選択肢を並び順どおり）のあとに、区切りを挟んで ACP の AI。
+  function getSpawnProviderOptions(): SpawnProviderEntry[] {
     const defaults = Array.from((spawnProviderEl as HTMLSelectElement).options).map((opt) => {
       const label = (opt.textContent || opt.label || opt.value).trim() || opt.value;
       return { value: opt.value, label };
     });
-    return sortByProviderOrder(defaults, (option) => option.value)
-      .map((option, index) => ({ ...option, id: `spawn-provider-option-${index}` }));
+    const agentSessions = acpProviderIds().map((id) => ({ value: id, label: providerLongLabel(id) }));
+    return spawnProviderEntries(sortByProviderOrder(defaults, (option) => option.value), agentSessions);
   }
 
   function getSelectedSpawnProviderIndex() {
     const options = getSpawnProviderOptions();
-    const idx = options.findIndex(opt => opt.value === spawnProviderEl.value);
+    const idx = options.findIndex(opt => opt.kind === 'terminal' && opt.value === spawnProviderEl.value);
     return idx >= 0 ? idx : 0;
   }
 
   function getSelectedSpawnProviderOption() {
     const options = getSpawnProviderOptions();
-    return options.find(opt => opt.value === spawnProviderEl.value) || options[0] || {
+    // 起動の対象（<select> の値）は端末の AI だけなので、ACP の項目はここで選ばれない。
+    return options.find(opt => opt.kind === 'terminal' && opt.value === spawnProviderEl.value) || options[0] || {
       value: spawnProviderEl.value,
       label: spawnProviderEl.value,
+      kind: 'terminal',
       id: 'spawn-provider-option-0',
     };
   }
@@ -827,24 +839,14 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     if (spawnProviderActiveIndex < 0 || spawnProviderActiveIndex >= options.length) {
       spawnProviderActiveIndex = getSelectedSpawnProviderIndex();
     }
-    const selectedValue = spawnProviderEl.value;
-    spawnProviderList.innerHTML = options.map((opt, index) => {
-      const selected = opt.value === selectedValue;
-      const active = spawnProviderOpen && index === spawnProviderActiveIndex;
-      const missing = commandMissingProviderIds.has(opt.value) && isAiLaunchProvider(opt.value);
-      const missingBadge = missing
-        ? `<span class="spawn-provider-option-missing">${escapeHtml(t('spawn_cli_missing_badge'))}</span>`
-        : '';
-      return (
-        `<li id="${opt.id}" class="spawn-provider-option${selected ? ' is-selected' : ''}${active ? ' is-active' : ''}${missing ? ' is-missing' : ''}" ` +
-        `role="option" aria-selected="${selected ? 'true' : 'false'}" data-value="${escapeHtml(opt.value)}" draggable="true" tabindex="-1">` +
-        `<span class="spawn-provider-option-icon" aria-hidden="true">${providerIconHtml(opt.value, 14)}</span>` +
-        `<span class="spawn-provider-option-label">${escapeHtml(opt.label)}</span>` +
-        missingBadge +
-        `<span class="spawn-provider-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>` +
-        `</li>`
-      );
-    }).join('');
+    spawnProviderList.innerHTML = spawnProviderListHtml(options, {
+      selectedValue: spawnProviderEl.value,
+      activeIndex: spawnProviderOpen ? spawnProviderActiveIndex : -1,
+      missing: (value) => commandMissingProviderIds.has(value) && isAiLaunchProvider(value),
+      iconHtml: (value) => providerIconHtml(value, 14),
+      escapeHtml,
+      t: (key) => t(key),
+    });
     const activeOption = options[spawnProviderActiveIndex];
     if (spawnProviderOpen && activeOption && spawnProviderTrigger) {
       spawnProviderTrigger.setAttribute('aria-activedescendant', activeOption.id);
@@ -1119,6 +1121,19 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     closeSpawnProviderList(true);
   }
 
+  // 一覧で項目を選んだとき（クリックと Enter の両方）。ACP の AI は端末を起動しない
+  // （many-ai-cli#59）。<select> の値（起動の対象）は変えず、一覧を閉じて「エージェントセッション」の
+  // 画面を、その AI と起動の欄のフォルダを入れた状態で開くだけ。開始は、その画面で人が「開始」を押す。
+  function chooseSpawnProviderEntry(entry: { value?: string; kind?: string }): void {
+    if (!entry.value) return;
+    if (entry.kind === 'agent-session') {
+      closeSpawnProviderList(true);
+      openAgentSessions({ provider: entry.value, cwd: (spawnCwdInput as HTMLInputElement | null)?.value.trim() || '' });
+      return;
+    }
+    selectSpawnProviderValue(entry.value);
+  }
+
   function handleSpawnProviderKeydown(e) {
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
       e.preventDefault();
@@ -1127,7 +1142,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
         return;
       }
       const opt = getSpawnProviderOptions()[spawnProviderActiveIndex];
-      if (opt) selectSpawnProviderValue(opt.value);
+      if (opt) chooseSpawnProviderEntry(opt);
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -1171,7 +1186,7 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
       }
       const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
       if (!item) return;
-      selectSpawnProviderValue(item.dataset.value);
+      chooseSpawnProviderEntry({ value: item.dataset.value, kind: item.dataset.kind });
     });
     spawnProviderList.addEventListener('mousemove', (e) => {
       if (spawnProviderDragSrc) return;
@@ -1183,9 +1198,10 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     });
     spawnProviderList.addEventListener('keydown', handleSpawnProviderKeydown);
 
+    // 並べ替えられるのは端末の AI の項目だけ（ACP の項目は区切りの下に固定）。
     spawnProviderList.addEventListener('dragstart', (e: DragEvent) => {
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
-      if (!item || !spawnProviderList.contains(item)) return;
+      const item = terminalProviderItemAt(e.target);
+      if (!item) return;
       spawnProviderDragSrc = item;
       item.classList.add('dragging');
       if (e.dataTransfer) {
@@ -1208,9 +1224,9 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
       if (!spawnProviderDragSrc) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
+      const item = terminalProviderItemAt(e.target);
       clearSpawnProviderDropMarks();
-      if (!item || item === spawnProviderDragSrc || !spawnProviderList.contains(item)) return;
+      if (!item || item === spawnProviderDragSrc) return;
       const rect = item.getBoundingClientRect();
       const after = e.clientY >= rect.top + rect.height / 2;
       item.classList.add(after ? 'drop-after' : 'drop-before');
@@ -1225,14 +1241,15 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
       if (!spawnProviderDragSrc) return;
       e.preventDefault();
       const source = spawnProviderDragSrc;
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
+      const item = terminalProviderItemAt(e.target);
       clearSpawnProviderDropMarks();
-      if (item && item !== source && spawnProviderList.contains(item)) {
+      if (item && item !== source) {
         const rect = item.getBoundingClientRect();
         const after = e.clientY >= rect.top + rect.height / 2;
         spawnProviderList.insertBefore(source, after ? item.nextSibling : item);
       } else if (!item) {
-        const items = [...spawnProviderList.querySelectorAll<HTMLElement>('.spawn-provider-option')];
+        // 項目の外（ACP の項目・区切りの上を含む）に落としたら、端末の AI の最後へ。
+        const items = [...spawnProviderList.querySelectorAll<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR)];
         const last = items[items.length - 1];
         if (last && last !== source) spawnProviderList.insertBefore(source, last.nextSibling);
       }
@@ -1384,6 +1401,12 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   onProviderDeclarationsChanged(() => {
     syncSpawnProviderFields(spawnProviderEl.value);
     populateModelDatalist();
+    // ACP の AI の項目は宣言から作るので、一覧も描き直す（開いていれば高さと位置も測り直す）。
+    updateSpawnProviderIcon();
+    if (spawnProviderOpen) {
+      measureSpawnProviderListContent();
+      positionSpawnProviderList();
+    }
   });
   // custom provider の削除も一覧の突き合わせをやり直す。除去自体は
   // injectCustomProviderOptions 内の freshIds 突き合わせが行う（このリスナーは

@@ -240,6 +240,12 @@ export function providerIsAcp(id: unknown): boolean {
   return providerDeclaration(id)?.connection === 'acp';
 }
 
+// 有効な ACP の AI（宣言の並び順）。「エージェントセッション」の画面の開始の欄と、「＋新しい
+// セッション」の一覧の ACP の項目が、同じこの並びを使う（一覧で選んだ AI が開始の欄に必ずある）。
+export function acpProviderIds(): string[] {
+  return declaredProviderIds({ includeAcp: true }).filter((id) => providerIsAcp(id));
+}
+
 function isHumanOnlyEntry(entry: ProviderDeclaration): boolean {
   return entry.human_only === true || entry.connection === 'acp';
 }

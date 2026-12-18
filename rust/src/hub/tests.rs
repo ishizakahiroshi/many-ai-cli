@@ -1655,6 +1655,48 @@ fn audit_c06_a_login_on_a_connection_from_this_machine_names_nobody() {
     assert_eq!(verified_tailscale_login_with(&missing, |_| false), None);
 }
 
+// With userspace networking this machine's own tailnet address is on no
+// interface. A request another local user loops back through tailscaled names
+// that address as its client and carries the machine owner's login: the PIN's
+// rate limit, device binding and lock notification take it for nobody, by the
+// same check as the token-less sign-in (audit 2026-12-18 M5).
+#[test]
+fn a_login_looped_back_from_the_own_tailnet_address_names_nobody_for_the_pin() {
+    let mut r = request();
+    r.headers.extend([
+        ("X-Forwarded-Proto".to_string(), "https".to_string()),
+        ("X-Forwarded-For".to_string(), "198.51.100.9".to_string()),
+        (TAILSCALE_PEER_MARK.to_string(), "1".to_string()),
+        (
+            "Tailscale-User-Login".to_string(),
+            "owner@example.com".to_string(),
+        ),
+    ]);
+    let mut anonymous = r.clone();
+    anonymous
+        .headers
+        .retain(|(k, _)| k != "Tailscale-User-Login");
+    let own = "198.51.100.9".parse::<std::net::IpAddr>().unwrap();
+    {
+        // Another device's address: the login stands for a person.
+        let _tailnet = crate::process::listener::tailnet_for_test(vec![]);
+        assert_eq!(
+            verified_tailscale_login(&r).as_deref(),
+            Some("owner@example.com")
+        );
+        assert_ne!(
+            super::pin::device_hash(&r),
+            super::pin::device_hash(&anonymous)
+        );
+    }
+    let _tailnet = crate::process::listener::tailnet_for_test(vec![own]);
+    assert_eq!(verified_tailscale_login(&r), None);
+    assert_eq!(
+        super::pin::device_hash(&r),
+        super::pin::device_hash(&anonymous)
+    );
+}
+
 // Audit C02: a read-only asset ticket opens asset routes only; it does not buy
 // the dashboard's signed cookie.
 #[test]
@@ -2428,6 +2470,58 @@ fn audit_c01_tailscale_sign_in_is_only_the_dashboards_own_fetch_from_another_dev
         }
     }
     refused(&list, &[]);
+}
+
+// Audit 2026-12-18 M1/M6: root opened the connection, but the headers are
+// tailscaled's only behind its own HTTP(S) proxy. A raw TCP forward passes the
+// client's bytes (login, X-Forwarded-*, Origin, Sec-Fetch-Site) unchanged,
+// Funnel lets anyone in, and another app on the Hub's https origin can make
+// the dashboard's own same-origin request.
+#[test]
+fn tailscale_sign_in_trusts_only_tailscaleds_http_proxy_in_front_of_the_hub_alone() {
+    let (_dir, router) = router();
+    let cfg = tailscale_config();
+    let sign_in = |status: Option<&str>| {
+        router.auth.tailscale_served_for_test(
+            &tailscale_request("owner@example.com"),
+            &cfg,
+            48888,
+            true,
+            &THIS_MACHINE,
+            status,
+        )
+    };
+    let wizard = crate::process::tailscale_serve::tests::wizard_status(48888);
+    let ok = sign_in(Some(&wizard));
+    assert_eq!(ok.status, 200);
+    assert_eq!(json_response(&ok)["token"], "synthetic-tailscale-token");
+    let with = |patch: serde_json::Value| {
+        let mut status: serde_json::Value = serde_json::from_str(&wizard).unwrap();
+        for (key, value) in patch.as_object().unwrap() {
+            status[key] = value.clone();
+        }
+        status.to_string()
+    };
+    for status in [
+        // `tailscale serve --tcp` / `--tls-terminated-tcp` to the Hub's port.
+        serde_json::json!({"TCP": {"2222": {"TCPForward": "127.0.0.1:48888"}}}).to_string(),
+        serde_json::json!({"TCP": {"443": {"TCPForward": "127.0.0.1:48888", "TerminateTLS": "device.example.ts.net"}}}).to_string(),
+        // Funnel on the Hub's site.
+        with(serde_json::json!({"AllowFunnel": {"device.example.ts.net:443": true}})),
+        // Another app mounted on the same host:port (`serve --set-path`).
+        with(serde_json::json!({"Web": {"device.example.ts.net:443": {"Handlers": {
+            "/": {"Proxy": "http://127.0.0.1:48888"},
+            "/other": {"Proxy": "http://127.0.0.1:3000"}
+        }}}})),
+    ] {
+        let response = sign_in(Some(&status));
+        assert_eq!(response.status, 401, "{status}");
+        assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
+    }
+    // The CLI is missing, failed or did not answer: the token stays.
+    let response = sign_in(None);
+    assert_eq!(response.status, 401);
+    assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
 }
 
 #[test]

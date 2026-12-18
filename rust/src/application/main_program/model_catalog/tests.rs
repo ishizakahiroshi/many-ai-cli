@@ -506,7 +506,14 @@ async fn the_native_catalog_never_runs_a_person_only_provider() {
         } else {
             id.to_owned()
         };
-        std::fs::write(bin.join(file), b"synthetic fixture; never executed").unwrap();
+        let path = bin.join(file);
+        std::fs::write(&path, b"synthetic fixture; never executed").unwrap();
+        // The PATH lookup on Unix takes only files with an execute bit.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let _registry = declared::install_test_registry(registry::Registry::build(
         Layers {

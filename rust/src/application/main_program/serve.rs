@@ -995,6 +995,7 @@ impl HubComposition {
                 probe_hooks,
             },
         );
+        login_observer.bind_subscriptions(Arc::downgrade(&subscriptions))?;
         {
             let service = Arc::downgrade(&subscriptions);
             spawner.set_probe_start_observer(Arc::new(move |label, pid, identity| {

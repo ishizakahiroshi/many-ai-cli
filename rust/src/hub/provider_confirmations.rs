@@ -513,17 +513,9 @@ pub fn first_unclassified(value: &Value) -> Option<String> {
 }
 
 /// Flags that make an AI CLI approve every tool call, or run without a sandbox,
-/// on its own. The one place the list lives.
-const BYPASS_FLAGS: &[&str] = &[
-    "--yolo",
-    "--full-auto",
-    "--dangerously-bypass-approvals-and-sandbox",
-    "--allow-all-tools",
-    "--allow-all",
-    "--always-approve",
-    "--auto-approve",
-    "--force",
-];
+/// on its own, that the dialog marks besides the bundled providers' own
+/// ([`AUTO_APPROVE_ARGS`], where those live).
+const BYPASS_FLAGS: &[&str] = &["--full-auto", "--always-approve", "--auto-approve"];
 /// Flags whose next argument (or `=value`) chooses a permission or approval
 /// mode.
 const MODE_FLAGS: &[&str] = &[

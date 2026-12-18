@@ -12,10 +12,11 @@
 
 import { t } from '../i18n.js';
 import { uiButtonClass } from './ui-components.js';
+import { confirmationLabels } from './confirmation-labels.js';
 import { apiFetch } from './util.js';
 import { activeSessionId, sessions } from './state.js';
 import {
-  declaredProviderIds, onProviderDeclarationsChanged, providerIsAcp, providerLongLabel,
+  acpProviderIds, onProviderDeclarationsChanged, providerLongLabel,
 } from './provider-declarations.js';
 import {
   applyEventsResponse, diffLines, emptyState, permissionAnswer,
@@ -120,17 +121,35 @@ function ensureDialog(): HTMLDialogElement {
   return dialog;
 }
 
-export function openAgentSessions(): void {
+// 開いたときに開始の欄へ入れておく値。「＋新しいセッション」の一覧で ACP の AI を選んだとき
+// （spawn-panel.ts）に、その AI と、起動の欄に入っていたフォルダを渡す。入れるだけで、開始はしない
+// （開始は人が「開始」を押したときだけ）。
+export type AgentSessionPreset = { provider?: string; cwd?: string };
+
+export function openAgentSessions(preset?: AgentSessionPreset): void {
   const modal = ensureDialog();
   if (!modal.open) {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     modal.showModal();
   }
-  void showList();
+  void showList(preset);
 }
 
-function acpProviderIds(): string[] {
-  return declaredProviderIds({ includeAcp: true }).filter((id) => providerIsAcp(id));
+// 送る前の確認を、このダイアログの中に出す。showModal で開いたダイアログの外（appConfirm の枠）は
+// 前に出ず押せないので、ここに置く。「起動する」を押したときだけ true になる。
+function confirmInside(after: HTMLElement, message: string): Promise<boolean> {
+  const labels = confirmationLabels('launch');
+  return new Promise((resolve) => {
+    const box = node('div', '', 'agent-session-row');
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-label', labels.question);
+    const finish = (agreed: boolean) => { box.remove(); resolve(agreed); };
+    const decline = button(labels.decline, () => finish(false), 'secondary');
+    const accept = button(labels.accept, () => finish(true), 'danger');
+    box.append(node('p', message, 'agent-session-row-main'), decline, accept);
+    after.after(box);
+    decline.focus({ preventScroll: true });
+  });
 }
 
 function when(value?: string): string {
@@ -142,7 +161,7 @@ function when(value?: string): string {
 
 // ---- 一覧（開始・再開・開いている会話） ----
 
-async function showList(): Promise<void> {
+async function showList(preset?: AgentSessionPreset): Promise<void> {
   const epoch = page();
   content.append(node('p', tr('human_only_note'), 'agent-session-note'));
 
@@ -150,15 +169,18 @@ async function showList(): Promise<void> {
   const providerLabel = node('label', tr('provider'));
   const provider = node('select');
   provider.name = 'provider';
+  // 呼び出し元が選んだ AI。人が欄を選び直すまでは、宣言が届き直して欄を作り直しても選んだままにする。
+  let wanted = preset?.provider || '';
+  provider.addEventListener('change', () => { wanted = ''; });
   const fillProviders = () => {
-    const keep = provider.value;
+    const keep = wanted || provider.value;
     provider.replaceChildren();
     for (const id of acpProviderIds()) {
       const option = node('option', providerLongLabel(id));
       option.value = id;
       provider.append(option);
     }
-    if (keep) provider.value = keep;
+    if (keep && Array.from(provider.options).some((option) => option.value === keep)) provider.value = keep;
     start.disabled = provider.options.length === 0;
     none.hidden = provider.options.length > 0;
   };
@@ -167,7 +189,7 @@ async function showList(): Promise<void> {
   const cwd = node('input');
   cwd.name = 'cwd';
   cwd.required = true;
-  cwd.value = (activeSessionId === null ? undefined : sessions.get(activeSessionId)?.cwd) || '';
+  cwd.value = preset?.cwd?.trim() || (activeSessionId === null ? undefined : sessions.get(activeSessionId)?.cwd) || '';
   cwdLabel.append(cwd);
   const bypassLabel = node('label', '', 'agent-session-bypass');
   const bypass = node('input');
@@ -187,9 +209,16 @@ async function showList(): Promise<void> {
     event.preventDefault();
     if (start.disabled) return;
     start.disabled = true;
+    // 端末のセッションの「すべて許可」と同じ文で、確認をスキップする開始は送る前に 1 度聞く。
+    const skip = bypass.checked;
+    if (skip && !await confirmInside(form, t('full_allow_confirm_message'))) {
+      if (current(epoch)) start.disabled = false;
+      return;
+    }
+    if (!current(epoch)) return;
     feedback.textContent = tr('starting');
     try {
-      const view = await request<SessionView>('/api/acp/sessions', post({ provider: provider.value, cwd: cwd.value.trim(), bypass_permissions: bypass.checked }));
+      const view = await request<SessionView>('/api/acp/sessions', post({ provider: provider.value, cwd: cwd.value.trim(), bypass_permissions: skip }));
       if (current(epoch)) void showSession(view);
     } catch (error) {
       if (current(epoch)) { showError(error); start.disabled = false; }
@@ -239,7 +268,7 @@ async function showList(): Promise<void> {
     if (!current(epoch)) return;
     live.lastElementChild?.remove();
     showError(error);
-    live.append(button(tr('retry'), () => void showList()));
+    live.append(button(tr('retry'), () => void showList(preset)));
   }
 }
 

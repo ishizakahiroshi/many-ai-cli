@@ -178,6 +178,7 @@
   "spawn_cli_missing_badge": "Not found",
   "spawn_cli_missing_note": "Not found. Install the official terminal CLI \"{command}\" before launching. Not the chat website or a desktop app.",
   "spawn_cli_missing_btn": "Cannot launch: the official CLI is not on PATH",
+  "spawn_provider_agent_session_group": "Opens in Agent sessions (no terminal)",
   "no_project": "No project",
   "last_output": "Last output: ",
   "dismiss_session": "Close session",
