@@ -104,6 +104,10 @@ Release artifacts are published at
   screen (for example after switching session cards): the screen is read once
   it has been quiet for a moment, and only the prompt waiting at the bottom
   counts.
+- A question you already answered no longer comes back as a new popup when a
+  CLI repaints its whole conversation (Antigravity does), and a popup you
+  folded with ✕ stays folded: the questions an AI prints for the dashboard are
+  also read only once the screen has been quiet for a moment.
 - The **Raw log** button works for the Antigravity terminal sample: it opens the
   folder where `agy` keeps its conversations. A definition's `transcript` may now
   name a `root` with `dir_fallback` alone, for a CLI whose conversations cannot

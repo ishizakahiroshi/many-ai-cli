@@ -869,6 +869,105 @@ async fn old_prompt_above_ordinary_work_output_opens_nothing() {
     }
 }
 
+/// An approval marker as an AI prints it. The open/close tokens come from the
+/// constants so this file never carries them literally.
+fn marker_block(label: &str) -> Vec<u8> {
+    use crate::approval::marker::{CLOSE, OPEN};
+    format!(
+        "{OPEN}\r\nsynthetic marker question {label}?\r\n1. Yes (Recommended)\r\n2. No\r\nN. User specifies\r\n{CLOSE}\r\n"
+    )
+    .into_bytes()
+}
+fn opened_marker_labels(effects: &CoreEffects) -> Vec<String> {
+    effects
+        .0
+        .iter()
+        .filter_map(|effect| match effect {
+            CoreEffect::Notify(CoreEvent::ApprovalOpened { record, .. })
+                if record.data().origin == "marker" =>
+            {
+                let block = &record.data().block;
+                let at = block.find("question ")? + "question ".len();
+                Some(block[at..].split('?').next()?.to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+/// `stream` for markers: chunks 50 ms apart with the 200 ms ticker between.
+fn stream_markers(
+    core: &SessionEngine,
+    b: SessionBinding,
+    start: Timestamp,
+    chunks: &[Vec<u8>],
+) -> (Vec<String>, Timestamp) {
+    let mut opened = Vec::new();
+    let mut at = start;
+    for chunk in chunks {
+        at = at + Duration::from_millis(50);
+        opened.extend(opened_marker_labels(&out_at(core, b, chunk, at)));
+        opened.extend(opened_marker_labels(
+            &core.evaluate_idle(at + Duration::from_millis(25)),
+        ));
+    }
+    (opened, at)
+}
+
+/// Antigravity repaints its whole conversation, so every answered marker
+/// passes through the screen again. Read mid-redraw, each became a new record
+/// at the current epoch and the popup reopened after it was folded.
+#[tokio::test]
+async fn redraw_through_old_markers_opens_only_the_final_one() {
+    let (_root, core) = fixture_with(redraw_options());
+    let b = register_as(&core, 2209, "fixture-agent-x", false).await;
+    let mut chunks = vec![marker_block("OLD-0")];
+    for n in 1..=3 {
+        chunks.push(filler(14));
+        chunks.push(marker_block(&format!("OLD-{n}")));
+    }
+    chunks.push(filler(14));
+    chunks.push(marker_block("CURRENT"));
+    let (mut opened, at) = stream_markers(&core, b, now(), &chunks);
+    opened.extend(opened_marker_labels(&core.evaluate_idle(at + SETTLED)));
+    assert_eq!(opened, vec!["CURRENT".to_owned()]);
+    assert!(awaiting(&core, b));
+}
+
+#[tokio::test]
+async fn redraw_through_old_markers_keeps_the_open_marker_record() {
+    let (_root, core) = fixture_with(redraw_options());
+    let b = register_as(&core, 2210, "fixture-agent-x", false).await;
+    let mut first = opened_marker_labels(&out_at(&core, b, &marker_block("CURRENT"), now()));
+    first.extend(opened_marker_labels(&core.evaluate_idle(now() + SETTLED)));
+    assert_eq!(first, vec!["CURRENT".to_owned()]);
+    let t = now() + SETTLED + Duration::from_secs(1);
+    let chunks = vec![
+        b"\x1b[2J\x1b[H".to_vec(),
+        marker_block("OLD-1"),
+        filler(14),
+        marker_block("OLD-2"),
+        filler(14),
+        marker_block("CURRENT"),
+    ];
+    let (mut opened, at) = stream_markers(&core, b, t, &chunks);
+    opened.extend(opened_marker_labels(&core.evaluate_idle(at + SETTLED)));
+    assert!(opened.is_empty(), "replaced by {opened:?}");
+    assert!(awaiting(&core, b));
+}
+
+#[tokio::test]
+async fn single_marker_still_opens_once_the_screen_settles() {
+    let (_root, core) = fixture_with(redraw_options());
+    let b = register_as(&core, 2211, "fixture-agent-x", false).await;
+    let early = opened_marker_labels(&out_at(&core, b, &marker_block("ONLY"), now()));
+    assert!(
+        early.is_empty(),
+        "read before the screen settled: {early:?}"
+    );
+    let settled = opened_marker_labels(&core.evaluate_idle(now() + SETTLED));
+    assert_eq!(settled, vec!["ONLY".to_owned()]);
+}
+
 #[tokio::test]
 async fn single_prompt_still_opens_once_the_screen_settles() {
     for (pid, provider) in [(2207, "fixture-agent-x"), (2208, "claude")] {

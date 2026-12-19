@@ -88,11 +88,9 @@ impl SessionEngine {
             s.retire_iris_confirmation();
         }
         let eligible = s.native_detection_eligible(now);
-        if eligible
-            && !s.marker_source.is_transcript(&s.snapshot.provider)
-            && let Some(marker) = marker::extract_vt(&s.vt)
-        {
-            let (marker_effects, warning) = s.observe_marker(Some(marker), "go_vt", now)?;
+        let read_each_chunk = self.options.native_settle.is_zero() && eligible;
+        if read_each_chunk {
+            let (marker_effects, warning) = s.scan_vt_marker(now)?;
             effects.0.extend(marker_effects.0);
             marker_warning = warning;
         }
@@ -102,13 +100,17 @@ impl SessionEngine {
             data: chunk.bytes,
             ..Default::default()
         }));
-        // The screen is not read here. A CLI that redraws its history (after a
-        // resize, a card switch or its own refresh) passes old prompts through
-        // the visible screen while it streams; `evaluate_idle` reads the screen
-        // once it has been quiet for `NATIVE_SETTLE`.
+        // The screen is not read here, for markers or native prompts. A CLI
+        // that redraws its history (after a resize, a card switch or its own
+        // refresh; Antigravity repaints the whole conversation) passes old
+        // prompts and old markers through the visible screen while it streams,
+        // and each one read mid-redraw became a new record at the current
+        // epoch: answered questions came back as fresh popups, and a folded
+        // popup reopened. `evaluate_idle` reads the screen once it has been
+        // quiet for `NATIVE_SETTLE`.
         if !s.usage_probe && s.snapshot.provider != "shell" {
             s.native_scan_pending = true;
-            if self.options.native_settle.is_zero() && eligible {
+            if read_each_chunk {
                 s.native_scan_pending = false;
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
                 effects.0.extend(s.scan_native_prompt(&phrases, now).0);
@@ -543,6 +545,7 @@ impl SessionEngine {
         let mut questions = self.open_idle_text_questions(now);
         let mut state = lock(&self.state);
         let mut effects = CoreEffects::default();
+        let mut marker_warnings = Vec::new();
         for s in state.sessions.values_mut() {
             if terminal(&s.snapshot.state) {
                 continue;
@@ -556,6 +559,15 @@ impl SessionEngine {
                 && s.native_detection_eligible(now)
             {
                 s.native_scan_pending = false;
+                // Marker first, as `observe_output` reads it when the settle
+                // window is zero: an open native record still blocks a VT marker.
+                match s.scan_vt_marker(now) {
+                    Ok((marker_effects, warning)) => {
+                        effects.0.extend(marker_effects.0);
+                        marker_warnings.extend(warning);
+                    }
+                    Err(error) => self.warn("approval marker scan failed", &error),
+                }
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
                 effects.0.extend(s.scan_native_prompt(&phrases, now).0);
             }
@@ -588,6 +600,10 @@ impl SessionEngine {
             }
         }
         questions.0.extend(state.route(effects).0);
+        drop(state);
+        for warning in marker_warnings {
+            self.warn("approval marker suppressed: corrupt block", &warning);
+        }
         questions
     }
 }
@@ -727,6 +743,21 @@ impl Session {
             }
         }
         effects
+    }
+    /// Reads the screen (and its scrollback tail) for an approval marker, unless
+    /// the CLI transcript is this session's marker source. Called only for a
+    /// settled screen, or for every chunk when the settle window is zero.
+    fn scan_vt_marker(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<(CoreEffects, Option<SessionError>), SessionError> {
+        if self.marker_source.is_transcript(&self.snapshot.provider) {
+            return Ok((CoreEffects::default(), None));
+        }
+        let Some(marker) = marker::extract_vt(&self.vt) else {
+            return Ok((CoreEffects::default(), None));
+        };
+        self.observe_marker(Some(marker), "go_vt", now)
     }
     /// Whether the screen is read for approvals (markers and native prompts).
     pub(super) fn native_detection_eligible(&self, now: Timestamp) -> bool {
