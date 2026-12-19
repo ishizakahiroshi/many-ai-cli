@@ -1,6 +1,7 @@
 # 設計原則の索引（表）
 
-> 最終更新: 2026-11-24(火) — provider の id の直書きを止める検査の行を足した（宣言化の作業ブランチの取り込み）
+> 最終更新: 2026-12-19(土) — 端末の画面から承認を読むのは落ち着いた画面だけ、の行を足した（12/13 の直しが選択肢の画面だけで、承認マーカーの側が漏れていた）
+> 2026-11-24(火) — provider の id の直書きを止める検査の行を足した（宣言化の作業ブランチの取り込み）
 > 2026-11-17(火) 20:20:29 — 廃止した pending への参照を外し、CLAUDE.md と同じ文だった末尾の 1 段落を消した
 > 2026-11-17(火) 17:09:27 — `CLAUDE.md` の「設計原則の索引」の表を、行を変えずにここへ移した。常時読ませる量に上限のある AI CLI にも `CLAUDE.md` が全部届くようにするため（上限は `scripts/check-claude-md.mjs` の冒頭）
 
@@ -12,6 +13,7 @@
 |---|---|---|
 | 承認の同一性は 1 本（`candidateKey` + `sourceEpoch`）だけ。誤表示を踏んでも抑止を足さない | `go/internal/hub/approval_identity.go` / `web/src/app/approval-answered.ts` | `TestApprovalSuppressionStateIsSingleSource` |
 | 承認の表示は Hub が持つ保留中の記録を描くだけ。画面は端末の文字から承認を作らず、「保留中」も記録からだけ出す。承認マーカーの供給元はセッションに 1 つ（claude / codex は CLI のトランスクリプト、他は VT ミラー） | `go/internal/hub/approval_record.go` の冒頭 / `go/internal/hub/approval_marker_transcript.go` | `scripts/check-approval-display-source.mjs`（Validate CI） / `go/internal/hub/approval_display_guard_test.go` / `TestReplayApprovalSkipsVTMarkerWhenTranscriptIsSource` |
+| 端末の画面から承認を読む（承認マーカーも選択肢の画面も）のは、出力が止まって落ち着いた画面だけ。出力が届くたびには読まない。会話をまるごと描き直す CLI（Antigravity など）では、通り過ぎる昔の確認が今の世代の新しい記録になり、答えた確認や畳んだポップアップが開き直す。読む入口を足すときは、この待ちを通る形にする | `rust/src/terminal/session/observations.rs` の `observe_output` のコメントと `NATIVE_SETTLE` | `observer_tests.rs` の `redraw_through_old_markers_*`・`redraw_through_old_prompts_opens_only_the_final_one`・`resize_redraw_does_not_close_or_replace_the_open_record` |
 | 複数サブスクリプションは設定ディレクトリを env で切るだけ。token を持たない | `go/internal/subscription/adapter.go` のパッケージ doc | `TestLiveSessionAuthIsNeverSwapped` ほか 2 件 |
 | auto 選択は spawn 時の round-robin だけ。残量を見て自動で別契約へ乗り換えない | `go/internal/hub/subscription.go` の `pickAutoSubscription` 冒頭 | `TestAutoSubscriptionNeverConsultsUsage` |
 | 利用者のファイルへ書く機能は「次回起動時の回収」まで設計する | `go/internal/doctor/residue.go` の冒頭 | `many-ai-cli doctor` の置き去り検査 / `scripts/check-approval-rules-residue.mjs`（commit 混入） |
