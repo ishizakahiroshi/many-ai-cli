@@ -584,7 +584,7 @@
       "status": "active",
       "purpose": "完了マーカーのタグが端末に隠れずに出る不具合（2026-12-02 Codex session で、修正 9ffaa297 の後も再現）の観測。出た瞬間の直前の端末バイト列と、隠す処理の状態を、後から調べられる形で残す",
       "addedIn": "unreleased",
-      "gate": "opt-in build: MAI_DEBUG=1 のウェブビルドだけ（rust-local.ps1 の通常の手元ビルドは既定で ON、-NoWebDebug か -Release で OFF）。通常のリリースの成果物には入らない。記録するのは、隠す処理を通した直後のバイト列にタグが残った瞬間（marker.leak）と、描画が終わった画面にタグの文字が並んでいた瞬間（marker.screen・0.4 秒に 1 回まで）だけ。本文・パス・入力は残さず、見える文字は . に潰し、制御文字と ESC シーケンスとタグだけを残す。保存先はブラウザのダウンロード（mai-marker-leak-*.json・1 ページ 10 件まで）と localStorage の直近 30 件。Hub への送信はしない",
+      "gate": "opt-in build: MAI_DEBUG=1 のウェブビルドだけ（rust-local.ps1 の通常の手元ビルドは既定で ON、-NoWebDebug か -Release で OFF）。通常のリリースの成果物には入らない。記録するのは、隠す処理を通した直後のバイト列にタグが残った瞬間（marker.leak）と、描画が終わった画面にタグの文字が並んでいた瞬間（marker.screen・0.4 秒に 1 回まで）だけ。本文・パス・入力は残さず、見える文字は . に潰し、制御文字と ESC シーケンスとタグだけを残す。保存先は localStorage の直近 30 件だけ（自動ダウンロードは 2026-12-20 に外した）。Hub への送信はしない",
       "files": [
         "web/src/debug/marker-leak.ts",
         "web/tests/marker-leak.test.ts"
@@ -598,7 +598,6 @@
         "marker.screen"
       ],
       "artifactNeedles": [
-        "mai-marker-leak-",
         "mai.markerLeak.records"
       ],
       "due": "2026-12-24",

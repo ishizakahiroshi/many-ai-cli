@@ -34,8 +34,27 @@ test('DONE tags are hidden after cursor moves to the beginning of a line', () =>
     }
   }
 
-  const inline = bytes('本文\x1b[12G[MANY-AI-CLI-DONE] を引用');
-  assert.deepEqual(filterHubMarkersPure(inline, initialState()).out, inline);
+  const inline = filterHubMarkersPure(bytes('本文\x1b[12G[MANY-AI-CLI-DONE] を引用'), initialState());
+  assert.equal(str(inline.out), '本文\x1b[12G を引用');
+  assert.equal(inline.state.inDone, false);
+});
+
+test('案 K: 余白の空白で改行された開始タグと行末の終了タグは、どこで分割されても隠す', () => {
+  const pad = ' '.repeat(40);
+  const input = bytes(`前の行${pad}[MANY-AI-CLI-DONE] 完了サマリー。[/MANY-AI-CLI-DONE]\x1b[K\r\n次`);
+  const expected = `前の行${pad} 完了サマリー。\x1b[K\r\n次`;
+  for (let split = 0; split <= input.length; split++) {
+    const first = filterHubMarkersPure(input.slice(0, split), initialState());
+    const second = filterHubMarkersPure(input.slice(split), first.state);
+    assert.equal(str(new Uint8Array([...first.out, ...second.out])), expected, `split=${split}`);
+    assert.equal(second.state.inDone, false);
+  }
+});
+
+test('案 K: 開始タグを描かない再描画でも、行末の終了タグは隠す', () => {
+  const { out, state } = filterHubMarkersPure(bytes('\x1b[5;3H続きの文。\x1b[1C[/MANY-AI-CLI-DONE]\x1b[K'), initialState());
+  assert.equal(str(out), '\x1b[5;3H続きの文。\x1b[1C\x1b[K');
+  assert.equal(state.inDone, false);
 });
 
 test('DONE redraw fragments are hidden at every transport split without losing the next line', () => {
@@ -237,19 +256,19 @@ test('行頭ゲート: CR LF ＋空白の直後の OPEN はラッチする', () 
   assert.equal(state.inMarker, false);
 });
 
-test('行頭ゲート: 文中の prose リテラル DONE もラッチせず素通し', () => {
+test('案 K: 文中の DONE リテラルはタグだけ隠し、ラッチしない', () => {
   const input = bytes('完了時は [MANY-AI-CLI-DONE] マーカーで報告します');
   const { out, state } = filterHubMarkersPure(input, initialState());
-  assert.equal(str(out), '完了時は [MANY-AI-CLI-DONE] マーカーで報告します');
+  assert.equal(str(out), '完了時は  マーカーで報告します');
   assert.equal(state.inDone, false);
 });
 
-test('行頭ゲート: 承認ブロック本文の行頭に DONE リテラルが来ても DONE としてラッチしない', () => {
+test('承認ブロック本文の行頭に DONE リテラルが来ても DONE としてラッチしない', () => {
   // 案 H で本文も行頭追跡を通るようになったため、ブロック内でも lineStart が立つ。
   // 承認ブロック内の DONE リテラルを飲み込まないことを明示で押さえる。
   const input = bytes('\n[MANY-AI-CLI]Q1?\n[MANY-AI-CLI-DONE] と書く場合の説明\n[/MANY-AI-CLI]tail');
   const { out, state } = filterHubMarkersPure(input, initialState());
-  assert.equal(str(out), '\nQ1?\n[MANY-AI-CLI-DONE] と書く場合の説明\ntail');
+  assert.equal(str(out), '\nQ1?\n と書く場合の説明\ntail');
   assert.equal(state.inDone, false);
   assert.equal(state.inMarker, false);
 });

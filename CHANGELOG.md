@@ -10,6 +10,13 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Fixed
+
+- The completion tags no longer show up in the terminal when the CLI wraps a
+  line with padding spaces or repaints only the end of a summary. They are now
+  hidden wherever they appear, so the tag text quoted in a sentence or a file
+  is hidden in the terminal too; the text around it stays.
+
 ### Added
 
 - An AI CLI you added can have more than one subscription profile. Enter the

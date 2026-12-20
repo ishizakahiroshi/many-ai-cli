@@ -16,9 +16,8 @@
 //   - 隠す処理が持っていた状態（行頭か・ESC 解析の途中か・完了ブロック中か）
 //   - 画面で見つけたときは、その行の何桁目にタグがあるか（行の文字も「.」に潰す）
 //
-// 残し方: ブラウザの「ダウンロード」へ JSON を 1 件ずつ保存する（1 ページ 10 件まで）。
-// 控えとして localStorage にも直近 30 件を持つ。Hub への送信はしない。
-// 保存先に出るファイル名は mai-marker-leak-<日時>.json。
+// 残し方: localStorage の mai.markerLeak.records に直近 30 件を持つ。Hub への送信はしない。
+// ファイルの自動ダウンロードはしない（利用者の「ダウンロード」に溜まるため 2026-12-20 に外した）。
 
 import { registerProbeSink } from './probe.js';
 
@@ -27,7 +26,6 @@ export const MARKER_SCREEN_CHANNEL = 'marker.screen';
 
 const CONTEXT_BYTES = 8192;
 const TAIL_BYTES = 48;
-const MAX_DOWNLOADS = 10;
 const STORE_KEY = 'mai.markerLeak.records';
 const STORE_LIMIT = 30;
 const DEDUPE_MS = 2000;
@@ -148,7 +146,6 @@ interface SessionState {
 }
 
 const sessions = new Map<number, SessionState>();
-let downloads = 0;
 
 function stateFor(sessionId: number): SessionState {
   let st = sessions.get(sessionId);
@@ -170,20 +167,6 @@ function persist(record: Record<string, unknown>): void {
     list.push(record);
     while (list.length > STORE_LIMIT) list.shift();
     localStorage.setItem(STORE_KEY, JSON.stringify(list));
-  } catch { /* observation only */ }
-  if (downloads >= MAX_DOWNLOADS) return;
-  try {
-    const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mai-marker-leak-${String(record.at).replace(/[:.]/g, '-')}.json`;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    downloads++;
   } catch { /* observation only */ }
 }
 
