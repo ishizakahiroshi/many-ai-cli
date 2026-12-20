@@ -86,6 +86,7 @@ pub trait CliVersionExecutor: Send + Sync {
     ) -> CoreFuture<'_, Result<CliVersionProcessOutput, CliVersionFailure>>;
 }
 pub type VersionMtime = dyn Fn(&str) -> Option<Timestamp> + Send + Sync;
+#[derive(Clone)]
 pub struct CliVersionDependencies {
     pub executor: Option<Arc<dyn CliVersionExecutor>>,
     pub cwd: PathBuf,
@@ -183,13 +184,22 @@ struct State {
 pub struct CliVersionHttp {
     state: Mutex<State>,
     dependencies: CliVersionDependencies,
+    compatibility: Option<Arc<crate::application::cli_compatibility::CliCompatibilityService>>,
 }
 impl CliVersionHttp {
     pub fn new(dependencies: CliVersionDependencies) -> Self {
         Self {
             state: Mutex::new(State::default()),
             dependencies,
+            compatibility: None,
         }
+    }
+    pub fn with_compatibility(
+        mut self,
+        compatibility: Arc<crate::application::cli_compatibility::CliCompatibilityService>,
+    ) -> Self {
+        self.compatibility = Some(compatibility);
+        self
     }
     pub fn last_result(&self) -> Option<CliVersionResponse> {
         self.state
@@ -217,6 +227,18 @@ impl CliVersionHttp {
             *entry = result;
         } else {
             last.results.push(result);
+        }
+    }
+    /// Forces a non-interactive `--help` compatibility check after an actual
+    /// CLI update finishes (even if a wrapper shim's mtime did not change).
+    pub async fn force_observe_compatibility(
+        &self,
+        id: &str,
+        definition: &Definition,
+        result: &CliVersionResult,
+    ) {
+        if let Some(compat) = &self.compatibility {
+            let _ = compat.observe_version(id, definition, result, true).await;
         }
     }
     #[cfg(test)]
@@ -398,7 +420,11 @@ impl CliVersionHttp {
                 output_cap: OUTPUT_CAP,
             })
             .await?;
-        Ok(classify(id, executable, modified, output))
+        let result = classify(id, executable, modified, output);
+        if let Some(compat) = &self.compatibility {
+            let _ = compat.observe_version(id, definition, &result, false).await;
+        }
+        Ok(result)
     }
 }
 struct Completion<'a> {

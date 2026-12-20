@@ -244,6 +244,10 @@ struct Session {
     last_output: Option<Timestamp>,
     /// High-water mark of the provider's sub-agent log folder; reset by a new turn.
     subagent_activity_at: Option<Timestamp>,
+    /// Hub wall-clock time when sub-agent log growth was last observed during a running turn (A2).
+    subagent_activity_observed_at: Option<Timestamp>,
+    /// Hub wall-clock time when live post-prime transcript offset grew during a running turn (A2).
+    live_transcript_grew_at: Option<Timestamp>,
     /// When `transcript_grew_at` last went to the UI, and whether a newer value waits.
     transcript_grew_sent_at: Option<Timestamp>,
     transcript_grew_pending: bool,

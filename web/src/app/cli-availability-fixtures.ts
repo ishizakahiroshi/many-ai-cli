@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   CLI_VERSION_HUMAN_ONLY,
   aiCliGuideEntries,
+  cliCompatibilityWarning,
   cliInstallStatuses,
   cliUpdateDisabledNote,
   cliUpdateEligibleCount,
@@ -17,6 +18,7 @@ import {
   hasAvailableAiCli,
   isAiLaunchProvider,
   spawnLaunchBlockReason,
+  type CliCompatibilityRecord,
   type CliUpdateEligibilityEntry,
   type CliUpdateProviderStatus,
 } from './cli-availability.js';
@@ -252,4 +254,25 @@ test('cliUpdateFailureDetail: 使用中・ログイン要求・一般失敗・�
   assert.equal(cliUpdateFailureDetail({ provider: 'opencode', state: 'unknown' }, 'OpenCode').key, 'cli_maintenance_failure_unknown');
   assert.equal(cliUpdateFailureDetail({ provider: 'claude', state: 'updated' }, 'Claude'), null);
   assert.equal(cliUpdateFailureDetail({ provider: 'claude', state: 'latest' }, 'Claude'), null);
+});
+
+test('cliCompatibilityWarning: incompatible のみ警告文を組み立てる', () => {
+  const okRec: CliCompatibilityRecord = { provider: 'synthetic-cli', status: 'ok' };
+  assert.equal(cliCompatibilityWarning(okRec, 'Synthetic'), null);
+
+  const skippedRec: CliCompatibilityRecord = { provider: 'synthetic-cli', status: 'skipped_human_only' };
+  assert.equal(cliCompatibilityWarning(skippedRec, 'Synthetic'), null);
+
+  const badRec: CliCompatibilityRecord = {
+    provider: 'synthetic-cli',
+    status: 'incompatible',
+    previous_version_line: '1.9.0',
+    version_line: '2.5.1',
+    version_changed: true,
+    missing_flags: [{ flag: '--variant', source: 'launch.effort_args' }],
+  };
+  const msg = cliCompatibilityWarning(badRec, 'Synthetic');
+  assert.equal(msg?.key, 'cli_compatibility_incompatible_detail');
+  assert.equal(msg?.vars?.version, '1.9.0 → 2.5.1');
+  assert.equal(msg?.vars?.detail, '--variant');
 });

@@ -9,6 +9,7 @@
 import { t } from '../i18n.js';
 import { confirmationLabels } from './confirmation-labels.js';
 import {
+  cliCompatibilityWarning,
   cliUpdateEligibleCount,
   cliUpdateFailureDetail,
   cliUpdatePlanGroups,
@@ -18,6 +19,7 @@ import {
   cliUpdateToggleShown,
   cliVersionCellText,
   formatCliDateTime,
+  type CliCompatibilityRecord,
   type CliInstallStatus,
   type CliUpdateEligibilityEntry,
   type CliUpdateExcludedEntry,
@@ -93,6 +95,17 @@ async function fetchCliUpdateEligibility(): Promise<CliUpdateEligibilityEntry[] 
   }
 }
 
+async function fetchCliCompatibility(): Promise<CliCompatibilityRecord[] | null> {
+  try {
+    const res = await apiFetch('/api/cli-compatibility');
+    if (!res.ok) return null;
+    const body = await res.json();
+    return Array.isArray(body?.results) ? body.results : [];
+  } catch (_) {
+    return null;
+  }
+}
+
 type CliUpdateCreateResponse = { job_id: string; accepted: string[]; excluded: CliUpdateExcludedEntry[] };
 
 async function postCliUpdates(providers: string[], serial: boolean): Promise<CliUpdateCreateResponse | null> {
@@ -147,6 +160,7 @@ type RowRuntime = {
   version?: CliVersionResult;
   checking?: boolean;
   eligibility?: CliUpdateEligibilityEntry;
+  compatibility?: CliCompatibilityRecord;
   jobStatus?: CliUpdateProviderStatus;
   jobId?: string;
 };
@@ -226,9 +240,10 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
 
   async function loadVersionsAndEligibility(): Promise<void> {
     if (destroyed) return;
-    const [versions, eligibility] = await Promise.all([
+    const [versions, eligibility, compatibility] = await Promise.all([
       fetchCliVersions('GET'),
       fetchCliUpdateEligibility(),
+      fetchCliCompatibility(),
     ]);
     if (destroyed) return;
     if (versions) {
@@ -245,6 +260,13 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
         const r = rows.get(entry.provider) || {};
         r.eligibility = entry;
         rows.set(entry.provider, r);
+      }
+    }
+    if (compatibility) {
+      for (const rec of compatibility) {
+        const r = rows.get(rec.provider) || {};
+        r.compatibility = rec;
+        rows.set(rec.provider, r);
       }
     }
     render();
@@ -309,6 +331,10 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
     const detailText = cell.detail ? txm(cell.detail) : '';
     const detailHtml = detailText ? `<span class="cli-maint-version-sub" title="${escapeHtml(detailText)}">${escapeHtml(detailText)}</span>` : '';
     const btnState = cliUpdateRowState(r.eligibility || null, false);
+    const compatWarn = cliCompatibilityWarning(r.compatibility, status.displayName);
+    const compatRow = compatWarn
+      ? `<div class="cli-maint-failure-row" data-provider="${escapeHtml(status.id)}">${escapeHtml(txm(compatWarn))}</div>`
+      : '';
     return `<div class="cli-maint-row${rowDragClass()}" data-provider="${escapeHtml(status.id)}"${rowDragAttrs()}>
       <span class="cli-maint-chk" aria-hidden="true">✓</span>
       ${icon}
@@ -316,7 +342,7 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
       <span class="cli-maint-version-cell"><span class="cli-maint-version cli-maint-version-${cell.kind}">${escapeHtml(versionText)}</span>${detailHtml}</span>
       <span class="cli-maint-status">${escapeHtml(tx('zero_session_install_status_installed', 'インストール済み'))}</span>
       <span class="cli-maint-actions">${updateToggleHtml(status, r.eligibility)}${updateButtonHtml(status, btnState)}</span>
-    </div>`;
+    </div>${compatRow}`;
   }
 
   function stateTagClass(state: string): string {
@@ -432,6 +458,14 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
         r.version = item;
         r.checking = false;
         rows.set(item.provider, r);
+      }
+      const compat = await fetchCliCompatibility();
+      if (compat && !destroyed) {
+        for (const rec of compat) {
+          const r = rows.get(rec.provider) || {};
+          r.compatibility = rec;
+          rows.set(rec.provider, r);
+        }
       }
     } else {
       for (const s of statuses) {

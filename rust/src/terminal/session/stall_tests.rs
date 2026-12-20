@@ -262,3 +262,92 @@ async fn leaving_waiting_for_running_restarts_the_clock_in_the_same_frame() {
     assert_eq!(update.transcript_grew_at, stamp(4000));
     assert_eq!(grew(&core, binding), stamp(4000));
 }
+
+#[tokio::test]
+async fn open_tools_active_workflow_and_running_subagents_keep_silent_session_running() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("trial");
+    std::fs::create_dir(&runtime).unwrap();
+    let paths = RuntimePaths::trial(&runtime, 49690, &root.path().join("installed")).unwrap();
+    let core = SessionEngine::new(
+        EngineOptions {
+            idle_after: Duration::from_secs(3),
+            ..Default::default()
+        },
+        Arc::new(SessionJournal::new(paths, None, JournalOptions::default())),
+        Arc::new(Io),
+        Arc::new(Io),
+        Arc::new(Io),
+        CoreEventBus::new(64).unwrap(),
+    );
+    let binding = register(&core, 3111).await;
+    output(&core, binding, 0);
+
+    // Open tool call keeps the session running past idle_after; closing it returns to standby.
+    core.observe_provider_open_tools(binding, true, t(1))
+        .unwrap();
+    core.evaluate_idle(t(10));
+    let details = core.details(binding.session).unwrap();
+    assert!(details.snapshot.activity.output_idle);
+    assert_eq!(details.snapshot.state, "running");
+
+    core.observe_provider_open_tools(binding, false, t(11))
+        .unwrap();
+    assert_eq!(
+        core.details(binding.session).unwrap().snapshot.state,
+        "standby"
+    );
+
+    // Active workflow keeps the session running while PTY is silent; settling returns to standby.
+    output(&core, binding, 20);
+    core.apply_observation(
+        binding,
+        SessionObservation::Workflow(proto::WorkflowProgress {
+            detected: true,
+            total: 3,
+            done: 1,
+            running: 1,
+            settled: false,
+            ..Default::default()
+        }),
+        t(21),
+    )
+    .unwrap();
+    core.evaluate_idle(t(30));
+    assert_eq!(
+        core.details(binding.session).unwrap().snapshot.state,
+        "running"
+    );
+    core.apply_observation(
+        binding,
+        SessionObservation::Workflow(proto::WorkflowProgress {
+            detected: true,
+            total: 3,
+            done: 3,
+            running: 0,
+            settled: true,
+            ..Default::default()
+        }),
+        t(31),
+    )
+    .unwrap();
+    assert_eq!(
+        core.details(binding.session).unwrap().snapshot.state,
+        "standby"
+    );
+
+    // Recent subagent log activity extends running across the 10s probe interval,
+    // and expires once the grace window elapses.
+    output(&core, binding, 40);
+    subagent(&core, binding, 41, 41);
+    core.evaluate_idle(t(55));
+    assert_eq!(
+        core.details(binding.session).unwrap().snapshot.state,
+        "running"
+    );
+    core.evaluate_idle(t(80));
+    assert_eq!(
+        core.details(binding.session).unwrap().snapshot.state,
+        "standby"
+    );
+}

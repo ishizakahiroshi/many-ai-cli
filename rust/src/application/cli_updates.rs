@@ -652,17 +652,23 @@ impl CliUpdates {
                 &SessionError::InvalidRequest("private update log unavailable".into()),
             ),
         }
+        if let Some(updated) = after.filter(|r| r.error.is_empty()) {
+            if result == crate::update::job::Outcome::Updated {
+                self.dependencies
+                    .versions
+                    .force_observe_compatibility(&id, &work.definition, &updated)
+                    .await;
+            }
+            self.dependencies.versions.refresh_update_result(updated);
+        } else if result == crate::update::job::Outcome::Latest
+            && let Some(prev) = before.filter(|r| r.error.is_empty())
+        {
+            self.dependencies.versions.refresh_update_result(prev);
+        }
         job.statuses
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, status);
-        if let Some(result) = after.filter(|result| result.error.is_empty()) {
-            self.dependencies.versions.refresh_update_result(result);
-        } else if result == crate::update::job::Outcome::Latest
-            && let Some(result) = before.filter(|result| result.error.is_empty())
-        {
-            self.dependencies.versions.refresh_update_result(result);
-        }
     }
     /// Source log-retention sweep. The Hub's real periodic owner supplies now
     /// and the live setting; zero days disables deletion.

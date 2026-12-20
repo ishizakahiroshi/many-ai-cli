@@ -982,3 +982,44 @@ async fn login_spawn_error_names_the_way_the_launch_failed() {
         assert_eq!(error.detail, format!("login session spawn error: {reason}"));
     }
 }
+
+#[tokio::test]
+async fn capabilities_reports_profile_matrix_without_leaking_secrets() {
+    let f = fixture();
+    let home = f.service.home.join(".claude");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+    let list = f
+        .service
+        .add("claude", "work", "Work")
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    let folder = PathBuf::from(
+        list["providers"][0]["profiles"][0]["profile_dir"]
+            .as_str()
+            .unwrap(),
+    );
+    let claude_state = folder.join(".claude.json"); // doxguard: allow claude.json
+    std::fs::write(
+        &claude_state,
+        r#"{"claudeInChromeDefaultEnabled":true,"oauthAccount":"SYNTHETIC_SECRET","mcpServers":{"s1":{"env":{"K":"SYNTHETIC_ENV"}}}}"#,
+    )
+    .unwrap();
+    let payload = f
+        .service
+        .capabilities()
+        .unwrap_or_else(|e| panic!("{}", e.detail));
+    let providers = payload["providers"].as_array().unwrap();
+    let claude = providers
+        .iter()
+        .find(|p| p["provider"] == "claude")
+        .unwrap();
+    let row = &claude["profiles"][0];
+    assert_eq!(row["id"], "work");
+    assert_eq!(row["exists"], true);
+    assert_eq!(row["browser"]["status"], "partial");
+    assert_eq!(row["mcp"]["supported"], true);
+    assert_eq!(row["mcp"]["count"], 1);
+    let raw = payload.to_string();
+    assert!(!raw.contains("SYNTHETIC_SECRET"));
+    assert!(!raw.contains("SYNTHETIC_ENV"));
+}

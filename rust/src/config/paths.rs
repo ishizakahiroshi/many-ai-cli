@@ -91,6 +91,7 @@ pub enum Resource {
     Delegation,
     NotifySound,
     Avatar,
+    CliCompatibility,
 }
 #[derive(Clone, Debug)]
 pub struct RuntimePaths {
@@ -338,6 +339,7 @@ impl RuntimePaths {
             Resource::Delegation => "delegation.md",
             Resource::NotifySound => "notify_sound_custom.bin",
             Resource::Avatar => "user_avatar.bin",
+            Resource::CliCompatibility => "cli-compatibility.json",
         };
         self.root.join(name)
     }

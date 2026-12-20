@@ -443,6 +443,8 @@ impl SessionEngine {
             awaiting_submit_enter: false,
             last_output: None,
             subagent_activity_at: None,
+            subagent_activity_observed_at: None,
+            live_transcript_grew_at: None,
             transcript_grew_sent_at: None,
             transcript_grew_pending: false,
             output_generation: 0,
@@ -733,6 +735,8 @@ impl SessionEngine {
             session.last_output = old.last_output;
             // A socket replacement is not a new turn: keep the "no response" clock whole.
             session.subagent_activity_at = old.subagent_activity_at;
+            session.subagent_activity_observed_at = old.subagent_activity_observed_at;
+            session.live_transcript_grew_at = old.live_transcript_grew_at;
             session.transcript_grew_sent_at = old.transcript_grew_sent_at;
             session.transcript_grew_pending = old.transcript_grew_pending;
             preserve_warm_conversation(&mut session.snapshot, &old.snapshot);

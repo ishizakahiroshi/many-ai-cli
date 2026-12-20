@@ -367,7 +367,7 @@ npm install -g many-ai-cli
 
 インストールできたら → 次の「[はじめる（インストール直後にやること）](#はじめるインストール直後にやること)」へ。PATH が通っていなくても `pnpm exec many-ai-cli setup` でショートカットを作れます。
 
-> v0.3.0 以降、`many-ai-cli` は npm registry で公開されています。OS別のネイティブ実行ファイルを optional dependency として導入し、小さなNode起動処理が解決して実行します。パッケージマネージャ経由ではブラウザからの直接ダウンロードを省けますが、Windowsの実行許可を保証するものではありません。SmartScreenの評価、Smart App Control / WDAC / AppLocker / EDR / ウイルス対策のポリシーは別に適用されます。インストール後にグローバルコマンドが見つからない場合は `pnpm setup` を実行する（またはシェルを開き直す）と、グローバル bin ディレクトリが `PATH` に載ります。
+> v0.3.0 以降、`many-ai-cli` は npm registry で公開されています。OS別のネイティブ実行ファイルを optional dependency として導入し、小さなNode起動処理が解決して実行します。パッケージマネージャ経由ではブラウザからの直接ダウンロード（Mark-of-the-Web）を省けますが、Windows の各種セキュリティポリシーは別に適用されます（「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」）。インストール後にグローバルコマンドが見つからない場合は `pnpm setup` を実行する（またはシェルを開き直す）と、グローバル bin ディレクトリが `PATH` に載ります。
 
 **Windows (winget) — 1 行貼り付け:**
 
@@ -379,7 +379,7 @@ winget install ishizakahiroshi.many-ai-cli; & "$env:LOCALAPPDATA\Microsoft\WinGe
 
 > `winget install` 直後は現在のウィンドウに PATH が反映されないため、`setup` は winget の shim ディレクトリからフルパスで呼び出します（新しいターミナルを開き直してから `many-ai-cli setup` を実行しても同じです）。
 > 新しい版は、その manifest PR が `microsoft/winget-pkgs` にマージされてから winget に出ます。GitHub Release より少し遅れます。`winget` に古い版しか出ないときは、下記の zip ダウンロードを使ってください。
-> Windows では、利用可能になり次第 package manager 経由を推奨します。ブラウザで zip / exe を直接ダウンロードする導線に比べ、Mark-of-the-Web 起因の警告に入りにくくなります。ただし Authenticode コード署名や組織の許可リスト登録の代替ではありません。
+> Windows では、利用可能になり次第 package manager 経由を推奨します（ブラウザ由来の Mark-of-the-Web を避けられるため）。署名やポリシーの詳細は「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」を参照してください。
 
 **macOS (Homebrew) — 1 行貼り付け:**
 
@@ -425,41 +425,7 @@ sudo rpm -i many-ai-cli-<version>-1.x86_64.rpm && many-ai-cli setup   # RHEL 系
 > 設定・ログは `~/.many-ai-cli/`（初回起動時に作成）に保存されます。
 > セッションログにはユーザー入力・AI 出力が保存されます。機密情報として扱ってください。
 
-### Windows のセキュリティ警告について
-
-現在の Windows 向けリリースバイナリは Authenticode コード署名されていません。
-`SHA256SUMS.txt` はリリース成果物の完全性確認用に署名されていますが、`.exe` 本体のコード署名ではありません。
-Windows のブロックには複数の種類があります。
-
-- **Mark-of-the-Web**: ダウンロードした zip / exe にインターネット由来の印が付くことで警告される場合があります。Windows zip を展開した後、展開先フォルダで `unblock-windows.cmd` を実行してください。このスクリプトは同じフォルダの `many-ai-cli*.exe` だけに PowerShell `Unblock-File` を実行します。管理者権限は不要で、システムポリシーを永続変更せず、アプリも自動起動しません。
-- **SmartScreen**: 未知の発行元・利用実績の少ないアプリとして警告される場合があります。自分で公式リリースから取得し、必要に応じてチェックサム / 署名を確認した場合だけ続行してください。
-- **Smart App Control**: Windows 11 の一部環境では、未署名アプリが完全にブロックされる場合があります。`unblock-windows.cmd` では回避できません。未署名 `.exe` 配布のままでは、このケースに対するサポート済み回避策はありません。
-- **組織管理ポリシー**: 会社 PC などでは AppLocker / WDAC / EDR / ウイルス対策ソフト等により、上記とは別にブロックされる場合があります。これらを無効化せず、組織の許可リスト登録手順に従ってください。
-
-winget が利用可能な場合、Windows では手動 zip より winget を優先してください。
-手動 zip は、リリース成果物を直接取得したいユーザー向けに引き続きサポートします。
-Hub 自体は `127.0.0.1` のみに bind するため、通常のローカル利用で LAN にサーバーを開いたり、公開用の Windows Firewall 例外を追加したりする必要はありません。
-
-Windows zip の推奨手順:
-
-1. GitHub Releases から `many-ai-cli-<version>-windows-x64.zip` をダウンロードする
-2. `SHA256SUMS.txt` と cosign 署名で zip を検証する（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）
-3. zip を展開する
-4. `unblock-windows.cmd` を実行する
-5. `many-ai-cli.exe` または `many-ai-cli-launcher.exe` を手動で起動する
-
-#### exe を直接ダブルクリックで起動する（非推奨）
-
-> **非推奨:** ブラウザで直接ダウンロードした zip / exe は Mark-of-the-Web や SmartScreen 警告の対象になりやすくなります。可能なら package manager でのインストール + `many-ai-cli setup` 経由（下の「[はじめる](#はじめるインストール直後にやること)」）を使ってください。
-
-どうしても zip 展開ままで使いたい場合の従来手順:
-
-1. zip を展開し、必要に応じて `unblock-windows.cmd` を実行する
-2. **`many-ai-cli.exe` をダブルクリックして起動する**（または引数なしで `many-ai-cli` を実行）
-   - Hub が起動し、ブラウザが自動で開きます（`http://127.0.0.1:47777/?token=<token>`）
-   - すでに Hub が起動済みの場合は、ブラウザを開くだけで終了します
-3. ブラウザの Hub UI 左下の **「+ 新しいセッション」** をクリックし、使う AI CLI のセッションを起動する
-4. Windowsで全AIセッションとアプリを終了するときは、小さい窓の「終了」または「×」を使う。保守のためHubだけを止める場合は、別ターミナルで `many-ai-cli stop` を使う
+> **Windows zip を使う場合:** 検証して zip を展開したあと、展開先フォルダで `unblock-windows.cmd` を実行して Mark-of-the-Web（`Zone.Identifier`）を解除し、ターミナルから `many-ai-cli.exe setup` を実行してください（「[はじめる](#はじめるインストール直後にやること)」）。SmartScreen・Defender 隔離・Smart App Control・組織ポリシー・`.exe` 直接ダブルクリックの詳細は「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」にまとめています。
 
 ### リリース成果物の検証（チェックサム + 署名）
 
@@ -750,14 +716,11 @@ Windows SmartScreen や会社 PC のポリシーで `many-ai-cli-launcher.exe` �
 
 `many-ai-cli` 本体と provider CLI（`claude` / `codex` / `copilot` / `cursor-agent` / `grok`）はリモートサーバー側で動かします。ランチャーほど自動ではありませんが、SSH トンネル用のウィンドウを 1 つ開いたままにして、ブラウザで Hub URL を開くだけです。
 
-**SmartScreen ダイアログを避けるより簡単な導線**
+**まず試すより簡単な導線**
 
-ターミナル（`CreateProcess` 経由）からの起動は Explorer の評価チェックを通らないため、SmartScreen の「Windows によって PC が保護されました」ダイアログは基本的に出ません。本体 `many-ai-cli` バイナリだけで完結し、`many-ai-cli-launcher.exe` をダブルクリックせずに済む導線が 2 つあります。
-
-- **Hub の 🖥 Server ボタン** — `many-ai-cli serve`（または通常どおり Hub 起動）後、ダッシュボードのヘッダーにある **🖥 Server** をクリック。プロファイル一覧の接続/切断/追加ができ、接続成功で対象 Hub が新しいタブで開きます。SSH/WSL の子プロセスは Hub 自身が抱えるため、余分なコンソール窓は残りません。
-- **`many-ai-cli connect`** — `many-ai-cli connect --profile <名前>`（または `--last`）で、ランチャーと同じ接続フローをターミナルから直接実行します。
-
-それでも SmartScreen の*ダイアログ*（実ウイルス検知ではない）が出る場合は、まず Mark-of-the-Web を解除してください。展開フォルダの `unblock-windows.cmd` を実行するか、PowerShell の `Unblock-File` でバイナリを解除します。これは評価ダイアログを消すだけで、Microsoft Defender が実際に隔離した場合（未署名の実行ファイルは誤検知され得る）は署名・除外設定・誤検知報告が別途必要です。パッケージマネージャ経由で導入すれば、Mark-of-the-Web が付く原因になるブラウザでのダウンロードを省けます。
+1. **ターミナル起動（`CreateProcess`）で Explorer の SmartScreen ダイアログを避ける**: **Hub の 🖥 Server ボタン**（`many-ai-cli serve` → ヘッダーの **🖥 Server**。SSH/WSL 子プロセスは Hub が抱えるため余分なコンソール窓が残らない）またはターミナルから `many-ai-cli connect --profile <名前>`（または `--last`）を実行する。
+2. **Mark-of-the-Web 解除とブロック種別の切り分け**: 展開先フォルダで `unblock-windows.cmd` を実行する。SmartScreen・Defender 隔離・Smart App Control の違いは「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」を参照。
+3. **ローカルで `.exe` を一切実行できない場合**は、下の手動 SSH 手順を使う。
 
 **どの設定がどこに保存されるか**
 
@@ -1478,6 +1441,40 @@ many-ai-cli issue --provider codex --dry-run
 
 ## トラブルシュート
 
+### Windows 初回起動・セキュリティ警告（SmartScreen / Mark-of-the-Web / Defender）
+
+現在の Windows 向けリリースバイナリは Authenticode コード署名されていません（`SHA256SUMS.txt` と cosign 署名は成果物の完全性確認用であり、Windows のコード署名ではありません）。利用可能なら、Mark-of-the-Web が付きにくい `winget` または `pnpm` 経由を優先してください。
+
+**Windows zip の初回起動手順（1 回で抜ける流れ）:**
+
+1. [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest) から `many-ai-cli-<version>-windows-x64.zip` をダウンロードする
+2. `SHA256SUMS.txt` と cosign 署名で zip を検証する（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）
+3. zip を通常のフォルダへ展開する（zip の中から直接実行しない）
+4. 展開先フォルダの `unblock-windows.cmd` を実行する — 同じフォルダの `many-ai-cli*.exe`（およびあれば `*.dll`）の `Zone.Identifier` だけを検査・解除して結果を検証する。管理者権限は不要で、システムポリシーを永続変更せず、アプリも自動起動しない
+5. そのフォルダでターミナルを開き `.\many-ai-cli.exe setup` を実行する（ターミナル起動は `CreateProcess` 経由のため Explorer の SmartScreen ダイアログを避けやすい）。手動で `.\many-ai-cli.exe` / `.\many-ai-cli-launcher.exe` を起動することもできる
+
+**どこで止められているかの見分け方:**
+
+| 層 | 症状 | 対処 |
+|---|---|---|
+| **Mark-of-the-Web（`Zone.Identifier`）** | ブラウザから落とした zip / exe での警告 | `unblock-windows.cmd`（または `Unblock-File`）を実行、または `winget` / `pnpm` で導入 |
+| **SmartScreen の評価警告** | Explorer のダブルクリックで「Windows によって PC が保護されました」 | ターミナルから起動（`many-ai-cli.exe setup`・`Hub 🖥 Server`・`many-ai-cli connect`）、またはチェックサムと署名を確認した上で続行 |
+| **Microsoft Defender の隔離** | `.exe` が消える・起動できない | `Unblock-File` では戻せない。Windows セキュリティ → 保護の履歴 で確認し、除外設定や誤検知報告を行う |
+| **Smart App Control（Windows 11）** | 未署名 `.exe` の完全ブロック | `unblock-windows.cmd` では回避不可。ローカル `.exe` なしのリモート Linux Hub 導線を使う（「[Windows がランチャーをブロックする場合](#windows-がランチャーをブロックする場合-ローカル-exe-なしでリモートサーバーに接続)」） |
+| **組織管理ポリシー（AppLocker / WDAC / EDR）** | 会社 PC でのブロック | セキュリティ機構を無効化せず、組織の許可リスト登録手順に従う |
+
+Hub は `127.0.0.1` のみにバインドするため、通常のローカル利用で LAN 公開や Windows Firewall 例外の追加は不要です。画面は普段のブラウザで開きます（WebView2 は不要）。
+
+<details>
+<summary>展開した zip の <code>many-ai-cli.exe</code> を直接ダブルクリックで起動する（非推奨）</summary>
+
+1. zip を展開し、`unblock-windows.cmd` を実行する
+2. `many-ai-cli.exe` をダブルクリックして起動する（または引数なしで `many-ai-cli` を実行） — Hub が起動して `http://127.0.0.1:47777/?token=<token>` が開く（起動済みならブラウザだけ開く）
+3. ダッシュボードの **「+ 新しいセッション」** から AI CLI を起動する
+4. Windows で全 AI セッションとアプリを終了するときは小さい窓の「終了」または「×」を使う（Hub だけ止める場合は別ターミナルで `many-ai-cli stop`）
+
+</details>
+
 ### spawn 直後にセッションカードが `切断` 表示になる (Windows + pnpm 導入版 CLI)
 
 `pnpm add -g` などのパッケージマネージャで Claude Code / Codex CLI / その他 wrap 対象 CLI を入れている場合、Hub UI からの spawn 直後にカードが `切断` 表示になり、PTY 生ログが 0 バイトのままになることがあります。カードには `理由: codex が PATH に見つかりません` のような短い理由表示も付きます。
@@ -1496,11 +1493,9 @@ spawn した wrapper プロセスの出力は、`~/.many-ai-cli/logs/spawn/<prov
 
 ### ワークフロー実行中（ultracode 等）にセッションが `スタンバイ` 表示になる
 
-Claude Code のワークフロー（いわゆる ultracode）のように、裏でサブエージェントが長時間動く処理を実行している間、セッションカードが `実行中` ではなく `スタンバイ` と表示されることがあります。**これは異常ではなく、実際には処理が継続しています。**
+Claude Code と Codex CLI では、端末（PTY）出力に加えて会話ログ上の未完了ツール呼び出し・進行中ワークフロー・Codex のターン状態・サブエージェントログの更新も組み合わせて稼働状態を判定するため、端末が静かな区間でも通常は `実行中` のまま保たれます。
 
-Hub はセッションの稼働状態を **端末（PTY）出力が直近数秒以内にあったか** だけで判定しています（出力が静止し、かつ承認 UI も出ていなければ `スタンバイ`）。ワークフロー実行中はメイン端末への出力が止まる空白期間が頻発するため、その間だけ判定が `スタンバイ` に倒れます。出力が再開すれば自動的に `実行中` に戻ります。入力を促す `保留中`（承認待ち）とは異なり、こちらは単に出力が静かなだけの状態です。
-
-> セッション全体の `実行中` / `スタンバイ` 判定には provider 内部状態を使わないため、出力ベースのヒューリスティックに起因する既知の制限は残ります。Claude の Workflow 進捗は、後述するローカル journal メタ情報から別系統で追跡します。表示が `スタンバイ` でも、端末本体を見れば処理が続いているか確認できます。
+会話ログやワークフロー進捗を持たない CLI や、サブエージェント間の短い空白では、従来どおり **端末（PTY）出力が直近数秒以内にあったか** で判定します（出力が静止し、承認 UI も出ていなければ `スタンバイ`）。**これは異常ではなく処理は継続しており**、出力が再開すると自動で `実行中` に戻ります。入力を促す `保留中`（承認待ち）とは異なり、単に端末が静かな状態です。
 
 ### 端末の右半分に未コミットファイルの一覧が出る（Claude Code の差分パネル）
 

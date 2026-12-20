@@ -442,6 +442,19 @@ function initProviderManager(): void {
     // A built-in keeps the folder variable it ships with, so its field is read-only.
     configDirEnvInput.value = '';
     configDirEnvInput.disabled = isBuiltin;
+    const lockedNote = form.querySelector<HTMLElement>('.provider-builtin-locked-note') || (() => {
+      const p = document.createElement('p');
+      p.className = 'settings-note provider-builtin-locked-note';
+      advancedInput.insertAdjacentElement('beforebegin', p);
+      return p;
+    })();
+    lockedNote.hidden = !isBuiltin;
+    if (isBuiltin) {
+      lockedNote.textContent = tx(
+        'settings_ai_providers_builtin_locked_hint',
+        'Built-in AI CLI fixed fields (connection, human_only, permissions, approval, instructions, version_variants, models, launch.config_dir_env, launch.headless) cannot be overridden.',
+      );
+    }
     setIconImageState(!!value?.icon_image_version);
     setIconFields();
     applyUpdateFormValues(providerUpdateFormValuesFromUpdate(undefined));
@@ -1018,7 +1031,9 @@ function initProviderManager(): void {
     const formatted = formatDiagnosticMessages(response.diagnostics);
     setResult(
       response.valid
-        ? tx('settings_ai_providers_valid', 'Definition is valid.')
+        ? (formatted.text
+          ? `${tx('settings_ai_providers_valid', 'Definition is valid.')} (${formatted.text})`
+          : tx('settings_ai_providers_valid', 'Definition is valid.'))
         : (formatted.text || tx('settings_ai_providers_invalid', 'Invalid definition')),
       response.valid ? 'ok' : 'error',
     );

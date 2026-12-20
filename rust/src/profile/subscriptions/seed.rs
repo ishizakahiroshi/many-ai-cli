@@ -10,6 +10,7 @@ use crate::{
         },
     },
 };
+use serde::Serialize;
 use serde_json::value::RawValue;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,34 +125,492 @@ impl DiagnosticEntry {
         let Some(root) = &self.trial_root else {
             return read(path);
         };
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| invalid("diagnostic path escapes trial root"))?;
-        let mut dir = Dir::open(root)?;
-        let parts = relative.components().collect::<Vec<_>>();
-        for part in parts.iter().take(parts.len().saturating_sub(1)) {
-            let std::path::Component::Normal(name) = part else {
-                return Err(invalid("invalid diagnostic path"));
-            };
-            dir = dir.child_dir(
-                name.to_str()
-                    .ok_or_else(|| invalid("invalid diagnostic path"))?,
-                false,
-            )?;
-        }
-        let Some(std::path::Component::Normal(name)) = parts.last() else {
-            return Err(invalid("invalid diagnostic file"));
-        };
-        let data = dir.read(
-            name.to_str()
-                .ok_or_else(|| invalid("invalid diagnostic file"))?,
-            LIMIT + 1,
-        )?;
-        if data.len() > LIMIT {
-            return Err(invalid("diagnostic file exceeds size limit"));
-        }
-        Ok(data)
+        read_under_trial_root(root, path)
     }
+}
+
+fn read_under_trial_root(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| invalid("diagnostic path escapes trial root"))?;
+    let mut dir = Dir::open(root)?;
+    let parts = relative.components().collect::<Vec<_>>();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        let std::path::Component::Normal(name) = part else {
+            return Err(invalid("invalid diagnostic path"));
+        };
+        dir = dir.child_dir(
+            name.to_str()
+                .ok_or_else(|| invalid("invalid diagnostic path"))?,
+            false,
+        )?;
+    }
+    let Some(std::path::Component::Normal(name)) = parts.last() else {
+        return Err(invalid("invalid diagnostic file"));
+    };
+    let data = dir.read(
+        name.to_str()
+            .ok_or_else(|| invalid("invalid diagnostic file"))?,
+        LIMIT + 1,
+    )?;
+    if data.len() > LIMIT {
+        return Err(invalid("diagnostic file exceeds size limit"));
+    }
+    Ok(data)
+}
+
+fn read_checked(paths: &RuntimePaths, path: &Path) -> io::Result<Vec<u8>> {
+    check_path(paths, path)?;
+    if paths.is_trial() {
+        read_under_trial_root(paths.root(), path)
+    } else {
+        read(path)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct BrowserCapability {
+    pub status: String,
+    pub declared: String,
+    pub detail: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SkillsCapability {
+    pub status: String,
+    pub linked: bool,
+    pub count: usize,
+    pub withheld: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct McpCapability {
+    pub supported: bool,
+    pub count: usize,
+    pub active_count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SeedDriftCapability {
+    pub status: String,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub policy_missing: Vec<String>,
+    pub pending_files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProfileCapabilities {
+    pub provider: String,
+    pub id: String,
+    pub exists: bool,
+    pub browser: BrowserCapability,
+    pub skills: SkillsCapability,
+    pub mcp: McpCapability,
+    pub seed: SeedDriftCapability,
+}
+
+fn is_link_or_junction(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn count_skills_in_dir(paths: &RuntimePaths, root: &Path, remaining: usize) -> usize {
+    if remaining == 0 || !root.is_dir() || check_path(paths, root).is_err() {
+        return 0;
+    }
+    const MAX_DEPTH: usize = 4;
+    const MAX_VISITED: usize = 4000;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut found = 0usize;
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if found >= remaining || visited >= MAX_VISITED {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if found >= remaining || visited >= MAX_VISITED {
+                break;
+            }
+            let path = entry.path();
+            if paths.is_trial() && check_path(paths, &path).is_err() {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_file() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+                {
+                    found += 1;
+                }
+            } else if meta.is_dir() && depth < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    found
+}
+
+fn inspect_toml_mcp(data: &[u8]) -> (usize, usize, bool) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return (0, 0, false);
+    };
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return (0, 0, false);
+    };
+    let Some(table) = doc.get("mcp_servers").and_then(|v| v.as_table_like()) else {
+        return (0, 0, false);
+    };
+    let mut count = 0usize;
+    let mut active = 0usize;
+    let mut has_node_repl = false;
+    for (name, item) in table.iter() {
+        count += 1;
+        let enabled = item
+            .as_table_like()
+            .and_then(|t| t.get("enabled"))
+            .and_then(|v| v.as_bool())
+            != Some(false);
+        if enabled {
+            active += 1;
+            if name == "node_repl" {
+                has_node_repl = true;
+            }
+        }
+    }
+    (count, active, has_node_repl)
+}
+
+/// Read-only capability inspection for a single subscription profile.
+/// Never reads vendor credential/auth files or MCP server secrets (`env`,
+/// `headers`, `args`, `command`, `url`), and never writes or creates files.
+pub fn profile_capabilities(
+    paths: &RuntimePaths,
+    home: &Path,
+    hub_cwd: &Path,
+    environment: &[String],
+    provider: &str,
+    profile: &SubscriptionProfile,
+) -> io::Result<ProfileCapabilities> {
+    let id = crate::config::normalize_subscription_id(&profile.id);
+    let profile_path =
+        crate::config::resolve_subscription_profile_dir(paths, provider, profile, Some(home))
+            .map_err(|_| invalid("invalid subscription profile directory"))?;
+    check_path(paths, &profile_path)?;
+    let exists = profile_path.is_dir();
+    let declared = match profile.browser_use {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "",
+    }
+    .to_owned();
+    let withheld = profile.withholds_user_context();
+    let diag_entries = diagnostic_entries(paths, home, hub_cwd, environment, provider, profile)
+        .unwrap_or_default();
+    let format = diag_entries.iter().find_map(|e| e.format);
+
+    let mut browser = BrowserCapability {
+        status: "na".into(),
+        declared,
+        detail: Vec::new(),
+    };
+    let mut mcp = McpCapability::default();
+
+    if exists {
+        match format {
+            Some(SettingsFormat::Claude) => {
+                // Only inspect boolean Chrome flags and top-level mcpServers key count.
+                let state_path = diag_entries
+                    .iter()
+                    .find(|e| e.format.is_none() && e.dest.ends_with(".json"))
+                    .map(|e| profile_path.join(e.dest));
+                let mut chrome_default = false;
+                let mut chrome_onboarded = false;
+                let mut mcp_count = 0usize;
+                if let Some(state_path) = state_path
+                    && let Ok(bytes) = read_checked(paths, &state_path)
+                    && let Ok(obj) =
+                        serde_json::from_slice::<BTreeMap<String, Box<RawValue>>>(&bytes)
+                {
+                    if let Some(raw) = obj.get("claudeInChromeDefaultEnabled") {
+                        chrome_default = raw.get() == "true";
+                    }
+                    if let Some(raw) = obj.get("hasCompletedClaudeInChromeOnboarding") {
+                        chrome_onboarded = raw.get() == "true";
+                    }
+                    if let Some(raw) = obj.get("mcpServers")
+                        && let Ok(servers) =
+                            serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(raw.get())
+                    {
+                        mcp_count = servers.len();
+                    }
+                }
+                if chrome_default {
+                    browser.detail.push("claudeInChromeDefaultEnabled".into());
+                }
+                if chrome_onboarded {
+                    browser
+                        .detail
+                        .push("hasCompletedClaudeInChromeOnboarding".into());
+                }
+                browser.status = if chrome_default && chrome_onboarded {
+                    "ready".into()
+                } else if chrome_default || chrome_onboarded {
+                    "partial".into()
+                } else {
+                    "missing".into()
+                };
+                mcp = McpCapability {
+                    supported: true,
+                    count: mcp_count,
+                    active_count: mcp_count,
+                };
+            }
+            Some(SettingsFormat::Codex) => {
+                let toml_path = profile_path.join("config.toml");
+                let (count, active_count, has_node_repl) = read_checked(paths, &toml_path)
+                    .map(|bytes| inspect_toml_mcp(&bytes))
+                    .unwrap_or((0, 0, false));
+                mcp = McpCapability {
+                    supported: true,
+                    count,
+                    active_count,
+                };
+                let bundled = default_dir(paths, home, hub_cwd, environment, provider)
+                    .ok()
+                    .map(|dir| dir.join(".tmp").join("bundled-marketplaces"))
+                    .filter(|path| check_path(paths, path).is_ok());
+                let info = match bundled {
+                    Some(ref path) => super::codex_browser::inspect_status(path, &profile_path),
+                    None => super::codex_browser::inspect_status(Path::new(""), &profile_path),
+                };
+                if info.installing {
+                    browser.status = "installing".into();
+                    browser.detail = info.missing;
+                } else if info.missing.is_empty()
+                    && (info.link_present || !info.installed.is_empty())
+                {
+                    browser.status = "ready".into();
+                    browser.detail = info.installed;
+                    if has_node_repl {
+                        browser.detail.push("node_repl".into());
+                    }
+                } else if !info.installed.is_empty() || info.link_present || has_node_repl {
+                    browser.status = "partial".into();
+                    browser.detail = info.missing;
+                } else if !info.default_marketplace {
+                    browser.status = "na".into();
+                } else if info.failed {
+                    browser.status = "missing".into();
+                    browser.detail.push("install_failed".into());
+                } else {
+                    browser.status = "missing".into();
+                    browser.detail = info.missing;
+                }
+            }
+            Some(SettingsFormat::Grok) => {
+                let toml_path = profile_path.join("config.toml");
+                let (count, active_count, _) = read_checked(paths, &toml_path)
+                    .map(|bytes| inspect_toml_mcp(&bytes))
+                    .unwrap_or((0, 0, false));
+                mcp = McpCapability {
+                    supported: true,
+                    count,
+                    active_count,
+                };
+            }
+            None => {
+                let candidate_a = profile_path.join("config/opencode/opencode.json");
+                let candidate_b = profile_path.join("opencode.json");
+                let config_file = if candidate_a.is_file() {
+                    Some(candidate_a)
+                } else if candidate_b.is_file() {
+                    Some(candidate_b)
+                } else {
+                    None
+                };
+                if let Some(path) = config_file {
+                    let mut count = 0usize;
+                    let mut active_count = 0usize;
+                    if let Ok(bytes) = read_checked(paths, &path)
+                        && let Ok(obj) =
+                            serde_json::from_slice::<BTreeMap<String, Box<RawValue>>>(&bytes)
+                        && let Some(raw) = obj.get("mcp")
+                        && let Ok(servers) =
+                            serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(raw.get())
+                    {
+                        for entry in servers.values() {
+                            count += 1;
+                            let enabled = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(
+                                entry.get(),
+                            )
+                            .ok()
+                            .and_then(|fields| fields.get("enabled").map(|v| v.get() != "false"))
+                            .unwrap_or(true);
+                            if enabled {
+                                active_count += 1;
+                            }
+                        }
+                    }
+                    mcp = McpCapability {
+                        supported: true,
+                        count,
+                        active_count,
+                    };
+                } else if profile_path.join("config/opencode").is_dir() {
+                    mcp = McpCapability {
+                        supported: true,
+                        count: 0,
+                        active_count: 0,
+                    };
+                }
+            }
+        }
+    }
+
+    let skills = if !exists {
+        SkillsCapability {
+            status: "na".into(),
+            linked: false,
+            count: 0,
+            withheld,
+        }
+    } else {
+        let primary_dirs = [
+            profile_path.join("skills"),
+            profile_path.join("config/opencode/skills"),
+        ];
+        let linked = primary_dirs.iter().any(|dir| is_link_or_junction(dir));
+        let mut count = 0usize;
+        const CAP: usize = 500;
+        for dir in primary_dirs
+            .iter()
+            .chain(std::iter::once(&profile_path.join("plugins/cache")))
+        {
+            if count >= CAP {
+                break;
+            }
+            count += count_skills_in_dir(paths, dir, CAP - count);
+        }
+        let status = if withheld {
+            "withheld"
+        } else if count > 0 || linked {
+            "ready"
+        } else {
+            "empty"
+        }
+        .to_owned();
+        SkillsCapability {
+            status,
+            linked,
+            count,
+            withheld,
+        }
+    };
+
+    let seed = if diag_entries.is_empty() {
+        SeedDriftCapability {
+            status: "na".into(),
+            ..Default::default()
+        }
+    } else {
+        let dest_dir = exists.then(|| Dir::open(&profile_path).ok()).flatten();
+        let mut policy_missing = policy(
+            paths,
+            home,
+            hub_cwd,
+            environment,
+            provider,
+            dest_dir.as_ref(),
+            profile,
+            false,
+        )
+        .unwrap_or_default();
+        let mut added = Vec::new();
+        let mut changed = Vec::new();
+        let mut pending_files = Vec::new();
+        let mut had_error = false;
+        for entry in &diag_entries {
+            if std::fs::symlink_metadata(&entry.source).is_err() {
+                continue;
+            }
+            let dest = profile_path.join(entry.dest);
+            if std::fs::symlink_metadata(&dest).is_err() {
+                pending_files.push(entry.dest.to_owned());
+                continue;
+            }
+            if entry.sync_owned.is_some() {
+                match sync_drift(entry, &dest) {
+                    Ok((a, c)) => {
+                        added.extend(a);
+                        changed.extend(c);
+                    }
+                    Err(error)
+                        if error.get_ref().and_then(|e| e.downcast_ref::<SeedError>())
+                            == Some(&SeedError::LocalPolicyRequired) => {}
+                    Err(_) => had_error = true,
+                }
+            }
+        }
+        added.sort();
+        added.dedup();
+        changed.sort();
+        changed.dedup();
+        policy_missing.sort();
+        policy_missing.dedup();
+        pending_files.sort();
+        pending_files.dedup();
+        let status = if !policy_missing.is_empty() {
+            "policy_missing"
+        } else if had_error {
+            "error"
+        } else if !added.is_empty() || !changed.is_empty() {
+            "drifted"
+        } else if !pending_files.is_empty() {
+            "pending"
+        } else {
+            "clean"
+        }
+        .to_owned();
+        SeedDriftCapability {
+            status,
+            added,
+            changed,
+            policy_missing,
+            pending_files,
+        }
+    };
+
+    Ok(ProfileCapabilities {
+        provider: provider.to_owned(),
+        id,
+        exists,
+        browser,
+        skills,
+        mcp,
+        seed,
+    })
 }
 pub fn diagnostic_entries(
     paths: &RuntimePaths,

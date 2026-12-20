@@ -1329,6 +1329,24 @@
       <p id="session-list-tabs-storage" role="status" hidden></p>
       <div id="new-session-panel" class="aac-wheel-overlay" hidden>
         <div class="new-session-form">
+          <div id="spawn-presets-bar" class="spawn-presets-bar">
+            <select id="spawn-preset-select" class="ui-input spawn-select spawn-preset-select"
+                    aria-label="Launch preset"></select>
+            <button id="spawn-preset-launch-btn" class="ui-button ui-button--primary ui-button--compact" type="button"
+                    data-i18n="spawn_preset_launch_btn" hidden>起動</button>
+            <button id="spawn-preset-save-btn" class="ui-button ui-button--secondary ui-button--compact" type="button"
+                    data-i18n="spawn_preset_save_btn">保存</button>
+            <button id="spawn-preset-delete-btn" class="ui-button ui-button--danger ui-button--compact" type="button"
+                    data-i18n="spawn_preset_delete_btn" hidden>削除</button>
+          </div>
+          <div id="spawn-preset-save-row" class="spawn-preset-save-row" hidden>
+            <input type="text" id="spawn-preset-name-input" class="ui-input spawn-input"
+                   maxlength="64" data-i18n-placeholder="spawn_preset_name_placeholder" autocomplete="off">
+            <button id="spawn-preset-save-confirm" class="ui-button ui-button--primary ui-button--compact" type="button"
+                    data-i18n="spawn_preset_save_confirm">保存</button>
+            <button id="spawn-preset-save-cancel" class="ui-button ui-button--secondary ui-button--compact" type="button"
+                    data-i18n="cancel">キャンセル</button>
+          </div>
           <div class="spawn-provider-row">
             <select id="spawn-provider" class="ui-input spawn-select spawn-provider-native" aria-hidden="true" tabindex="-1">
               <option value="claude">Claude Code</option>

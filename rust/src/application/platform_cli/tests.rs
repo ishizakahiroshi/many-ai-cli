@@ -3,6 +3,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Fake {
     events: Mutex<Vec<String>>,
+    zone_id: bool,
 }
 impl PlatformIo for Fake {
     fn make_executable(&self, path: &Path) -> io::Result<()> {
@@ -29,6 +30,9 @@ impl PlatformIo for Fake {
     }
     fn exists(&self, p: &Path) -> bool {
         p.ends_with("Many AI Hub Start.lnk")
+    }
+    fn has_zone_identifier(&self, _p: &Path) -> bool {
+        self.zone_id
     }
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         self.events
@@ -124,6 +128,39 @@ async fn setup_writes_source_commands_current_links_before_legacy_cleanup() {
             .unwrap()
             .contains("自動では消しません")
     );
+}
+#[tokio::test]
+async fn setup_notes_zone_identifier_only_when_present() {
+    let (_temp, owner, _io) = fixture();
+    let mut out = vec![];
+    owner
+        .setup_for(TargetPlatform::Windows, &mut out, &Cancellation::default())
+        .await
+        .unwrap();
+    let plain = String::from_utf8(out).unwrap();
+    assert!(!plain.contains("Zone.Identifier"));
+
+    let flagged_io = Arc::new(Fake {
+        zone_id: true,
+        ..Fake::default()
+    });
+    let flagged_owner = PlatformCli {
+        paths: owner.paths.clone(),
+        locations: owner.locations.clone(),
+        io: flagged_io,
+    };
+    let mut flagged_out = vec![];
+    flagged_owner
+        .setup_for(
+            TargetPlatform::Windows,
+            &mut flagged_out,
+            &Cancellation::default(),
+        )
+        .await
+        .unwrap();
+    let text = String::from_utf8(flagged_out).unwrap();
+    assert!(text.contains("Zone.Identifier"));
+    assert!(text.contains("unblock-windows.cmd"));
 }
 #[tokio::test]
 async fn uninstall_decline_has_no_effect_and_yes_orders_cleanup_before_purge() {

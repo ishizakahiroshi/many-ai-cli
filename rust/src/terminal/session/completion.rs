@@ -16,6 +16,8 @@ pub(super) struct CompletionState {
     // Codex task_started without a matching task_complete / turn_aborted.
     // Terminal silence is separate from the provider's turn lifecycle.
     pub(super) codex_turn_active: bool,
+    // Unanswered tool_use calls observed in structured transcript (e.g. Claude Bash/subagent/MCP).
+    pub(super) provider_open_tools: bool,
     marker_seen: bool,
     last_notify: Option<Timestamp>,
     buffer: String,
@@ -59,6 +61,7 @@ impl CompletionState {
     }
     pub(super) fn user_turn(&mut self) {
         self.confirmed_turn = self.confirmed_turn.wrapping_add(1);
+        self.provider_open_tools = false;
         self.marker_seen = false;
         self.fallback = None;
         self.codex = None;
@@ -84,11 +87,51 @@ impl SessionEngine {
         s.snapshot.activity.output_idle = s
             .last_output
             .is_none_or(|at| now.duration_since(at).unwrap_or_default() >= self.options.idle_after);
-        s.snapshot.activity.workflow_active =
-            (active || !s.snapshot.activity.output_idle) && !s.snapshot.activity.awaiting_user;
+        s.recompute_workflow_active(now);
         s.snapshot.state = s.snapshot.activity.display_state().into();
         s.restart_stall_clock(&old, now);
         let mut effects = CoreEffects::default();
+        if before != s.snapshot.activity || old != s.snapshot.state {
+            effects.0.push(CoreEffect::Broadcast(s.activity_update()));
+            effects.0.push(CoreEffect::Notify(CoreEvent::SessionState {
+                binding,
+                activity: s.snapshot.activity.clone(),
+                display_state: s.snapshot.state.clone(),
+            }));
+        }
+        Ok(state.route(effects))
+    }
+    /// Reflects unanswered tool calls from a structured transcript (e.g. Claude)
+    /// into session activity so silent long-running tools do not falsely flip
+    /// the card to `standby` (A2).
+    pub fn observe_provider_open_tools(
+        &self,
+        binding: SessionBinding,
+        active: bool,
+        now: Timestamp,
+    ) -> Result<CoreEffects, SessionError> {
+        let mut state = lock(&self.state);
+        let s = state.session(binding)?;
+        if terminal(&s.snapshot.state) {
+            return Ok(CoreEffects::default());
+        }
+        let before = s.snapshot.activity.clone();
+        let old = s.snapshot.state.clone();
+        s.completion.provider_open_tools = active;
+        s.refresh_awaiting();
+        s.snapshot.activity.output_idle = s
+            .last_output
+            .is_none_or(|at| now.duration_since(at).unwrap_or_default() >= self.options.idle_after);
+        s.recompute_workflow_active(now);
+        s.snapshot.state = s.snapshot.activity.display_state().into();
+        s.restart_stall_clock(&old, now);
+        let mut effects = CoreEffects::default();
+        if old == "running" && s.snapshot.state == "standby" {
+            match s.schedule_fallback(now) {
+                Ok(end) => effects.0.extend(end.0),
+                Err(error) => self.warn("completion fallback scheduling failed", &error),
+            }
+        }
         if before != s.snapshot.activity || old != s.snapshot.state {
             effects.0.push(CoreEffect::Broadcast(s.activity_update()));
             effects.0.push(CoreEffect::Notify(CoreEvent::SessionState {

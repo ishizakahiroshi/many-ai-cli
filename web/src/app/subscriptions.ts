@@ -44,6 +44,43 @@ export interface SubscriptionProviderEntry {
   profiles: SubscriptionProfileEntry[];
 }
 
+export interface BrowserCapability {
+  status: 'ready' | 'installing' | 'partial' | 'missing' | 'na';
+  declared: '' | 'yes' | 'no';
+  detail: string[];
+}
+
+export interface SkillsCapability {
+  status: 'ready' | 'withheld' | 'empty' | 'na';
+  linked: boolean;
+  count: number;
+  withheld: boolean;
+}
+
+export interface McpCapability {
+  supported: boolean;
+  count: number;
+  active_count: number;
+}
+
+export interface SeedDriftCapability {
+  status: 'clean' | 'drifted' | 'pending' | 'policy_missing' | 'error' | 'na';
+  added: string[];
+  changed: string[];
+  policy_missing: string[];
+  pending_files: string[];
+}
+
+export interface ProfileCapabilities {
+  provider: string;
+  id: string;
+  exists: boolean;
+  browser: BrowserCapability;
+  skills: SkillsCapability;
+  mcp: McpCapability;
+  seed: SeedDriftCapability;
+}
+
 // 2 本目の契約を足すときに 1 回だけ出す同意ゲート（localStorage で記憶）。
 // mobile-connect の同意ゲートと同じ作りにしてある。
 const LS_STACKING_CONSENT = 'ai_cli_hub_subscription_stacking_consent';
@@ -64,9 +101,12 @@ function readmeSecurityUrl(): string {
 }
 
 let cachedProviders: SubscriptionProviderEntry[] = [];
+/** プロファイルごとの読み取り専用機能マトリクス（"provider/id"）。認証情報は含まれない。 */
+let cachedCapabilities = new Map<string, ProfileCapabilities>();
 /** ログインしていないと確認できた契約（"provider/id"）。 */
 let loggedOut = new Set<string>();
 let loadPromise: Promise<SubscriptionProviderEntry[]> | null = null;
+let capabilitiesPromise: Promise<void> | null = null;
 const changeListeners = new Set<() => void>();
 
 function providerLabel(provider: string): string {
@@ -138,6 +178,112 @@ export async function loadSubscriptions(force = false): Promise<SubscriptionProv
   const result = await loadPromise;
   loadPromise = null;
   return result;
+}
+
+/** プロファイルごとの機能・設定同期状態を取り直す（読み取り専用・認証情報なし）。 */
+export async function loadCapabilities(force = false): Promise<void> {
+  if (!force && capabilitiesPromise) return capabilitiesPromise;
+  capabilitiesPromise = (async () => {
+    try {
+      const res = await subsApi('/api/subscriptions/capabilities');
+      if (!res.ok) return;
+      const data = await res.json() as {
+        providers?: { provider?: string; profiles?: ProfileCapabilities[] }[];
+      };
+      const next = new Map<string, ProfileCapabilities>();
+      for (const entry of data.providers || []) {
+        for (const cap of entry.profiles || []) {
+          if (cap?.provider && cap?.id) next.set(`${cap.provider}/${cap.id}`, cap);
+        }
+      }
+      cachedCapabilities = next;
+    } catch (_) {
+      /* 取得できないときは既存の表示を保つ */
+    }
+  })();
+  await capabilitiesPromise;
+  capabilitiesPromise = null;
+}
+
+function capPill(text: string, tone: 'ok' | 'warn' | 'muted', tooltip?: string): string {
+  const tip = tooltip ? ` data-tooltip="${escapeHtml(tooltip)}"` : '';
+  return `<span class="subs-cap-pill subs-cap-pill--${tone}"${tip}>${escapeHtml(text)}</span>`;
+}
+
+function capabilitiesRowHtml(provider: string, id: string): string {
+  const cap = cachedCapabilities.get(`${provider}/${id}`);
+  if (!cap) return '';
+  if (!cap.exists && cap.seed.status !== 'policy_missing' && cap.seed.status !== 'pending') return '';
+
+  const pills: string[] = [];
+
+  const browserStatus = cap.browser?.status || 'na';
+  if (browserStatus !== 'na') {
+    const tone = browserStatus === 'ready' ? 'ok' : (browserStatus === 'installing' ? 'muted' : 'warn');
+    const key =
+      browserStatus === 'ready' ? 'subs_cap_browser_ready' :
+      browserStatus === 'installing' ? 'subs_cap_browser_installing' :
+      browserStatus === 'partial' ? 'subs_cap_browser_partial' :
+      'subs_cap_browser_missing';
+    const detail = Array.isArray(cap.browser.detail) && cap.browser.detail.length > 0
+      ? cap.browser.detail.join(', ')
+      : browserStatus;
+    pills.push(capPill(t(key), tone, t('subs_cap_browser_tooltip', { detail })));
+  }
+
+  const skills = cap.skills;
+  if (skills && skills.status !== 'na') {
+    let text = t('subs_cap_skills_empty');
+    let tone: 'ok' | 'warn' | 'muted' = 'muted';
+    if (skills.withheld || skills.status === 'withheld') {
+      text = t('subs_cap_skills_withheld');
+      tone = 'muted';
+    } else if (skills.linked) {
+      text = t('subs_cap_skills_linked', { count: skills.count });
+      tone = 'ok';
+    } else if (skills.count > 0) {
+      text = t('subs_cap_skills_ready', { count: skills.count });
+      tone = 'ok';
+    }
+    pills.push(capPill(text, tone, t('subs_cap_skills_tooltip')));
+  }
+
+  const mcp = cap.mcp;
+  if (mcp && mcp.supported) {
+    const text = mcp.active_count !== mcp.count
+      ? t('subs_cap_mcp_active', { active: mcp.active_count, count: mcp.count })
+      : t('subs_cap_mcp_count', { count: mcp.count });
+    const tone: 'ok' | 'warn' | 'muted' = mcp.active_count > 0 ? 'ok' : 'muted';
+    pills.push(capPill(text, tone, t('subs_cap_mcp_tooltip')));
+  }
+
+  const seed = cap.seed;
+  if (seed && seed.status !== 'na') {
+    let text = t('subs_cap_seed_clean');
+    let tone: 'ok' | 'warn' | 'muted' = 'ok';
+    let items: string[] = [];
+    if (seed.status === 'policy_missing') {
+      text = t('subs_cap_seed_policy');
+      tone = 'warn';
+      items = seed.policy_missing || [];
+    } else if (seed.status === 'drifted') {
+      items = [...(seed.added || []), ...(seed.changed || [])];
+      text = t('subs_cap_seed_drifted', { count: items.length });
+      tone = 'warn';
+    } else if (seed.status === 'pending') {
+      items = seed.pending_files || [];
+      text = t('subs_cap_seed_pending', { count: items.length });
+      tone = 'muted';
+    } else if (seed.status === 'error') {
+      text = t('subs_cap_seed_error');
+      tone = 'warn';
+    }
+    const tip = items.length > 0 ? t('subs_cap_seed_tooltip', { items: items.join(', ') }) : undefined;
+    pills.push(capPill(text, tone, tip));
+  }
+
+  if (pills.length === 0) return '';
+  return `<div class="subs-caps">${pills.join('')}</div>`;
 }
 
 function setError(message: string): void {
@@ -232,7 +378,9 @@ function renderList(): void {
         testButton +
         `<button type="button" class="ui-button ui-button--secondary ui-button--compact settings-inline-btn subs-toggle">${escapeHtml(p.enabled ? t('subs_disable') : t('subs_enable'))}</button>` +
         `<button type="button" class="ui-button ui-button--danger ui-button--compact settings-inline-btn danger subs-remove">${escapeHtml(t('subs_remove'))}</button>` +
-        `</div></div>`
+        `</div>` +
+        (p.issue ? '' : capabilitiesRowHtml(entry.provider, p.id)) +
+        `</div>`
       );
     }).join('');
     const envNote = entry.env_var
@@ -308,6 +456,9 @@ async function postAndRefresh(path: string, body: unknown, btn: HTMLElement, fai
     setError('');
     applyPayload(await res.json().catch(() => ({})));
     renderList();
+    void loadCapabilities(true).then(() => {
+      if (!document.getElementById('subs-list')?.contains(document.activeElement)) renderList();
+    });
     return true;
   } catch (_) {
     showToast(t(failKey), btn);
@@ -507,6 +658,7 @@ async function copyPolicy(btn: HTMLButtonElement): Promise<void> {
     setError('');
     showToast(t('subs_policy_copied'), btn);
     await loadSubscriptions(true);
+    await loadCapabilities(true);
     renderList();
   } catch (_) {
     showToast(t('subs_policy_failed'), btn);
@@ -539,6 +691,7 @@ async function testProfile(btn: HTMLButtonElement): Promise<void> {
     }
     // plan が返った場合 Hub 側が config に書き戻すので一覧を取り直す。
     await loadSubscriptions(true);
+    await loadCapabilities(true);
     renderList();
   } catch (_) {
     if (statusEl) statusEl.textContent = t('subs_test_failed');
@@ -614,11 +767,22 @@ export function initSubscriptions(): void {
 
   // 設定パネルを開いたときに取り直す。spawn パネル側も起動時に 1 回読む。
   document.getElementById('settings-btn')?.addEventListener('click', () => {
-    void loadSubscriptions(true).then(() => { renderList(); void refreshLoginState(); });
+    void loadSubscriptions(true).then(() => {
+      renderList();
+      void refreshLoginState();
+      void loadCapabilities(true).then(() => {
+        if (!document.getElementById('subs-list')?.contains(document.activeElement)) renderList();
+      });
+    });
   });
 
   // 初回描画が i18n 辞書のロードより先に走ると、ラベルが翻訳キーのまま出る。
   // 辞書が届いた時点で 1 回描き直す。
   document.addEventListener('i18n-ready', () => renderList(), { once: true });
-  void loadSubscriptions(true).then(renderList);
+  void loadSubscriptions(true).then(() => {
+    renderList();
+    void loadCapabilities().then(() => {
+      if (!document.getElementById('subs-list')?.contains(document.activeElement)) renderList();
+    });
+  });
 }

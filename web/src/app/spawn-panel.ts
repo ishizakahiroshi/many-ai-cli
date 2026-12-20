@@ -44,6 +44,18 @@ import {
   profileChoiceValue,
   remoteAttachLaunchDetails,
 } from './remote-attach-profiles.js';
+import {
+  LAUNCH_PRESETS_CHANGED_EVENT,
+  LAUNCH_PRESETS_KEY,
+  cwdBasename,
+  launchPresetSubtitle,
+  makeLaunchPresetId,
+  parseLaunchPresets,
+  removeLaunchPreset,
+  serializeLaunchPresets,
+  upsertLaunchPreset,
+  type LaunchPreset,
+} from './spawn-prompt-memory.js';
 
 export { compareCwdByBasename, sortCwdSubdirItems, splitCwdPath } from './cwd-path.js';
 
@@ -84,6 +96,23 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   _openSpawnPanelWithImpl?.(opts);
 }
 
+// A4: 名前付き起動プリセットの 1 タップ起動。循環 import や TDZ を避けるため late-bound。
+let _launchSpawnPresetImpl: ((preset: LaunchPreset) => Promise<boolean>) | null = null;
+
+export function readSavedLaunchPresets(): LaunchPreset[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_SPAWN_KEY) || '{}');
+    return parseLaunchPresets(raw && typeof raw === 'object' ? raw[LAUNCH_PRESETS_KEY] : null);
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> {
+  if (!_launchSpawnPresetImpl) return false;
+  return _launchSpawnPresetImpl(preset);
+}
+
 // ---- 新規セッション spawn panel ----
 (function () {
   // node:test が純関数だけ import するとき document は無い。配線を走らせない。
@@ -105,6 +134,14 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   const spawnProviderNoteHelp = document.getElementById('spawn-provider-note-help');
   const spawnCliMissingNote = document.getElementById('spawn-cli-missing-note');
   const spawnBoardHandoffNote = document.getElementById('spawn-board-handoff-note');
+  const spawnPresetSelect = document.getElementById('spawn-preset-select') as HTMLSelectElement | null;
+  const spawnPresetLaunchBtn = document.getElementById('spawn-preset-launch-btn') as HTMLButtonElement | null;
+  const spawnPresetSaveBtn = document.getElementById('spawn-preset-save-btn') as HTMLButtonElement | null;
+  const spawnPresetDeleteBtn = document.getElementById('spawn-preset-delete-btn') as HTMLButtonElement | null;
+  const spawnPresetSaveRow = document.getElementById('spawn-preset-save-row') as HTMLElement | null;
+  const spawnPresetNameInput = document.getElementById('spawn-preset-name-input') as HTMLInputElement | null;
+  const spawnPresetSaveConfirm = document.getElementById('spawn-preset-save-confirm') as HTMLButtonElement | null;
+  const spawnPresetSaveCancel = document.getElementById('spawn-preset-save-cancel') as HTMLButtonElement | null;
   // 看板で任された仕事として起動する指定。別の入口でフォームを開いたとき・取り消したときは外す
   // （外さないと、関係のない次の起動がその仕事を受けてしまう）。
   let boardHandoff: BoardHandoffRef | null = null;
@@ -2342,8 +2379,262 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
     }
   };
 
-  spawnCancelBtn.addEventListener('click', () => { newSessionPanel.hidden = true; setSpawnOrchestrationMode(false); setBoardHandoff(null); });
+  spawnCancelBtn.addEventListener('click', () => { newSessionPanel.hidden = true; setSpawnOrchestrationMode(false); setBoardHandoff(null); if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true; });
   spawnLaunchBtn.addEventListener('click', spawnSession);
+
+  // ---- A4: 名前付き起動プリセット ----
+  function currentLaunchPresets(): LaunchPreset[] {
+    return parseLaunchPresets(readSpawnDefaults()[LAUNCH_PRESETS_KEY]);
+  }
+
+  function renderLaunchPresetBar(selectedId?: string): void {
+    if (!spawnPresetSelect) return;
+    const presets = currentLaunchPresets();
+    const keepId = selectedId !== undefined ? selectedId : spawnPresetSelect.value;
+    spawnPresetSelect.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = presets.length > 0
+      ? t('spawn_preset_choose')
+      : t('spawn_preset_empty');
+    spawnPresetSelect.appendChild(placeholder);
+    for (const preset of presets) {
+      const opt = document.createElement('option');
+      opt.value = preset.id;
+      const sub = launchPresetSubtitle(preset);
+      opt.textContent = sub ? `${preset.name} (${sub})` : preset.name;
+      spawnPresetSelect.appendChild(opt);
+    }
+    const valid = presets.some((p) => p.id === keepId);
+    spawnPresetSelect.value = valid ? keepId : '';
+    const hasSelection = !!spawnPresetSelect.value;
+    if (spawnPresetLaunchBtn) spawnPresetLaunchBtn.hidden = !hasSelection;
+    if (spawnPresetDeleteBtn) spawnPresetDeleteBtn.hidden = !hasSelection;
+  }
+
+  function applyPresetToForm(preset: LaunchPreset): boolean {
+    const providerSelect = spawnProviderEl as HTMLSelectElement;
+    const hasProvider = Array.from(providerSelect.options).some(
+      (opt) => opt.value === preset.provider && !opt.disabled,
+    );
+    if (!hasProvider) {
+      showToast(t('spawn_preset_provider_unavailable', { provider: preset.provider }));
+      return false;
+    }
+    setBoardHandoff(null);
+    setSpawnOrchestrationMode(false);
+    providerSelect.value = preset.provider;
+    syncSpawnProviderFields(preset.provider);
+    updateSpawnProviderIcon();
+
+    spawnCwdInput.value = preset.cwd;
+    const labelEl = document.getElementById('spawn-label') as HTMLInputElement | null;
+    if (labelEl) labelEl.value = preset.label || '';
+    setSpawnModelValue(preset.model || '');
+    codexModelSelection = null;
+    claudeModelSelection = null;
+
+    if (spawnSubscriptionSelect && !spawnSubscriptionRow?.hidden) {
+      const subWanted = preset.subscription_profile_id || '';
+      const hasSub = Array.from(spawnSubscriptionSelect.options).some((opt) => opt.value === subWanted);
+      spawnSubscriptionSelect.value = hasSub ? subWanted : '';
+    }
+    if (spawnEffortSelect && !spawnEffortRow?.hidden) {
+      const effortWanted = preset.effort || '';
+      const hasEffort = Array.from(spawnEffortSelect.options).some((opt) => opt.value === effortWanted);
+      spawnEffortSelect.value = hasEffort ? effortWanted : '';
+    }
+    if (spawnPermissionMode && preset.permission_mode) {
+      const hasPerm = Array.from(spawnPermissionMode.options).some((opt) => opt.value === preset.permission_mode);
+      if (hasPerm) spawnPermissionMode.value = preset.permission_mode;
+    }
+    if (spawnOpenCodeFullAllow && spawnOpenCodeOpts && !spawnOpenCodeOpts.hidden) {
+      spawnOpenCodeFullAllow.checked = preset.permission_mode === 'bypassPermissions';
+    }
+    const sandboxEl = document.getElementById('spawn-sandbox') as HTMLSelectElement | null;
+    if (sandboxEl && preset.sandbox) {
+      const hasSb = Array.from(sandboxEl.options).some((opt) => opt.value === preset.sandbox);
+      if (hasSb) sandboxEl.value = preset.sandbox;
+    }
+    const askEl = document.getElementById('spawn-ask-approval') as HTMLSelectElement | null;
+    if (askEl && preset.ask_for_approval) {
+      const hasAsk = Array.from(askEl.options).some((opt) => opt.value === preset.ask_for_approval);
+      if (hasAsk) askEl.value = preset.ask_for_approval;
+    }
+    if (spawnIsolateWorktree && typeof preset.isolate_worktree === 'boolean') {
+      spawnIsolateWorktree.checked = preset.isolate_worktree;
+    }
+    if (spawnDelegation && typeof preset.delegation === 'boolean') {
+      spawnDelegation.checked = preset.delegation;
+    }
+    if (spawnInitialPrompt) {
+      spawnInitialPrompt.value = preset.initial_prompt || '';
+      promptFromCaller = !!preset.initial_prompt;
+      spawnInitialPrompt.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (spawnRemoteAttachSelect && !spawnRemoteAttachRow?.hidden && preset.remote_attach_choice) {
+      const hasChoice = Array.from(spawnRemoteAttachSelect.options).some((opt) => opt.value === preset.remote_attach_choice);
+      if (hasChoice) spawnRemoteAttachSelect.value = preset.remote_attach_choice;
+    }
+    refreshCwdInputStatus();
+    updateSpawnLaunchButton();
+    return true;
+  }
+
+  function collectFormAsPreset(name: string): LaunchPreset | null {
+    const providerSelect = spawnProviderEl as HTMLSelectElement;
+    const provider = providerSelect.value;
+    const cwd = spawnCwdInput.value.trim();
+    if (!provider || !cwd) return null;
+    const existing = currentLaunchPresets();
+    const selectedId = spawnPresetSelect?.value || '';
+    const selectedPreset = existing.find((p) => p.id === selectedId);
+    const id = selectedPreset && selectedPreset.name.toLowerCase() === name.trim().toLowerCase()
+      ? selectedPreset.id
+      : makeLaunchPresetId(name, existing.map((p) => p.id));
+    const preset: LaunchPreset = { id, name: name.trim(), provider, cwd };
+    const labelVal = (document.getElementById('spawn-label') as HTMLInputElement | null)?.value.trim() || '';
+    if (labelVal) preset.label = labelVal;
+    const modelVal = spawnModelInput.value.trim();
+    if (modelVal) preset.model = modelVal;
+    const subVal = selectedSubscriptionID();
+    if (subVal) preset.subscription_profile_id = subVal;
+    const effortVal = selectedEffort();
+    if (effortVal) preset.effort = effortVal;
+    if (spawnOpenCodeOpts && !spawnOpenCodeOpts.hidden && spawnOpenCodeFullAllow) {
+      preset.permission_mode = spawnOpenCodeFullAllow.checked ? 'bypassPermissions' : 'default';
+    } else if (spawnPermissionOpts && !spawnPermissionOpts.hidden && spawnPermissionMode?.value) {
+      preset.permission_mode = spawnPermissionMode.value;
+    }
+    const sandboxEl = document.getElementById('spawn-sandbox') as HTMLSelectElement | null;
+    if (sandboxEl && !sandboxEl.closest('[hidden]') && sandboxEl.value) {
+      preset.sandbox = sandboxEl.value;
+    }
+    const askEl = document.getElementById('spawn-ask-approval') as HTMLSelectElement | null;
+    if (askEl && !askEl.closest('[hidden]') && askEl.value) {
+      preset.ask_for_approval = askEl.value;
+    }
+    if (spawnIsolateWorktree && !spawnIsolateWorktree.closest('[hidden]')) {
+      preset.isolate_worktree = !!spawnIsolateWorktree.checked;
+    }
+    if (spawnDelegation && !spawnDelegation.closest('[hidden]')) {
+      preset.delegation = !!spawnDelegation.checked;
+    }
+    const promptVal = spawnInitialPrompt?.value.trim() || '';
+    if (promptVal) preset.initial_prompt = promptVal;
+    if (spawnRemoteAttachRow && !spawnRemoteAttachRow.hidden && spawnRemoteAttachSelect?.value) {
+      preset.remote_attach_choice = normalizeLaunchChoice(spawnRemoteAttachSelect.value);
+    }
+    return preset;
+  }
+
+  async function persistLaunchPresets(next: LaunchPreset[], selectId = ''): Promise<void> {
+    const merged: Record<string, unknown> = {
+      ...readSpawnDefaults(),
+      [LAUNCH_PRESETS_KEY]: serializeLaunchPresets(next),
+    };
+    await saveSpawnSettings(merged as Record<string, string>);
+    renderLaunchPresetBar(selectId);
+    document.dispatchEvent(new Event(LAUNCH_PRESETS_CHANGED_EVENT));
+  }
+
+  _launchSpawnPresetImpl = async (preset: LaunchPreset): Promise<boolean> => {
+    if (!applyPresetToForm(preset)) return false;
+    // /api/path-exists は { paths: [...] } -> { results: { [path]: bool } } を返すため、
+    // 既存の checkPathsExist を通して最新の実在確認を行う（キャッシュの古い値は消してから照合）。
+    pathExistsCache.delete(preset.cwd);
+    await checkPathsExist([preset.cwd]);
+    if (isPathMissing(preset.cwd)) {
+      showToast(t('spawn_preset_cwd_missing', { cwd: preset.cwd }));
+      return false;
+    }
+    await spawnSession();
+    return true;
+  };
+
+  spawnPresetSelect?.addEventListener('change', () => {
+    const id = spawnPresetSelect.value;
+    if (spawnPresetLaunchBtn) spawnPresetLaunchBtn.hidden = !id;
+    if (spawnPresetDeleteBtn) spawnPresetDeleteBtn.hidden = !id;
+    if (!id) return;
+    const preset = currentLaunchPresets().find((p) => p.id === id);
+    if (preset) applyPresetToForm(preset);
+  });
+
+  spawnPresetLaunchBtn?.addEventListener('click', () => {
+    const id = spawnPresetSelect?.value || '';
+    const preset = currentLaunchPresets().find((p) => p.id === id);
+    if (preset) void _launchSpawnPresetImpl?.(preset);
+  });
+
+  spawnPresetSaveBtn?.addEventListener('click', () => {
+    if (!spawnPresetSaveRow || !spawnPresetNameInput) return;
+    const cwd = spawnCwdInput.value.trim();
+    if (!cwd) {
+      showToast(t('spawn_preset_cwd_required'));
+      spawnCwdInput.focus();
+      return;
+    }
+    const selected = currentLaunchPresets().find((p) => p.id === spawnPresetSelect?.value);
+    const providerLabel = (spawnProviderEl as HTMLSelectElement).selectedOptions?.[0]?.textContent || spawnProviderEl.value;
+    spawnPresetNameInput.value = selected ? selected.name : `${providerLabel} · ${cwdBasename(cwd)}`;
+    spawnPresetSaveRow.hidden = false;
+    spawnPresetNameInput.focus();
+    spawnPresetNameInput.select();
+  });
+
+  spawnPresetSaveCancel?.addEventListener('click', () => {
+    if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
+  });
+
+  const confirmSavePreset = async (): Promise<void> => {
+    const name = spawnPresetNameInput?.value.trim() || '';
+    if (!name) {
+      showToast(t('spawn_preset_name_required'));
+      spawnPresetNameInput?.focus();
+      return;
+    }
+    const preset = collectFormAsPreset(name);
+    if (!preset) {
+      showToast(t('spawn_preset_cwd_required'));
+      return;
+    }
+    const next = upsertLaunchPreset(currentLaunchPresets(), preset);
+    const saved = next.find((p) => p.name.toLowerCase() === preset.name.toLowerCase()) || preset;
+    await persistLaunchPresets(next, saved.id);
+    if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
+    showToast(t('spawn_preset_saved', { name: saved.name }));
+  };
+
+  spawnPresetSaveConfirm?.addEventListener('click', () => { void confirmSavePreset(); });
+  spawnPresetNameInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void confirmSavePreset();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
+    }
+  });
+
+  spawnPresetDeleteBtn?.addEventListener('click', async () => {
+    const id = spawnPresetSelect?.value || '';
+    const preset = currentLaunchPresets().find((p) => p.id === id);
+    if (!preset) return;
+    const ok = await appConfirm({
+      action: 'delete',
+      message: t('spawn_preset_delete_confirm', { name: preset.name }),
+      kind: 'danger',
+    });
+    if (!ok) return;
+    const next = removeLaunchPreset(currentLaunchPresets(), preset.id);
+    await persistLaunchPresets(next, '');
+    showToast(t('spawn_preset_deleted', { name: preset.name }));
+  });
+
+  document.addEventListener('user-prefs-mirrored', () => renderLaunchPresetBar());
+  document.addEventListener('i18n-ready', () => renderLaunchPresetBar());
+  renderLaunchPresetBar();
   // Web folder browser — used when the OS native picker is unavailable
   // (headless Linux / remote Hub with no zenity|kdialog) or when env_kind is
   // remote (native dialogs would open on the server, not the user's browser).

@@ -47,6 +47,10 @@ pub trait PlatformIo: Send + Sync {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     fn make_executable(&self, path: &Path) -> io::Result<()>;
     fn exists(&self, path: &Path) -> bool;
+    /// Read-only check for Windows Mark-of-the-Web (`Zone.Identifier` ADS).
+    fn has_zone_identifier(&self, _path: &Path) -> bool {
+        false
+    }
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn remove_data(&self, path: &Path) -> io::Result<bool>;
     fn shortcut<'a>(
@@ -128,6 +132,13 @@ impl PlatformCli {
             "Many AI CLI setup\n\n[OK] executable: {}",
             self.locations.executable.display()
         )?;
+        if self.io.has_zone_identifier(&self.locations.executable) {
+            writeln!(
+                out,
+                "[NOTE] Windows Mark-of-the-Web (Zone.Identifier) is set on this executable.\n       Run unblock-windows.cmd from the extracted zip folder, or run in PowerShell:\n         Unblock-File -LiteralPath \"{}\"",
+                self.locations.executable.display()
+            )?;
+        }
         self.io.prepare_directory(&self.locations.config)?;
         writeln!(
             out,
@@ -202,7 +213,7 @@ impl PlatformCli {
         }
         writeln!(
             out,
-            "\nNext:\n  Double-click \"MANY-AI-CLI\" on the desktop to start or reuse the Hub and open the browser.\n  Sign-in places a small window on the taskbar and does not open the browser.\n  Closing that window minimizes it. The Hub keeps running.\n  Stop the Hub with the window's Stop button.\n  To replace the executable without stopping the Hub, end that window's process in Task Manager.\n  To stop sign-in startup, delete \"MANY-AI-CLI\" from the Startup folder\n  (or turn it off in Task Manager > Startup apps)."
+            "\nNext:\n  Double-click \"MANY-AI-CLI\" on the desktop to start or reuse the Hub and open the browser.\n  Sign-in places a small window on the taskbar and does not open the browser.\n  Use Minimize (-) to keep the Hub running. Exit or x ends all AI sessions, stops the Hub, and closes the app.\n  To stop only the Hub for maintenance, run \"many-ai-cli stop\" from another terminal.\n  To stop sign-in startup, delete \"MANY-AI-CLI\" from the Startup folder\n  (or turn it off in Task Manager > Startup apps)."
         )?;
         if failed {
             Err(io::Error::other("some shortcuts failed to create"))
@@ -216,6 +227,13 @@ impl PlatformCli {
             "Many AI CLI setup\n\n[OK] executable: {}",
             self.locations.executable.display()
         )?;
+        if self.io.has_zone_identifier(&self.locations.executable) {
+            writeln!(
+                out,
+                "[NOTE] Windows Mark-of-the-Web (Zone.Identifier) is set on this executable.\n       Run unblock-windows.cmd from the extracted zip folder, or run in PowerShell:\n         Unblock-File -LiteralPath \"{}\"",
+                self.locations.executable.display()
+            )?;
+        }
         self.io.prepare_directory(&self.locations.config)?;
         writeln!(
             out,

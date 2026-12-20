@@ -982,3 +982,96 @@ async fn single_prompt_still_opens_once_the_screen_settles() {
         );
     }
 }
+
+/// Splitting a single native prompt across two chunks separated by < SETTLED
+/// must not open prematurely on the partial first chunk; it opens once settled.
+#[tokio::test]
+async fn mid_prompt_chunk_split_opens_once_after_final_chunk_settles() {
+    let (_root, core) = fixture_with(redraw_options());
+    let b = register_as(&core, 2212, "command-code", false).await;
+    let part1 =
+        b"Tool Permission\r\nCommand Code needs to run powershell.\r\n\r\n\xe2\x9d\xaf 1. Yes\r\n";
+    let part2 = b"  2. No, tell Command Code what to do differently\r\n\r\nenter select\r\n";
+    let t0 = now();
+    let early1 = opened_questions(&out_at(&core, b, part1, t0));
+    assert!(early1.is_empty(), "opened before settle: {early1:?}");
+    let t1 = t0 + Duration::from_millis(50);
+    let early2 = opened_questions(&out_at(&core, b, part2, t1));
+    assert!(
+        early2.is_empty(),
+        "opened before settle on chunk 2: {early2:?}"
+    );
+    let settled = opened_questions(&core.evaluate_idle(t1 + SETTLED));
+    assert_eq!(settled.len(), 1);
+    assert!(awaiting(&core, b));
+}
+
+/// A single transient repaint miss must not close an open native approval;
+/// two consecutive settled misses close it as vanished.
+#[tokio::test]
+async fn native_prompt_survives_one_transient_clear_and_closes_after_two() {
+    let (_root, core) = fixture_with(redraw_options());
+    let b = register_as(&core, 2213, "command-code", false).await;
+    let prompt = b"Tool Permission\r\nCommand Code needs to run read_file.\r\n\xe2\x9d\xaf 1. Yes\r\n  2. No\r\nenter select\r\n";
+    let t0 = now();
+    let _ = out_at(&core, b, prompt, t0);
+    let _ = core.evaluate_idle(t0 + SETTLED);
+    assert!(awaiting(&core, b));
+
+    // Clear #1: transient repaint clears the screen once -> record stays open.
+    let t1 = t0 + SETTLED + Duration::from_secs(1);
+    let _ = out_at(&core, b, b"\x1b[2J\x1b[HWorking...\r\n", t1);
+    let _ = core.evaluate_idle(t1 + SETTLED);
+    assert!(
+        awaiting(&core, b),
+        "first settled miss must not vanish the record"
+    );
+
+    // Clear #2: still gone on the second settled scan -> closes as vanished.
+    let t2 = t1 + SETTLED + Duration::from_secs(1);
+    let _ = out_at(&core, b, b"Still working...\r\n", t2);
+    let _ = core.evaluate_idle(t2 + SETTLED);
+    assert!(
+        !awaiting(&core, b),
+        "second settled miss must close the record"
+    );
+}
+
+/// Multi-provider smoke across settled VT screens (B5).
+#[tokio::test]
+async fn settled_vt_prompts_open_across_providers() {
+    let cases: &[(&str, &[u8])] = &[
+        (
+            "codex",
+            b"Would you like to run?\r\nApprove (y)\r\nDeny (n)\r\n",
+        ),
+        (
+            "copilot",
+            b"Requires confirmation\r\nAllow (y)\r\nDeny (n)\r\n",
+        ),
+        (
+            "cursor-agent",
+            b"Run this command?\r\n- Run once (y)\r\n- Skip (esc or n)\r\n",
+        ),
+        (
+            "opencode",
+            b"Permission required\r\nAllow once  Always allow  Reject\r\nenter confirm\r\n",
+        ),
+        (
+            "grok",
+            b"Approval\r\n1 (\xe2\x80\xa2) Yes, proceed\r\n2 (\xe2\x97\x8b) No, reject\r\n",
+        ),
+        (
+            "command-code",
+            b"Tool Permission\r\n\xe2\x9d\xaf 1. Yes\r\n  2. No\r\nenter select\r\n",
+        ),
+    ];
+    for (idx, (provider, bytes)) in cases.iter().enumerate() {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, 2220 + idx as i64, provider, false).await;
+        let _ = out_at(&core, b, bytes, now());
+        let opened = opened_questions(&core.evaluate_idle(now() + SETTLED));
+        assert_eq!(opened.len(), 1, "provider {provider} did not open once");
+        assert!(awaiting(&core, b), "provider {provider} not awaiting");
+    }
+}

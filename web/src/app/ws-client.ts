@@ -594,6 +594,23 @@ function _openWs() {
     return;
   }
 
+  if (m.type === 'session_notice') {
+    const sid = Number(m.session_id || 0);
+    const reasonKey = m.reason ? `session_notice_${String(m.reason)}` : '';
+    const translated = reasonKey ? t(reasonKey) : '';
+    const detail = String(m.text || '').trim();
+    const label = (translated && translated !== reasonKey) ? translated : (detail || t('card_notice_held_badge'));
+    const full = sid > 0 ? `#${sid} ${label}` : label;
+    if (sid > 0 && sessions.has(sid)) {
+      const entry = sessions.get(sid);
+      entry.last_notice = detail ? `${label}: ${detail}` : label;
+      entry.last_notice_reason = String(m.reason || '');
+      renderSessionList();
+    }
+    showToast(full);
+    return;
+  }
+
   if (m.type === 'auto_approval_applied') {
     const command = String(m.approval_summary?.command || '').trim();
     if (m.text === APPROVE_ALL_RULE_ID) {
@@ -775,6 +792,8 @@ function _openWs() {
 	  }
 	}
     if (m.shell)           cur.shell           = m.shell;
+    const prevState = cur.state;
+    const prevAwaiting = !!cur.awaiting_approval;
     if (m.state) {
       // 子 plan (plan_ux-notify-palette-review_c1_notify.md): running → standby
       // （作業終了）を検知して通知する。isNew（新規登録）のセッションは直前の状態を
@@ -837,7 +856,22 @@ function _openWs() {
     if (m.orchestration_id !== undefined) cur.orchestration_id = m.orchestration_id;
 	if (m.board_path !== undefined) cur.board_path = m.board_path;
 	if (m.worktree_branch !== undefined) cur.worktree_branch = m.worktree_branch;
-	if (m.board_notify_pending !== undefined) cur.board_notify_pending = m.board_notify_pending;
+	if (m.board_notify_pending !== undefined) {
+		cur.board_notify_pending = m.board_notify_pending;
+	}
+	if (cur.last_notice) {
+		const terminal = cur.state === 'completed' || cur.state === 'error' || cur.state === 'disconnected' || cur.state === 'done' || cur.state === 'timeout' || cur.state === 'dismissed';
+		const isStartFailure = cur.last_notice_reason === 'child_start_input_failed';
+		const clearStartFailure = isStartFailure && prevState === 'running' && cur.state === 'standby';
+		const clearHeldNotice = !isStartFailure
+			&& !cur.awaiting_approval
+			&& !cur.board_notify_pending
+			&& (prevAwaiting || m.board_notify_pending === false || cur.state === 'standby');
+		if (terminal || clearStartFailure || clearHeldNotice) {
+			cur.last_notice = '';
+			cur.last_notice_reason = '';
+		}
+	}
 	if (m.relays !== undefined) cur.relays = m.relays;
 	if (m.cross_session_messages !== undefined) cur.cross_session_messages = m.cross_session_messages;
     // subscription profile は Go 側 proto の短い名前（subscription_id / _name）で届き、

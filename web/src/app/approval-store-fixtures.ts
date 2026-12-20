@@ -457,3 +457,44 @@ test('forgetting a session drops its fold, and the number of folds is capped', (
   assert.equal(storage.stored().length, 199);
   _setApprovalFoldStorageForTest(null);
 });
+
+test('approvalViewForRecord preserves send_text and order for arrow-send, button, bracket-key, and shortcut prompts (B5)', () => {
+  const arrowView = approvalViewForRecord({
+    candidate_key: 'cc-edit',
+    source_epoch: 1,
+    origin: 'native',
+    kind: 'native',
+    question: 'Do you want to make this edit to README.md?',
+    options: [
+      { num: 1, label: 'Yes', send_text: '\r', is_current: true, preserve_order: true },
+      { num: 2, label: 'Yes, allow all edits', send_text: '\x1b[B\r', preserve_order: true },
+      { num: 3, label: 'No, tell Command Code what to do differently', send_text: '\x1b[B\x1b[B\r', preserve_order: true },
+    ],
+  });
+  assert.equal(arrowView.kind, 'options');
+  assert.equal(arrowView.options?.length, 3);
+  assert.equal(arrowView.options?.[0]?._sendText, '\r');
+  assert.equal(arrowView.options?.[0]?.isCurrent, true);
+  assert.equal(arrowView.options?.[0]?.preserveOrder, true);
+  assert.equal(arrowView.options?.[1]?._sendText, '\x1b[B\r');
+  assert.equal(arrowView.options?.[2]?._sendText, '\x1b[B\x1b[B\r');
+
+  const cursorView = approvalViewForRecord({
+    candidate_key: 'cursor-cmd',
+    source_epoch: 1,
+    origin: 'native',
+    kind: 'native',
+    question: 'Run this command?',
+    options: [
+      { num: 1, label: 'Run once (y)', send_text: 'y', is_current: true },
+      { num: 2, label: 'Allowlist (tab)', send_text: '\t' },
+      { num: 3, label: 'Auto-run everything (shift+tab)', send_text: '\x1b[Z' },
+      { num: 4, label: 'Skip (esc or n)', send_text: '\x1b' },
+    ],
+  });
+  assert.equal(cursorView.kind, 'options');
+  assert.deepEqual(
+    cursorView.options?.map((o: any) => o._sendText),
+    ['y', '\t', '\x1b[Z', '\x1b'],
+  );
+});

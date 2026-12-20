@@ -2577,6 +2577,28 @@ inputEl.addEventListener('blur', (e) => {
     location.reload();
   };
 
+  // A3: 記録済みの AI CLI 互換性不一致があれば初回ロードで 1 回だけ知らせる（プロセス起動なし）。
+  (async () => {
+    try {
+      const res = await apiFetch('/api/cli-compatibility');
+      if (!res.ok) return;
+      const data = await res.json();
+      const bad = Array.isArray(data?.results)
+        ? data.results.filter((r: { status?: string }) => r && r.status === 'incompatible')
+        : [];
+      if (bad.length > 0) {
+        const names = bad
+          .map((r: { provider?: string }) => {
+            const id = String(r.provider || '');
+            return id ? providerLongLabel(id) : '';
+          })
+          .filter(Boolean)
+          .join(', ');
+        showToast(t('cli_compatibility_startup_toast', { providers: names }));
+      }
+    } catch (_) { /* ignore */ }
+  })();
+
   // 新バージョン移行時、初回ロードで一度だけ案内を出す。チェックボックスで
   // 「ログ・履歴を削除 / 添付を削除 / 今後ログを記録する」を複数選択 → 実行。
   // サーバ側が「未通知 & セッションログ無効 & 旧ログあり」と判定したときだけ表示し、

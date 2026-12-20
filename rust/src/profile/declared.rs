@@ -501,6 +501,113 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     out
 }
 
+/// Lists built-in provider fields that `desired` attempts to change away from
+/// both the distributed `baseline` and the shipped resolved declaration.
+/// Built-ins keep these fields fixed in `resolve()`, so saving overrides for
+/// them would otherwise silently have no effect (A1 / #6).
+pub fn builtin_locked_override_fields(
+    desired: &Definition,
+    baseline: &Definition,
+) -> Vec<&'static str> {
+    let resolved_shipped = resolve(baseline, builtin_declarations().get(&baseline.id));
+    let mut locked = Vec::new();
+
+    if desired.connection != baseline.connection
+        && desired.connection != resolved_shipped.connection
+    {
+        locked.push("connection");
+    }
+    if desired.human_only != baseline.human_only
+        && desired.human_only != resolved_shipped.human_only
+    {
+        locked.push("human_only");
+    }
+    if desired.permissions != baseline.permissions
+        && desired.permissions != resolved_shipped.permissions
+    {
+        locked.push("permissions");
+    }
+    let desired_perm_args = desired
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    let base_perm_args = baseline
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    let shipped_perm_args = resolved_shipped
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    if desired_perm_args != base_perm_args && desired_perm_args != shipped_perm_args {
+        locked.push("launch.permission_args");
+    }
+    if desired.approval != baseline.approval && desired.approval != resolved_shipped.approval {
+        locked.push("approval");
+    }
+    if desired.instructions != baseline.instructions
+        && desired.instructions != resolved_shipped.instructions
+    {
+        locked.push("instructions");
+    }
+    if desired.version_variants != baseline.version_variants
+        && desired.version_variants != resolved_shipped.version_variants
+    {
+        locked.push("version_variants");
+    }
+    let d_models = desired.models.as_ref();
+    let b_models = baseline.models.as_ref();
+    let s_models = resolved_shipped.models.as_ref();
+    if d_models.and_then(|m| m.list.as_ref()) != b_models.and_then(|m| m.list.as_ref())
+        && d_models.and_then(|m| m.list.as_ref()) != s_models.and_then(|m| m.list.as_ref())
+    {
+        locked.push("models.list");
+    }
+    let d_items = d_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    let b_items = b_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    let s_items = s_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    if d_items != b_items && d_items != s_items {
+        locked.push("models.items");
+    }
+    let d_allow = d_models.is_some_and(|m| m.allow_custom);
+    let b_allow = b_models.is_some_and(|m| m.allow_custom);
+    let s_allow = s_models.is_some_and(|m| m.allow_custom);
+    if d_allow != b_allow && d_allow != s_allow {
+        locked.push("models.allow_custom");
+    }
+    let d_cfg_env = desired
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    let b_cfg_env = baseline
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    let s_cfg_env = resolved_shipped
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    if !d_cfg_env.is_empty() && d_cfg_env != b_cfg_env && d_cfg_env != s_cfg_env {
+        locked.push("launch.config_dir_env");
+    }
+    let d_headless = desired.launch.as_ref().and_then(|l| l.headless.as_ref());
+    let b_headless = baseline.launch.as_ref().and_then(|l| l.headless.as_ref());
+    let s_headless = resolved_shipped
+        .launch
+        .as_ref()
+        .and_then(|l| l.headless.as_ref());
+    if d_headless != b_headless && d_headless != s_headless {
+        locked.push("launch.headless");
+    }
+    locked
+}
+
 /// Whether a definition is reached over ACP (`connection: acp`). Such a
 /// provider is never started as a terminal session.
 pub fn connects_over_acp(def: &Definition) -> bool {

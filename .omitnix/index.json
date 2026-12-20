@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "048e1bd9b2cc7b2ce160ea737a6b88b5561ead82",
+    "commit": "61f6dc748a291901aea129ddbdc47f3a0cc35667",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2211,
-    "analyzed": 1745,
+    "discovered": 2214,
+    "analyzed": 1748,
     "unresolved": 18,
     "unknown": 0,
     "unclaimed": 448,
@@ -22857,6 +22857,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/cli_compatibility.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Non-interactive, zero-cost AI CLI update compatibility self-check (A3)."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/application/cli_updates.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -36085,7 +36114,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Read-only seed metadata and key-name drift. Never returns credential values."
+          "value": "Read-only seed metadata, profile capability inspection, and key-name drift."
         },
         "authentication": {
           "state": "not_configured"
@@ -39404,6 +39433,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/tests/approval_provider_fixtures.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Provider-by-provider approval prompt fixture matrix (B5)."
         },
         "authentication": {
           "state": "not_configured"
@@ -53936,6 +53994,36 @@
     },
     {
       "path": "web/tests/input-icon-position.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/launch-presets.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

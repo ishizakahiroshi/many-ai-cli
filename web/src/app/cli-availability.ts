@@ -363,3 +363,51 @@ export function cliUpdateFailureDetail(status: CliUpdateProviderStatus, displayN
       return null;
   }
 }
+
+// ---- A3: AI CLI 更新時の非対話・無課金互換性チェック結果 ----
+
+export interface CliMissingFlag {
+  flag: string;
+  source: string;
+  subcommand?: string;
+}
+
+export interface CliCompatibilityRecord {
+  provider: string;
+  executable?: string;
+  version_line?: string;
+  previous_version_line?: string;
+  version_changed?: boolean;
+  executable_modified_at?: string;
+  checked_at?: string;
+  status: string;
+  missing_flags?: CliMissingFlag[];
+  missing_paths?: string[];
+  help_error?: string;
+}
+
+export function cliCompatibilityWarning(
+  record: CliCompatibilityRecord | null | undefined,
+  displayName: string,
+): I18nMessage | null {
+  if (!record || record.status !== 'incompatible') return null;
+  const parts: string[] = [];
+  const flags = Array.isArray(record.missing_flags) ? record.missing_flags : [];
+  if (flags.length > 0) {
+    const names = flags.map((f) => (f.subcommand ? `${f.subcommand} ${f.flag}` : f.flag));
+    parts.push(names.join(', '));
+  }
+  const paths = Array.isArray(record.missing_paths) ? record.missing_paths : [];
+  if (paths.length > 0) {
+    parts.push(paths.join('; '));
+  }
+  if (parts.length === 0) return null;
+  const version = (record.version_changed && record.previous_version_line && record.version_line)
+    ? `${record.previous_version_line} → ${record.version_line}`
+    : (record.version_line || '');
+  return {
+    key: 'cli_compatibility_incompatible_detail',
+    fallback: '{name} ({version}) の更新で引数またはパスが合わなくなっています: {detail}',
+    vars: { name: displayName, version: version || '—', detail: parts.join(' / ') },
+  };
+}

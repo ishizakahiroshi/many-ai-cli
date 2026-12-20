@@ -303,6 +303,8 @@ impl ApprovalActions for SessionEngine {
             .consume(&action.binding, &action.selected_text, now)?;
         s.approval_reservation = None;
         s.refresh_awaiting();
+        s.recompute_workflow_active(now);
+        s.snapshot.activity.normalize();
         if !terminal(&s.snapshot.state) {
             let previous = s.snapshot.state.clone();
             s.snapshot.state = s.snapshot.activity.display_state().into();

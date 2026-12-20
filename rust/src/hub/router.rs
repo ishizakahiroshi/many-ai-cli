@@ -36,6 +36,7 @@ pub struct ServiceRouter {
     sessions: Option<SessionRoutes>,
     providers: Option<ProviderRoutes>,
     cli_versions: Option<Arc<super::cli_version::CliVersionHttp>>,
+    cli_compatibility: Option<Arc<crate::application::cli_compatibility::CliCompatibilityService>>,
     models: Option<Arc<crate::application::main_program::model_catalog::ModelsCatalog>>,
     host: Option<Arc<super::host_routes::HostHttp>>,
     servers: Option<Arc<super::server_routes::ServerHttp>>,
@@ -307,6 +308,7 @@ impl ServiceRouter {
             sessions: None,
             providers: None,
             cli_versions: None,
+            cli_compatibility: None,
             models: None,
             host: None,
             servers: None,
@@ -501,6 +503,13 @@ impl ServiceRouter {
     }
     pub fn with_cli_updates(mut self, owner: Arc<super::update_routes::UpdateHttp>) -> Self {
         self.updates = Some(owner);
+        self
+    }
+    pub fn with_cli_compatibility(
+        mut self,
+        owner: Arc<crate::application::cli_compatibility::CliCompatibilityService>,
+    ) -> Self {
+        self.cli_compatibility = Some(owner);
         self
     }
     pub fn with_runtime_observations(
@@ -1036,6 +1045,29 @@ impl ServiceRouter {
                 ),
             });
         }
+        if request.path == crate::application::cli_compatibility::PATH {
+            let (Some(compat), Some(versions)) = (&self.cli_compatibility, &self.cli_versions)
+            else {
+                return Dispatch::response(Response::error(
+                    503,
+                    "cli_compatibility_unavailable",
+                    "CLI compatibility service is not initialized",
+                ));
+            };
+            let registry = self
+                .providers
+                .as_ref()
+                .and_then(|providers| providers.store.snapshot().ok());
+            return Dispatch::response(
+                compat
+                    .handle_authenticated(
+                        request,
+                        registry.as_ref().map(|snapshot| snapshot.registry.as_ref()),
+                        versions,
+                    )
+                    .await,
+            );
+        }
         if request.path == super::cli_version::PATH {
             let Some(versions) = &self.cli_versions else {
                 return Dispatch::response(Response::error(
@@ -1289,6 +1321,7 @@ impl ServiceRouter {
             sessions: None,
             providers: None,
             cli_versions: None,
+            cli_compatibility: None,
             models: None,
             host: None,
             servers: None,
@@ -1896,6 +1929,7 @@ pub(crate) fn needs_owned_request(path: &str) -> bool {
         || super::mobile_routes::methods(path).is_some()
         || path == "/api/kill-all"
         || path == super::cli_version::PATH
+        || path == crate::application::cli_compatibility::PATH
         || path == "/api/models"
         || super::host_routes::methods(path).is_some()
         || super::server_routes::methods(path).is_some()
@@ -2025,6 +2059,7 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
             super::handoff_routes::methods(p)
         }
         super::cli_version::PATH => &["GET", "POST"],
+        crate::application::cli_compatibility::PATH => &["GET", "POST"],
         "/api/models" => &["GET", "POST"],
         "/api/spawn" => &["POST"],
         "/api/spawn-grid" => &["POST"],

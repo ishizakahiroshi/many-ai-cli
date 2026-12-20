@@ -120,6 +120,41 @@ impl Diagnostics {
         checks.extend(self.command_code(cancel).await);
         checks.extend(supplemental::subscriptions(self, &cfg, cancel).await);
         checks.extend(supplemental::custom(self, &cfg));
+        for incompat in
+            crate::application::cli_compatibility::persisted_incompatibilities(&self.deps.paths)
+        {
+            let mut details = Vec::new();
+            if !incompat.missing_flags.is_empty() {
+                let flags: Vec<&str> = incompat
+                    .missing_flags
+                    .iter()
+                    .map(|f| f.flag.as_str())
+                    .collect();
+                details.push(format!("未対応の引数: {}", flags.join(", ")));
+            }
+            if !incompat.missing_paths.is_empty() {
+                details.push(incompat.missing_paths.join("; "));
+            }
+            let ver = if incompat.version_changed && !incompat.previous_version_line.is_empty() {
+                format!(
+                    "{} -> {}",
+                    incompat.previous_version_line, incompat.version_line
+                )
+            } else {
+                incompat.version_line.clone()
+            };
+            checks.push(Check::new(
+                &format!("cli-compatibility:{}", incompat.provider),
+                "WARN",
+                format!(
+                    "{} ({}) で互換性の不一致を検出: {}",
+                    incompat.provider,
+                    ver,
+                    details.join(" / ")
+                ),
+                "AI CLI の更新で引数やパスが変わった可能性があります。many-ai-cli の更新または定義を確認してください",
+            ));
+        }
         if cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }

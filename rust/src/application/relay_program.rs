@@ -1348,12 +1348,27 @@ impl RelayProgram {
         let bytes = relay_frame(&format!("\n{safe}\n"));
         if let Some(rest) = self.deliver(LiveSessionId(id), bytes, cancel, now).await? {
             self.hold(run, role, id, rest, now);
+            self.emit_session_notice(
+                LiveSessionId(id),
+                "relay_instruction_held",
+                format!("relay instruction for {role} #{id} is held until the open approval or startup screen clears"),
+            )
+            .await;
         }
         Ok(())
+    }
+    async fn emit_session_notice(&self, session: LiveSessionId, reason: &str, text: String) {
+        let Ok(core) = self.core() else {
+            return;
+        };
+        let effects = core.broadcast_session_notice(session, reason, text);
+        let _ = self.effects(effects).await;
     }
     /// Keeps relay text the child could not take yet. Poll types it later.
     fn hold(&self, run: &mut Run, role: &str, id: i64, rest: Vec<u8>, now: Timestamp) {
         run.file.held_input.insert(role.to_owned(), held_text(rest));
+        run.file
+            .event("instruction_held", format!("{role} #{id}"), now);
         self.board(run,&format!("instruction held: {role} #{id} cannot take it yet (an open approval, startup or a reconnect); it is typed once it can"),now);
     }
     /// Types relay text through the guarded input (audit U27). `Ok(None)` once

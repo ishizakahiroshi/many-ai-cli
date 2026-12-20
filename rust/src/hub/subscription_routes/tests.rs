@@ -71,5 +71,9 @@ fn subscription_routes_have_exact_method_groups() {
         Some(&["POST", "DELETE"][..])
     );
     assert_eq!(methods("/api/subscriptions/login"), Some(&["POST"][..]));
+    assert_eq!(
+        methods("/api/subscriptions/capabilities"),
+        Some(&["GET"][..])
+    );
     assert!(methods("/api/subscription-usage/missing").is_none());
 }

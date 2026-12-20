@@ -831,7 +831,7 @@ function cardNoteText(note: CardNote): string {
 function cardNotesHtml(s, baselines: CardBaselines): string {
   const notes = collectCardNotes(s, baselines, successorSessionIDOf(Number(s.id)));
   if (notes.length === 0) return '';
-  const board = notes.some(note => note.kind === 'board') ? ' board' : '';
+  const board = notes.some(note => note.kind === 'board' || note.kind === 'notice') ? ' board' : '';
   return `<span class="card-note-dot${board}" role="img" aria-label="${escapeHtml(notes.map(cardNoteText).join('; '))}">●</span>`;
 }
 
@@ -1474,6 +1474,12 @@ export function renderSessionList() {
       const boardPendingHtml = s.board_notify_pending
         ? `<span class="card-role-chip parent" data-tooltip="${escapeHtml(t('card_board_update_pending_tooltip'))}">${escapeHtml(t('card_board_update_pending'))}</span>`
         : '';
+      const lastNoticeBadgeKey = s.last_notice_reason === 'child_start_input_failed'
+        ? 'card_notice_error_badge'
+        : 'card_notice_held_badge';
+      const lastNoticeHtml = s.last_notice
+        ? `<span class="card-role-chip parent" data-tooltip="${escapeHtml(String(s.last_notice))}">${escapeHtml(t(lastNoticeBadgeKey))}</span>`
+        : '';
       // 非対話（headless）で動いているセッション。値は wrapper の申告が正本で、
       // 対話セッションは空を送るので、このチップが出るのは headless のときだけ。
       // 端末へ打ち込めないことが見た目で分かるようにするための 1 枚
@@ -1507,7 +1513,7 @@ export function renderSessionList() {
       const branchBadge = ` <span class="card-branch" role="button" tabindex="0" data-sid="${s.id}"${branchDisabledAttr} data-tooltip="${escapeHtml(branchTip)}" aria-label="${escapeHtml(branchTip)}">${escapeHtml(branchLabel)}</span>`;
       // 2 行目の文字情報を伸縮する領域へまとめ、ctx・子トグル・右端 branch の幅を守る。
       // サマリーの器は常設し、追加・消去でもカードの行数を変えない。
-      const metaExtra = `${noteHtml}${roleHtml}${headlessHtml}${branchRoleHtml}${boardPendingHtml}${handoffFromHtml}${handoffToHtml}`;
+      const metaExtra = `${noteHtml}${roleHtml}${headlessHtml}${branchRoleHtml}${boardPendingHtml}${lastNoticeHtml}${handoffFromHtml}${handoffToHtml}`;
       // 作業終了のベルは既定が ON なので、OFF のときだけ 🔕 を出す（押すと ON に戻る）。
       // 切り替えの入口は ⋯ メニューにもある。
       const bellMutedTip = t('turn_end_bell_off_tooltip');

@@ -144,6 +144,8 @@ pub struct ParseState {
     completions: Vec<CodexCompletion>,
     codex_turn_activity: Option<CodexTurnActivity>,
     codex_prime_replay: Option<CodexActivityReplay>,
+    claude_open_tools: std::collections::BTreeSet<String>,
+    claude_activity_seen: bool,
 }
 impl Default for ParseState {
     fn default() -> Self {
@@ -171,7 +173,16 @@ impl ParseState {
             completions: Vec::new(),
             codex_turn_activity: None,
             codex_prime_replay: None,
+            claude_open_tools: std::collections::BTreeSet::new(),
+            claude_activity_seen: false,
         }
+    }
+    /// Whether Claude's transcript currently has unanswered `tool_use` calls
+    /// (A2: keeps long silent Bash/subagent/MCP tools in `running` instead of
+    /// flipping to `standby`). Returns `None` before any Claude record is seen.
+    pub fn claude_open_tools_active(&self) -> Option<bool> {
+        self.claude_activity_seen
+            .then_some(!self.claude_open_tools.is_empty())
     }
     pub fn begin_batch(&mut self) {
         self.visible.clear();
@@ -705,6 +716,7 @@ struct RawField(Option<Vec<u8>>);
 #[serde(default)]
 struct AnthropicMessage {
     role: String,
+    stop_reason: String,
     #[serde(skip)]
     content: RawField,
 }
@@ -777,7 +789,7 @@ struct CodexPayload {
 }
 macro_rules! schema {($name:literal,$($field:literal=>$kind:literal),*$(,)?)=>{Schema{name:$name,fields:&[$(Field{name:$field,kind:$kind}),*]}};}
 const SCHEMAS: &[Schema] = &[
-    schema!("TranscriptAnthropicMessage","role"=>"string"),
+    schema!("TranscriptAnthropicMessage","role"=>"string","stop_reason"=>"string"),
     schema!("TranscriptAnthropicRecord","type"=>"string","timestamp"=>"string","isSidechain"=>"bool","message"=>"TranscriptAnthropicMessage"),
     schema!("TranscriptBlock","type"=>"string","text"=>"string","thinking"=>"string","id"=>"string","name"=>"string","tool_use_id"=>"string"),
     schema!("TranscriptCodexRecord","type"=>"string","timestamp"=>"string"),
@@ -878,13 +890,27 @@ impl ParseState {
         } else {
             &record.message.role
         };
+        let track_claude_tools = format == ProviderFormat::Claude && !record.sidechain;
+        if track_claude_tools {
+            self.claude_activity_seen = true;
+        }
         match role.as_str() {
             "user" => {
                 let mut text = Vec::new();
                 for block in blocks {
                     match block.kind.as_str() {
-                        "text" if !block.text.trim().is_empty() => text.push(block.text),
+                        "text" if !block.text.trim().is_empty() => {
+                            if track_claude_tools
+                                && block.text.contains("[Request interrupted by user]")
+                            {
+                                self.claude_open_tools.clear();
+                            }
+                            text.push(block.text);
+                        }
                         "tool_result" => {
+                            if track_claude_tools && !block.tool_use_id.is_empty() {
+                                self.claude_open_tools.remove(&block.tool_use_id);
+                            }
                             let result = raw_text(&block.content);
                             let result = if result.is_empty() {
                                 block.text
@@ -922,14 +948,28 @@ impl ParseState {
                         "thinking" if !block.thinking.trim().is_empty() => {
                             thinking.push(masked(&block.thinking))
                         }
-                        "tool_use" => tools.push(AgentChatTool {
-                            id: block.id,
-                            name: masked(&block.name),
-                            input: summarize_json(&block.input),
-                            result: String::new(),
-                        }),
+                        "tool_use" => {
+                            if track_claude_tools && !block.id.is_empty() {
+                                self.claude_open_tools.insert(block.id.clone());
+                            }
+                            tools.push(AgentChatTool {
+                                id: block.id,
+                                name: masked(&block.name),
+                                input: summarize_json(&block.input),
+                                result: String::new(),
+                            });
+                        }
                         _ => {}
                     }
+                }
+                if track_claude_tools
+                    && tools.is_empty()
+                    && matches!(
+                        record.message.stop_reason.as_str(),
+                        "end_turn" | "max_tokens" | "stop_sequence"
+                    )
+                {
+                    self.claude_open_tools.clear();
                 }
                 let mut text = text.join("\n").trim().to_owned();
                 let sidechain = format == ProviderFormat::Claude && record.sidechain;

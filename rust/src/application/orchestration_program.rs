@@ -104,6 +104,9 @@ struct State {
     /// Injected text a parent could not take yet (an open approval, startup or a
     /// reconnect), in order: exactly the parts not typed (audit U27).
     held: BTreeMap<LiveSessionId, VecDeque<Vec<u8>>>,
+    /// Parents already notified once that automated input is held on an approval
+    /// prompt; cleared once delivery succeeds or the queue drains.
+    approval_block_notified: BTreeSet<LiveSessionId>,
 }
 /// Held injections per parent. The oldest is dropped beyond this, with a warning.
 const HELD_INJECT_LIMIT: usize = 16;
@@ -652,6 +655,18 @@ impl OrchestrationProgram {
             join: Some(join),
         })
     }
+    pub(crate) async fn emit_session_notice(
+        &self,
+        session: LiveSessionId,
+        reason: &str,
+        text: String,
+    ) {
+        let Ok(core) = self.core() else {
+            return;
+        };
+        let effects = core.broadcast_session_notice(session, reason, text);
+        let _ = self.apply_effects(effects).await;
+    }
     async fn pending_flag(&self, parent: LiveSessionId, pending: bool) -> Result<(), SessionError> {
         let core = self.core()?;
         let Some(details) = core.details(parent) else {
@@ -751,18 +766,37 @@ impl OrchestrationProgram {
         cancel: TaskCancellation,
     ) -> Result<(), SessionError> {
         let bytes = framed(&text);
-        {
+        let queued = {
             let mut state = lock(&self.state);
-            if let Some(queue) = state.held.get_mut(&parent).filter(|q| !q.is_empty()) {
-                let dropped = hold_bounded(queue, bytes);
-                drop(state);
-                self.warn_dropped_held(dropped);
-                return Ok(());
-            }
+            state
+                .held
+                .get_mut(&parent)
+                .filter(|q| !q.is_empty())
+                .map(|queue| hold_bounded(queue, bytes.clone()))
+        };
+        if let Some(dropped) = queued {
+            self.warn_dropped_held(parent, dropped).await;
+            let _ = self.pending_flag(parent, true).await;
+            return Ok(());
         }
         if let Some(rest) = self.write_guarded(parent, bytes, &cancel).await? {
-            let dropped = hold_bounded(lock(&self.state).held.entry(parent).or_default(), rest);
-            self.warn_dropped_held(dropped);
+            let (dropped, should_notify) = {
+                let mut state = lock(&self.state);
+                let dropped = hold_bounded(state.held.entry(parent).or_default(), rest);
+                let should_notify = state.approval_block_notified.insert(parent);
+                (dropped, should_notify)
+            };
+            self.warn_dropped_held(parent, dropped).await;
+            let _ = self.pending_flag(parent, true).await;
+            if should_notify {
+                self.emit_session_notice(
+                    parent,
+                    "inject_held_approval",
+                    "automated orchestration message is held while an approval or startup screen is open"
+                        .into(),
+                )
+                .await;
+            }
         }
         Ok(())
     }
@@ -800,14 +834,17 @@ impl OrchestrationProgram {
             )),
         }
     }
-    fn warn_dropped_held(&self, dropped: bool) {
+    async fn warn_dropped_held(&self, parent: LiveSessionId, dropped: bool) {
         if dropped {
+            let msg = format!(
+                "more than {HELD_INJECT_LIMIT} held injections for one session; the oldest was dropped"
+            );
             (self.deps.warning)(
                 "orchestration held text",
-                &SessionError::Transport(format!(
-                    "more than {HELD_INJECT_LIMIT} held injections for one session; the oldest was dropped"
-                )),
+                &SessionError::Transport(msg.clone()),
             );
+            self.emit_session_notice(parent, "held_inject_dropped", msg)
+                .await;
         }
     }
     /// Types held injections in order, stopping at the first a parent still
@@ -850,9 +887,25 @@ impl OrchestrationProgram {
                     Err(_) => break,
                 }
             }
-            let mut state = lock(&self.state);
-            if state.held.get(&parent).is_some_and(VecDeque::is_empty) {
-                state.held.remove(&parent);
+            let drained = {
+                let mut state = lock(&self.state);
+                if state.held.get(&parent).is_some_and(VecDeque::is_empty) {
+                    state.held.remove(&parent);
+                    state.approval_block_notified.remove(&parent);
+                    true
+                } else {
+                    false
+                }
+            };
+            if drained {
+                let still_pending = lock(&self.state).boards.values().any(|board| {
+                    board.events.iter().any(|event| event.parent == parent)
+                        || board.overflow.contains_key(&parent)
+                        || board.pending.contains_key(&parent)
+                });
+                if !still_pending {
+                    let _ = self.pending_flag(parent, false).await;
+                }
             }
         }
     }
@@ -907,8 +960,9 @@ impl OrchestrationProgram {
                 let result = core
                     .deliver_board_event(details.binding, &id, bytes, &TaskCancellation::default())
                     .await;
-                let pending = {
+                let (pending, notify_approval_block) = {
                     let mut state = lock(&self.state);
+                    let mut notify = false;
                     let board = state.boards.get_mut(&id).expect("registered board");
                     if board
                         .events
@@ -921,8 +975,12 @@ impl OrchestrationProgram {
                         BoardEventWrite::Written => {
                             board.events.pop_front();
                             board.pending.remove(&parent);
+                            state.approval_block_notified.remove(&parent);
                         }
                         BoardEventWrite::Blocked => {}
+                        BoardEventWrite::BlockedByApproval => {
+                            notify = state.approval_block_notified.insert(parent);
+                        }
                         BoardEventWrite::Failed {
                             remainder,
                             error: _,
@@ -930,11 +988,23 @@ impl OrchestrationProgram {
                             board.events.front_mut().expect("event checked").remainder = remainder;
                         }
                     }
-                    board.events.iter().any(|event| event.parent == parent)
+                    let board = state.boards.get(&id).expect("registered board");
+                    let has_pending = board.events.iter().any(|event| event.parent == parent)
                         || board.overflow.contains_key(&parent)
                         || board.pending.contains_key(&parent)
+                        || state.held.contains_key(&parent);
+                    (has_pending, notify)
                 };
                 self.pending_flag(parent, pending).await?;
+                if notify_approval_block {
+                    self.emit_session_notice(
+                        parent,
+                        "board_blocked_approval",
+                        "orchestration board notice is held until the open approval prompt is answered"
+                            .into(),
+                    )
+                    .await;
+                }
             }
             let notices = lock(&self.state)
                 .boards

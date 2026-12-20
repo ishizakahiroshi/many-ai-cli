@@ -1078,31 +1078,39 @@ impl HubComposition {
         let provider_cwd = context.cwd.clone();
         let provider_environment = context.environment.clone();
         let cli_cwd = context.cwd.clone();
-        let versions = Arc::new(crate::hub::cli_version::CliVersionHttp::new(
-            crate::hub::cli_version::CliVersionDependencies {
-                executor: Some(Arc::new(
-                    crate::hub::cli_version::native::NativeCliVersionExecutor::new(
-                        paths.clone(),
-                        crate::hub::cli_version::native::TrialVersionPolicy::Disabled,
-                    ),
-                )),
-                cwd: context.cwd.clone(),
-                environment: context.environment.clone(),
-                platform: crate::process::execpath::Platform::native(),
-                path_environment,
-                executable_fs: Arc::new(crate::process::execpath::NativeFs),
-                modified_at: Arc::new(move |executable| {
-                    let path = std::path::Path::new(executable);
-                    let path = if path.is_absolute() {
-                        path.to_owned()
-                    } else {
-                        cli_cwd.join(path)
-                    };
-                    Timestamp::from_system_time(std::fs::metadata(path).ok()?.modified().ok()?).ok()
-                }),
-                clock: Arc::new(Timestamp::now),
-            },
-        ));
+        let version_deps = crate::hub::cli_version::CliVersionDependencies {
+            executor: Some(Arc::new(
+                crate::hub::cli_version::native::NativeCliVersionExecutor::new(
+                    paths.clone(),
+                    crate::hub::cli_version::native::TrialVersionPolicy::Disabled,
+                ),
+            )),
+            cwd: context.cwd.clone(),
+            environment: context.environment.clone(),
+            platform: crate::process::execpath::Platform::native(),
+            path_environment,
+            executable_fs: Arc::new(crate::process::execpath::NativeFs),
+            modified_at: Arc::new(move |executable| {
+                let path = std::path::Path::new(executable);
+                let path = if path.is_absolute() {
+                    path.to_owned()
+                } else {
+                    cli_cwd.join(path)
+                };
+                Timestamp::from_system_time(std::fs::metadata(path).ok()?.modified().ok()?).ok()
+            }),
+            clock: Arc::new(Timestamp::now),
+        };
+        let cli_compatibility = Arc::new(
+            crate::application::cli_compatibility::CliCompatibilityService::new(
+                paths.clone(),
+                version_deps.clone(),
+            ),
+        );
+        let versions = Arc::new(
+            crate::hub::cli_version::CliVersionHttp::new(version_deps)
+                .with_compatibility(cli_compatibility.clone()),
+        );
         let cli_updates = crate::application::cli_updates::CliUpdates::new(
             crate::application::cli_updates::Dependencies {
                 core: core.clone(),
@@ -1388,6 +1396,7 @@ impl HubComposition {
             cli_updates.clone(),
         )))
         .with_cli_versions(versions)
+        .with_cli_compatibility(cli_compatibility)
         .with_runtime_observations(hints, context.shell.clone())
         .with_link_defaults(links)
         .with_security(security.clone())

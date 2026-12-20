@@ -751,7 +751,24 @@ fn validate(request: &Request, paths: &RuntimePaths) -> Response {
         None | Some(Err(_)) => return Response::error(400, "bad_request", "invalid json"),
     };
     match validate_definition(raw.get().as_bytes(), &default_adapters()) {
-        Ok((_, mut diagnostics)) => {
+        Ok((def, mut diagnostics)) => {
+            if is_builtin(&def.id)
+                && let Ok(all) = crate::profile::registry::embedded_definitions()
+                && let Some(baseline) = all.into_iter().find(|b| b.id == def.id)
+            {
+                for field in
+                    crate::profile::declared::builtin_locked_override_fields(&def, &baseline)
+                {
+                    diagnostics.push(Diagnostic {
+                        severity: SEVERITY_ERROR.into(),
+                        field: field.into(),
+                        code: "builtin_field_locked".into(),
+                        message: format!(
+                            "built-in AI CLI field `{field}` is fixed and cannot be overridden"
+                        ),
+                    });
+                }
+            }
             let source = serde_json::from_str::<serde_json::Value>(raw.get())
                 .ok()
                 .and_then(|value| value["approval_pattern_source"].as_str().map(str::to_owned));
@@ -797,6 +814,22 @@ fn patch(
             Ok(b) => b,
             Err(e) => return failure(422, "provider_override_failed", e, id, warnings),
         };
+        let locked =
+            crate::profile::declared::builtin_locked_override_fields(&body.definition, &baseline);
+        if !locked.is_empty() {
+            return Response::json(
+                422,
+                &json!({
+                    "ok": false,
+                    "error": "builtin_field_locked",
+                    "detail": format!(
+                        "built-in AI CLI fields are fixed and cannot be overridden: {}",
+                        locked.join(", ")
+                    ),
+                    "fields": locked,
+                }),
+            );
+        }
         if let Err(e) =
             store
                 .history
