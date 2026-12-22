@@ -62,6 +62,8 @@
   background: var(--bg-elev); color: var(--text); font-size: var(--fs-md); line-height: 1.5;
 }
 
+.cli-maint-failure-output { margin-top: 4px; overflow-wrap: anywhere; user-select: text; }
+
 .cli-maint-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-elev); font-size: var(--fs-md); }
 
 @media (max-width: 720px) {

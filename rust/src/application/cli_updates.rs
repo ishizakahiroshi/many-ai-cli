@@ -155,6 +155,10 @@ pub struct Status {
     pub version_after: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub exit_code: i32,
+    /// Why a failed update failed, in the updater's own words (see
+    /// `failure_excerpt`). The row shows it so the user need not open the log.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_message: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub started_at: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -165,6 +169,30 @@ pub struct Status {
     pub log_name: String,
     #[serde(skip)]
     pub log_directory: Option<Arc<Dir>>,
+}
+const FAILURE_EXCERPT_CHARS: usize = 300;
+/// The lines of an updater's output that say what went wrong: the ones that
+/// start with "error", otherwise the last three. Secrets are masked.
+fn failure_excerpt(output: &str) -> String {
+    let plain = crate::approval::identity::strip_ansi(output);
+    let lines = plain
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    let mut picked = lines
+        .iter()
+        .copied()
+        .filter(|line| line.to_ascii_lowercase().starts_with("error"))
+        .collect::<Vec<_>>();
+    if picked.is_empty() {
+        picked = lines[lines.len().saturating_sub(3)..].to_vec();
+    }
+    let text = crate::storage::mask_secrets(&picked.join(" / "));
+    match text.char_indices().nth(FAILURE_EXCERPT_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
 }
 fn is_zero(v: &i32) -> bool {
     *v == 0
@@ -595,6 +623,17 @@ impl CliUpdates {
             _ => -1,
         };
         status.finished_at = rfc(finished);
+        if !matches!(
+            result,
+            crate::update::job::Outcome::Updated
+                | crate::update::job::Outcome::Latest
+                | crate::update::job::Outcome::Unknown
+        ) {
+            status.error_message = match &output {
+                Ok(_) => failure_excerpt(&text),
+                Err(error) => failure_excerpt(&error.to_string()),
+            };
+        }
         status.version_before = before
             .as_ref()
             .map(|r| r.version_line.clone())

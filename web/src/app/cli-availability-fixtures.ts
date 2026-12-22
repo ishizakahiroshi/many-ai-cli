@@ -8,6 +8,7 @@ import {
   cliUpdateDisabledNote,
   cliUpdateEligibleCount,
   cliUpdateFailureDetail,
+  cliUpdateFailureOutput,
   cliUpdatePlanGroups,
   cliUpdateRowState,
   cliUpdateSummaryCounts,
@@ -243,6 +244,12 @@ test('cliUpdateSummaryCounts/Parts: 0件の区分は出さない', () => {
   const queuedOnly = cliUpdateSummaryCounts([{ provider: 'claude', state: 'queued' }, { provider: 'codex', state: 'running' }]);
   assert.deepEqual(queuedOnly, { updated: 0, latest: 0, failed: 0 });
   assert.deepEqual(cliUpdateSummaryParts(queuedOnly), []);
+});
+
+test('cliUpdateFailureOutput: 更新コマンドが出した理由があるときだけ出す', () => {
+  const out = cliUpdateFailureOutput({ provider: 'grok', state: 'failed', error_message: 'Error: boom' }, 'Grok Build');
+  assert.equal(out?.vars?.message, 'Error: boom');
+  assert.equal(cliUpdateFailureOutput({ provider: 'grok', state: 'failed' }, 'Grok Build'), null);
 });
 
 test('cliUpdateFailureDetail: 使用中・ログイン要求・一般失敗・判定不可でそれぞれ別文言', () => {

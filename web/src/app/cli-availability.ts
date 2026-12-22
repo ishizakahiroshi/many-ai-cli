@@ -126,6 +126,8 @@ export type CliUpdateProviderStatus = {
   version_before?: string;
   version_after?: string;
   exit_code?: number;
+  // 失敗したときに更新コマンド自身が出した行（Hub が抜き出して秘密を伏せたもの）。
+  error_message?: string;
   started_at?: string;
   finished_at?: string;
   log_available?: boolean;
@@ -362,6 +364,12 @@ export function cliUpdateFailureDetail(status: CliUpdateProviderStatus, displayN
     default:
       return null;
   }
+}
+
+// cliUpdateFailureOutput は更新コマンド自身が出した理由の行。成功系や出力が無いときは null。
+export function cliUpdateFailureOutput(status: CliUpdateProviderStatus, displayName: string): I18nMessage | null {
+  if (!status.error_message) return null;
+  return { key: 'cli_maintenance_failure_output', fallback: '{name} のメッセージ: {message}', vars: { name: displayName, message: status.error_message } };
 }
 
 // ---- A3: AI CLI 更新時の非対話・無課金互換性チェック結果 ----

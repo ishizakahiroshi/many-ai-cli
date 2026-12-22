@@ -2077,6 +2077,7 @@
   "cli_maintenance_failure_login_required": "Login is required. Run {command} login in a terminal.",
   "cli_maintenance_failure_generic": "Failed with exit code {code}.",
   "cli_maintenance_failure_unknown": "Could not compare the version before and after.",
+  "cli_maintenance_failure_output": "Message from {name}: {message}",
   "cli_maintenance_update_btn": "Update",
   "cli_maintenance_reorder_hint": "Drag to reorder (the new-session list uses the same order)",
   "cli_maintenance_update_btn_running": "Update (running)",

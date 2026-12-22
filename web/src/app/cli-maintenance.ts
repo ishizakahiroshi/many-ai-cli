@@ -12,6 +12,7 @@ import {
   cliCompatibilityWarning,
   cliUpdateEligibleCount,
   cliUpdateFailureDetail,
+  cliUpdateFailureOutput,
   cliUpdatePlanGroups,
   cliUpdateRowState,
   cliUpdateSummaryCounts,
@@ -371,8 +372,9 @@ export function mountCliMaintenance(container: HTMLElement, installed: CliInstal
       ? `<button type="button" class="ui-button ui-button--secondary ui-button--regular cli-maint-btn" data-action="show-log" data-provider="${escapeHtml(status.id)}" data-job="${escapeHtml(r.jobId)}">${escapeHtml(tx('cli_maintenance_log_btn', 'ログ'))}</button>`
       : '';
     const failureDetail = cliUpdateFailureDetail(st, status.displayName);
+    const failureOutput = cliUpdateFailureOutput(st, status.displayName);
     const detailRow = failureDetail
-      ? `<div class="cli-maint-failure-row" data-provider="${escapeHtml(status.id)}">${escapeHtml(txm(failureDetail))}</div>`
+      ? `<div class="cli-maint-failure-row" data-provider="${escapeHtml(status.id)}">${escapeHtml(txm(failureDetail))}${failureOutput ? `<div class="cli-maint-failure-output">${escapeHtml(txm(failureOutput))}</div>` : ''}</div>`
       : '';
     return `<div class="cli-maint-row${rowDragClass()}" data-provider="${escapeHtml(status.id)}"${rowDragAttrs()}>
       <span class="cli-maint-chk${inFlight ? ' cli-maint-updating' : ''}" aria-hidden="true">${inFlight ? stateIconSvgHtml('ring') : '✓'}</span>

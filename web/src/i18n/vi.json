@@ -2077,6 +2077,7 @@
   "cli_maintenance_failure_login_required": "Cần đăng nhập. Hãy chạy {command} login trong terminal.",
   "cli_maintenance_failure_generic": "Thất bại với mã thoát {code}.",
   "cli_maintenance_failure_unknown": "Không thể so sánh phiên bản trước và sau.",
+  "cli_maintenance_failure_output": "Thông báo từ {name}: {message}",
   "cli_maintenance_update_btn": "Cập nhật",
   "cli_maintenance_reorder_hint": "Kéo để sắp xếp lại (danh sách session mới dùng cùng thứ tự)",
   "cli_maintenance_update_btn_running": "Cập nhật (đang chạy)",

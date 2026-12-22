@@ -2077,6 +2077,7 @@
   "cli_maintenance_failure_login_required": "ログインが必要です。ターミナルで {command} login を実行してください。",
   "cli_maintenance_failure_generic": "終了コード {code} で失敗しました。",
   "cli_maintenance_failure_unknown": "前後のバージョンを比較できませんでした。",
+  "cli_maintenance_failure_output": "{name} のメッセージ: {message}",
   "cli_maintenance_update_btn": "更新",
   "cli_maintenance_reorder_hint": "ドラッグで並べ替え（新しいセッションの一覧と同じ順番になります）",
   "cli_maintenance_update_btn_running": "更新（実行中）",

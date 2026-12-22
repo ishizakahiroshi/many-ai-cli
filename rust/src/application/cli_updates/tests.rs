@@ -784,3 +784,17 @@ fn dangling_codex_current_is_reported_only_for_a_broken_link() {
     }
     assert_eq!(dangling_codex_current(&env(dir.path())), Some(link));
 }
+#[test]
+fn failure_excerpt_keeps_error_lines_masks_secrets_and_is_bounded() {
+    assert_eq!(
+        failure_excerpt("checking\r\n\u{1b}[31mError: no channel\u{1b}[0m\r\nbye\n"),
+        "Error: no channel"
+    );
+    assert_eq!(failure_excerpt("a\nb\nc\nd\n"), "b / c / d");
+    assert_eq!(failure_excerpt(""), "");
+    assert!(!failure_excerpt("error: Bearer abcdefgh12345678").contains("abcdefgh"));
+    assert_eq!(
+        failure_excerpt(&"x".repeat(1000)).chars().count(),
+        FAILURE_EXCERPT_CHARS + 1
+    );
+}

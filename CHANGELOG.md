@@ -12,6 +12,8 @@ Release artifacts are published at
 
 ### Fixed
 
+- A failed AI CLI update now shows what the update command itself said under
+  the row, not only the exit code.
 - The completion tags no longer show up in the terminal when the CLI wraps a
   line with padding spaces or repaints only the end of a summary. They are now
   hidden wherever they appear, so the tag text quoted in a sentence or a file
