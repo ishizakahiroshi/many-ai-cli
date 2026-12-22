@@ -15,8 +15,7 @@
     {"id": "claude-opus-4-7[1m]",      "label": "Claude Opus 4.7 (1M)"},
     {"id": "claude-opus-4-7",          "label": "Claude Opus 4.7"},
     {"id": "claude-sonnet-4-6",        "label": "Claude Sonnet 4.6"},
-    {"id": "claude-haiku-4-5",         "label": "Claude Haiku 4.5"},
-    {"id": "claude-sonnet-4-5",        "label": "Claude Sonnet 4.5"}
+    {"id": "claude-haiku-4-5",         "label": "Claude Haiku 4.5"}
   ],
   "openai": [
     {"id": "gpt-6.3-astra",        "label": "GPT-6.3 Astra"},
@@ -30,12 +29,7 @@
     {"id": "gpt-5.6-sol",         "label": "GPT-5.6 Sol"},
     {"id": "gpt-5.6-terra",       "label": "GPT-5.6 Terra"},
     {"id": "gpt-5.6-luna",        "label": "GPT-5.6 Luna"},
-    {"id": "gpt-5.5",             "label": "GPT-5.5"},
-    {"id": "gpt-5.4",             "label": "GPT-5.4"},
-    {"id": "gpt-5.4-mini",        "label": "GPT-5.4 mini"},
-    {"id": "gpt-5.3-codex",       "label": "GPT-5.3-Codex"},
-    {"id": "gpt-5.3-codex-spark", "label": "GPT-5.3-Codex Spark"},
-    {"id": "gpt-5.2",             "label": "GPT-5.2"}
+    {"id": "gpt-5.5",             "label": "GPT-5.5"}
   ],
   "copilot": [
     {"id": "auto",                "label": "Auto (Copilot selects)"},
@@ -55,30 +49,15 @@
     {"id": "mai-code-2-flash",     "label": "MAI Code 2 Flash"},
     {"id": "grok-4.7",             "label": "Grok 4.7"},
     {"id": "gpt-6-astra",         "label": "GPT-6 Astra"},
-    {"id": "claude-opus-5",     "label": "Claude Opus 5"},
     {"id": "claude-sonnet-5",   "label": "Claude Sonnet 5"},
-    {"id": "claude-fable-5",    "label": "Claude Fable 5"},
     {"id": "claude-opus-4.8",   "label": "Claude Opus 4.8"},
-    {"id": "claude-opus-4.7",   "label": "Claude Opus 4.7"},
     {"id": "claude-sonnet-4.6", "label": "Claude Sonnet 4.6"},
     {"id": "claude-haiku-4.5",  "label": "Claude Haiku 4.5"},
     {"id": "gpt-5.6-sol",       "label": "GPT-5.6 Sol"},
-    {"id": "gpt-5.6-terra",     "label": "GPT-5.6 Terra"},
     {"id": "gpt-5.6-luna",      "label": "GPT-5.6 Luna"},
-    {"id": "gpt-5.5",           "label": "GPT-5.5"},
-    {"id": "gpt-5.4",           "label": "GPT-5.4"},
-    {"id": "gpt-5.4-mini",      "label": "GPT-5.4 mini"},
     {"id": "gpt-5.4-nano",      "label": "GPT-5.4 nano"},
     {"id": "gpt-5.3-codex",     "label": "GPT-5.3-Codex"},
-    {"id": "gpt-5-mini",        "label": "GPT-5 mini"},
-    {"id": "gemini-3.8-flash",  "label": "Gemini 3.8 Flash"},
-    {"id": "gemini-3.7-flash",  "label": "Gemini 3.7 Flash"},
-    {"id": "gemini-3.6-flash",  "label": "Gemini 3.6 Flash"},
-    {"id": "gemini-3.5-flash",  "label": "Gemini 3.5 Flash"},
-    {"id": "grok-4.6",          "label": "Grok 4.6"},
-    {"id": "grok-4.5",          "label": "Grok 4.5"},
-    {"id": "kimi-k3",           "label": "Kimi K3"},
-    {"id": "kimi-k2.7-code",    "label": "Kimi K2.7 Code"}
+    {"id": "grok-4.5",          "label": "Grok 4.5"}
   ],
   "cursor-agent": [
     {"id": "auto",                          "label": "Auto"},
