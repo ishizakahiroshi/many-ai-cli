@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "board-agent",
+  "display_name": "Board agent (ACP, API key)",
+  "description": "An ACP agent that is paid with an API key, such as the Claude Agent SDK through claude-agent-acp. Marked unattended_board_runs: the Hub may open it for work handed over on the board and send that work as the first prompt while no one is at the screen. Its permission requests and every later prompt stay with the person. Give the API key to the agent through its own launch (for example a small script that reads it from the service's credentials and starts the agent); the Hub passes no secret.",
+  "connection": "acp",
+  "unattended_board_runs": true,
+  "launch": {
+    "executable": "claude-agent-acp"
+  },
+  "presentation": {
+    "letter": "B"
+  }
+}

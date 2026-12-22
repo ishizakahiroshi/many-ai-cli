@@ -12,6 +12,7 @@ import { hostActionsAvailable } from './app/host-actions.js';
 import { DEFAULT_VOICE_GRACE_SEC, STORAGE_APPROVAL_AUTO_SWITCH_KEY, STORAGE_AUTO_APPROVAL_ENABLED_KEY, STORAGE_HIGH_RISK_CONFIRMATION_MODE_KEY, STORAGE_MOBILE_VOICE_HINT_SHOWN_KEY, STORAGE_NOTIFY_SOUND_CUSTOM_KEY, _putUserPrefsNow, getDefaultTriggerPhrase, getDefaultWakeWordPhrase, setUserPref, setVoiceEngine } from './app/user-prefs.js';
 import { DOUBLE_SEND_GUARD_MS, actionBarFocusIdx, actionBarShownAt, activeSessionId, batchFreeText, approvalAutoSwitchQueue, autoDismissTimers, batchSelections, composeEndSendTimer, isComposing, lastDoSendAt, maybeAutoSwitchToNextApproval, pendingSend, removeApprovalAutoSwitchTarget, removeFromSessionOrder, sequentialChoiceCache, sessionInputState, sessions, set_actionBarFocusIdx, set_activeSessionId, set_composeEndSendTimer, set_isComposing, set_lastDoSendAt, set_pendingSend, terminals, forgetAllAnsweredApprovals, forgetAnsweredApprovals } from './app/state.js';
 import { activateSession, render, renderSessionList, switchSessionByTab } from './app/session-list.js';
+import { resetSessionCardLimitSetting, saveSessionCardLimitSetting } from './app/session-cards.js';
 import { isApproveAllEverySession, onApproveAllChange, setApproveAll, useApproveAllConfirm } from './app/approve-all.js';
 import { orderSessions } from './app/state.js';
 import { projectKeyForSession } from './app/sidebar-tree.js';
@@ -2432,6 +2433,7 @@ inputEl.addEventListener('blur', (e) => {
 
   window.__settingsSaveAll = async () => {
     await saveIdleTimeout();
+    await saveSessionCardLimitSetting();
     await saveReconnectGrace();
 		await saveBoardNotifyMode();
     await saveLogConfig();
@@ -2529,6 +2531,7 @@ inputEl.addEventListener('blur', (e) => {
     const logMaxSizeEl = document.getElementById('log-max-size');
     const logMaxBackupsEl = document.getElementById('log-max-backups');
     if (idleTimeoutEl) idleTimeoutEl.value = '60';
+    resetSessionCardLimitSetting();
     if (reconnectGraceEl) reconnectGraceEl.value = '60';
     if (logEnabledEl) logEnabledEl.checked = true;
     const logSessionEnabledEl2 = document.getElementById('log-session-enabled');
@@ -2580,6 +2583,28 @@ inputEl.addEventListener('blur', (e) => {
     try { await _putUserPrefsNow(); } catch (_) {}
     location.reload();
   };
+
+  // A3: 記録済みの AI CLI 互換性不一致があれば初回ロードで 1 回だけ知らせる（プロセス起動なし）。
+  (async () => {
+    try {
+      const res = await apiFetch('/api/cli-compatibility');
+      if (!res.ok) return;
+      const data = await res.json();
+      const bad = Array.isArray(data?.results)
+        ? data.results.filter((r: { status?: string }) => r && r.status === 'incompatible')
+        : [];
+      if (bad.length > 0) {
+        const names = bad
+          .map((r: { provider?: string }) => {
+            const id = String(r.provider || '');
+            return id ? providerLongLabel(id) : '';
+          })
+          .filter(Boolean)
+          .join(', ');
+        showToast(t('cli_compatibility_startup_toast', { providers: names }));
+      }
+    } catch (_) { /* ignore */ }
+  })();
 
   // 新バージョン移行時、初回ロードで一度だけ案内を出す。チェックボックスで
   // 「ログ・履歴を削除 / 添付を削除 / 今後ログを記録する」を複数選択 → 実行。

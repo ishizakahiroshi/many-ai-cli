@@ -322,12 +322,23 @@ Antigravity の公式の CLI `agy` は、ACP ではなく、Claude Code や Code
 
 - 起動できるのは、ログインしたダッシュボードからだけです。Hub の鍵だけを持つ要求（`many-ai-cli orchestrate spawn` など）と、端末で `many-ai-cli wrap` を直接打つことは断ります。子・relay・定期実行・看板・引き継ぎの相手にはならず、画面なしでも動かず、それらの選択肢にも出ません。
 - セッションが受ける入力は、ダッシュボードからの入力（本人の打鍵と承認への答え）と、起動のときに本人が渡した最初の指示だけです。Hub が自分で書く入力（指揮・relay・定期の作業・git・看板）は断ります。
-- Hub は `agy` を自分では動かしません。バージョン確認では「未確認」と出し、CLI の更新では対象外にし（`agy` は自分で更新します）、`many-ai-cli doctor` は PATH にあるかだけを見て、`provider test` も動かしません。ACP の物も同じです。
+- 端末版の初期設定は「更新の対象」が OFF です。ON にすると、画面の「バージョン確認」で `agy --version`、「更新」「全部更新」で `agy update` を使えます。ON にしただけで更新や会話が始まることはありません。ACP 版は対象外です。`many-ai-cli doctor` は PATH にあるかだけを調べ、`provider test` も起動しません。
 - `human_only` の定義には、画面なしの起動や定期実行を書けません（検証で止まります）。本人がダッシュボードから起動するときに選ぶ対話用の許可モード（`permissions.modes` / `permissions.choices`）は書けます。
 
 新しいセッションの画面で、モデル名を入れ（名前は `agy models` で見られます。サンプルは候補を挙げていないので、どの名前も通ります）、考える量と許可モードを選びます。サンプルは、それを `--model {model}`、`--effort {effort}`（`low`〜`max`）、`--mode`（`plan` / `accept-edits` / `auto`）または `--dangerously-skip-permissions`（`bypassPermissions`）で渡し、決まりのファイルに `AGENTS.md` を指定しています（`agy` は作業のフォルダの `AGENTS.md` を読みます。[共有のルールの手順書](docs/manual_shared-skills-and-rules.md)）。承認の画面の文言はまだ宣言していないので、検出されるのは一般的な承認の言い回しだけです。`agy` 自身の承認のボタンと会話の画面は、本物の `agy` で画面を確かめてから足します。「生ログ」のボタンでは、`agy` が会話を置くフォルダ（`~/.gemini/antigravity-cli/brain`。会話ごとにフォルダがあり、記録は `.system_generated/logs/transcript.jsonl`）を開きます。どの会話がどのセッションの物かを `agy` が示さないので、1 つのファイルではなくフォルダを開きます。
 
 規約は 2026-12-11 に確かめました。今の Antigravity の規約は、未改変の本体を対応したインターフェースから動かすことを認め、その例として第三者の画面で包むこと（例は ACP）を挙げています。端末の名前は出てきません。Google の開発者フォーラムの 2026-09-16 の回答は、1 人の利用で、トークンを取り出さずに未改変の `agy` を端末の子として動かすことを問題なしとしていますが、その後の回答（2026-11-02）は、ACP の実行環境を使わない連携には Enterprise のプランか API キーを求める、とも読めます。そのため端末の形は、ACP より根拠が弱い使い方です。**認定ではありません。** 使う前に、Antigravity の最新の規約を自分で確かめてください。**未検証:** 本物の `agy` でのセッション（対話のときにも `--model` と `--effort` が効くか。Antigravity の文書では画面なしの例にだけ出てきます）。
+
+### 看板の仕事を人がいなくても開く: 本人が付ける ACP の例外 1 つ
+
+ACP の CLI は自動の経路をすべて拒否する、という決まりには、自分で足した ACP の定義にだけ付けられる例外が 1 つあります。定義に `"unattended_board_runs": true` の印を付けると、看板の持ち主が 1 つの担当に任せ、その担当の picker（Many Iris）が引き受けた仕事について、Hub が人のいない間にその CLI の会話を開けるようになります。サンプルを [`docs/samples/board-agent-acp-sample.json`](docs/samples/board-agent-acp-sample.json) に置いてあります。
+
+- 同梱の CLI・端末の CLI・`human_only` の定義には付けられません。印を足す・変えるときは、ダッシュボードで本人の確認を待ち、確認には危険の印が付きます。
+- 例外は、会話を開くことと最初の頼みだけです。最初の頼みは、看板にある仕事の言葉（依頼の件名とカードの参照）から Hub が組み、picker から文を足すことはできません。会話はダッシュボードに並び、承認の確認はそこで本人を待ちます。2 回目からの頼み・止める・終えるも本人がします。ほかの自動の経路（子・relay・定期実行・自動承認・自動再試行）は、これまでどおり断ります。
+- picker は `POST /api/board-runs` で開き、`GET /api/board-runs/<request_id>` で様子を読みます。使う鍵は、専用の設定のファイル `board-runs.json` に書いた picker 自身の書き込み用の鍵で、Hub の鍵ではこの口は開きません。看板の仕事を開くだけの Hub には `board.json` が要らないので、Hub は看板に何も書きません。答えるのは同じ機械のプログラムだけです。同じ依頼は 1 回だけ、専用の git worktree で開きます。設定と細かい決まりは [docs/manual_board-sync.md](docs/manual_board-sync.md) にあります。
+- 看板の仕事の会話は、会話の中身を載せずに知らせます。許可の確認は ntfy と Web Push へ、回の終わりと無料分の使い切りは ntfy へ送ります（ntfy の `approval` と `done` を有効にしておきます）。AI の無料分を使い切ったとき（Anthropic の「credit balance is too low」）は、その AI の看板の仕事を 24 時間開かず、そのあと 1 回試します。Hub を止めるときは、動いている看板の仕事の回が終わるのを 2 分まで待ちます。本人の答えを待っている回は待ちません。
+- 会話が本人の答えを待っている間は、サイドバーの **エージェントセッション** のボタンに、待っている会話の数が出ます。一覧では待っている会話が先頭に、看板の仕事がその次に並びます。会話の画面では、許可の確認の欄が下に貼り付き、スマホでも押せる位置に残ります。
+- 使うのは、その動かし方で人のいない利用を規約が認めている AI だけにしてください（たとえば API キーで払う物）。**Antigravity には付けないでください。** 上の表のとおり、無人の実行は対象外です。
 
 ---
 
@@ -377,7 +388,7 @@ npm install -g many-ai-cli
 
 インストールできたら → 次の「[はじめる（インストール直後にやること）](#はじめるインストール直後にやること)」へ。PATH が通っていなくても `pnpm exec many-ai-cli setup` でショートカットを作れます。
 
-> v0.3.0 以降、`many-ai-cli` は npm registry で公開されています。OS別のネイティブ実行ファイルを optional dependency として導入し、小さなNode起動処理が解決して実行します。パッケージマネージャ経由ではブラウザからの直接ダウンロードを省けますが、Windowsの実行許可を保証するものではありません。SmartScreenの評価、Smart App Control / WDAC / AppLocker / EDR / ウイルス対策のポリシーは別に適用されます。インストール後にグローバルコマンドが見つからない場合は `pnpm setup` を実行する（またはシェルを開き直す）と、グローバル bin ディレクトリが `PATH` に載ります。
+> v0.3.0 以降、`many-ai-cli` は npm registry で公開されています。OS別のネイティブ実行ファイルを optional dependency として導入し、小さなNode起動処理が解決して実行します。パッケージマネージャ経由ではブラウザからの直接ダウンロード（Mark-of-the-Web）を省けますが、Windows の各種セキュリティポリシーは別に適用されます（「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」）。インストール後にグローバルコマンドが見つからない場合は `pnpm setup` を実行する（またはシェルを開き直す）と、グローバル bin ディレクトリが `PATH` に載ります。
 
 **Windows (winget) — 1 行貼り付け:**
 
@@ -389,7 +400,7 @@ winget install ishizakahiroshi.many-ai-cli; & "$env:LOCALAPPDATA\Microsoft\WinGe
 
 > `winget install` 直後は現在のウィンドウに PATH が反映されないため、`setup` は winget の shim ディレクトリからフルパスで呼び出します（新しいターミナルを開き直してから `many-ai-cli setup` を実行しても同じです）。
 > 新しい版は、その manifest PR が `microsoft/winget-pkgs` にマージされてから winget に出ます。GitHub Release より少し遅れます。`winget` に古い版しか出ないときは、下記の zip ダウンロードを使ってください。
-> Windows では、利用可能になり次第 package manager 経由を推奨します。ブラウザで zip / exe を直接ダウンロードする導線に比べ、Mark-of-the-Web 起因の警告に入りにくくなります。ただし Authenticode コード署名や組織の許可リスト登録の代替ではありません。
+> Windows では、利用可能になり次第 package manager 経由を推奨します（ブラウザ由来の Mark-of-the-Web を避けられるため）。署名やポリシーの詳細は「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」を参照してください。
 
 **macOS (Homebrew) — 1 行貼り付け:**
 
@@ -435,41 +446,7 @@ sudo rpm -i many-ai-cli-<version>-1.x86_64.rpm && many-ai-cli setup   # RHEL 系
 > 設定・ログは `~/.many-ai-cli/`（初回起動時に作成）に保存されます。
 > セッションログにはユーザー入力・AI 出力が保存されます。機密情報として扱ってください。
 
-### Windows のセキュリティ警告について
-
-現在の Windows 向けリリースバイナリは Authenticode コード署名されていません。
-`SHA256SUMS.txt` はリリース成果物の完全性確認用に署名されていますが、`.exe` 本体のコード署名ではありません。
-Windows のブロックには複数の種類があります。
-
-- **Mark-of-the-Web**: ダウンロードした zip / exe にインターネット由来の印が付くことで警告される場合があります。Windows zip を展開した後、展開先フォルダで `unblock-windows.cmd` を実行してください。このスクリプトは同じフォルダの `many-ai-cli*.exe` だけに PowerShell `Unblock-File` を実行します。管理者権限は不要で、システムポリシーを永続変更せず、アプリも自動起動しません。
-- **SmartScreen**: 未知の発行元・利用実績の少ないアプリとして警告される場合があります。自分で公式リリースから取得し、必要に応じてチェックサム / 署名を確認した場合だけ続行してください。
-- **Smart App Control**: Windows 11 の一部環境では、未署名アプリが完全にブロックされる場合があります。`unblock-windows.cmd` では回避できません。未署名 `.exe` 配布のままでは、このケースに対するサポート済み回避策はありません。
-- **組織管理ポリシー**: 会社 PC などでは AppLocker / WDAC / EDR / ウイルス対策ソフト等により、上記とは別にブロックされる場合があります。これらを無効化せず、組織の許可リスト登録手順に従ってください。
-
-winget が利用可能な場合、Windows では手動 zip より winget を優先してください。
-手動 zip は、リリース成果物を直接取得したいユーザー向けに引き続きサポートします。
-Hub 自体は `127.0.0.1` のみに bind するため、通常のローカル利用で LAN にサーバーを開いたり、公開用の Windows Firewall 例外を追加したりする必要はありません。
-
-Windows zip の推奨手順:
-
-1. GitHub Releases から `many-ai-cli-<version>-windows-x64.zip` をダウンロードする
-2. `SHA256SUMS.txt` と cosign 署名で zip を検証する（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）
-3. zip を展開する
-4. `unblock-windows.cmd` を実行する
-5. `many-ai-cli.exe` または `many-ai-cli-launcher.exe` を手動で起動する
-
-#### exe を直接ダブルクリックで起動する（非推奨）
-
-> **非推奨:** ブラウザで直接ダウンロードした zip / exe は Mark-of-the-Web や SmartScreen 警告の対象になりやすくなります。可能なら package manager でのインストール + `many-ai-cli setup` 経由（下の「[はじめる](#はじめるインストール直後にやること)」）を使ってください。
-
-どうしても zip 展開ままで使いたい場合の従来手順:
-
-1. zip を展開し、必要に応じて `unblock-windows.cmd` を実行する
-2. **`many-ai-cli.exe` をダブルクリックして起動する**（または引数なしで `many-ai-cli` を実行）
-   - Hub が起動し、ブラウザが自動で開きます（`http://127.0.0.1:47777/?token=<token>`）
-   - すでに Hub が起動済みの場合は、ブラウザを開くだけで終了します
-3. ブラウザの Hub UI 左下の **「+ 新しいセッション」** をクリックし、使う AI CLI のセッションを起動する
-4. Windowsで全AIセッションとアプリを終了するときは、小さい窓の「終了」または「×」を使う。保守のためHubだけを止める場合は、別ターミナルで `many-ai-cli stop` を使う
+> **Windows zip を使う場合:** 検証して zip を展開したあと、展開先フォルダで `unblock-windows.cmd` を実行して Mark-of-the-Web（`Zone.Identifier`）を解除し、ターミナルから `many-ai-cli.exe setup` を実行してください（「[はじめる](#はじめるインストール直後にやること)」）。SmartScreen・Defender 隔離・Smart App Control・組織ポリシー・`.exe` 直接ダブルクリックの詳細は「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」にまとめています。
 
 ### リリース成果物の検証（チェックサム + 署名）
 
@@ -548,7 +525,7 @@ AI CLI のセッションを始めると、最初の出力は通常 1 秒より�
 2. 以後はデスクトップのショートカットを**ダブルクリック**するだけです。Windowsは初回からHubを起動してブラウザを直接開き、起動済みのHubがあれば再利用します。タスクバーの小さい窓の **「ブラウザを開く」** でダッシュボードを開き直せます。作業を続けるときは「－」で最小化します。macOS / Linux は「Many AI Hub Start」で黒いコンソールウィンドウと一緒にブラウザが開きます。
 3. ブラウザの Hub UI 左下の **「+ 新しいセッション」** をクリックし、使う AI CLI（claude / codex / copilot / cursor-agent / opencode / grok / command-code）のセッションを起動します。承認待ちが発生すると入力欄の下にアクションバーが出るので、クリックまたはキーボードで操作します。
 
-Windowsで使い終えたら、小さい窓の **「終了」** または **「×」** を押します。実行中のAIがある場合のみ件数付きの確認が出て、**「すべて終了」** で全AIセッション・Hub・アプリを終了します。0件ならそのまま終了します。ブラウザのタブを閉じても、設定したアイドル時間までは作業が続きます。macOS / Linuxではデスクトップの **「Many AI Hub Stop」** を使います。保守用の `many-ai-cli stop` はHubだけを止めます。ターミナルから直接起動したい場合は従来どおり `many-ai-cli serve --open` も使えます。
+Windowsで使い終えたら、小さい窓の **「終了」** または **「×」** を押します。実行中のAIがある場合のみ件数付きの確認が出て、**「すべて終了」** で全AIセッション・Hub・アプリを終了します。会話は **最近の会話** に残り、次に開いたとき続きから戻せます。0件ならそのまま終了します。ブラウザのタブを閉じても、設定したアイドル時間までは作業が続きます。macOS / Linuxではデスクトップの **「Many AI Hub Stop」** を使います。保守用の `many-ai-cli stop` はHubだけを止めます。ターミナルから直接起動したい場合は従来どおり `many-ai-cli serve --open` も使えます。
 
 Windowsのショートカットはsetup時の実行ファイル・ホーム・選択したHubポートを保持します。使いたいポートが起動しておらず設定とも異なる場合は、`many-ai-cli setup --port <port>`で明示します。設定・データ・認証情報のコピーや移行はしません。小さい窓の **「終了」** と **「×」** は、全AIセッションを終了してからHubとアプリを閉じます。作業を続けるときは「－」で最小化します。Hub を止めずに実行ファイルを入れ替えるときは、タスクマネージャーでその窓のプロセスを終了します。
 
@@ -760,14 +737,11 @@ Windows SmartScreen や会社 PC のポリシーで `many-ai-cli-launcher.exe` �
 
 `many-ai-cli` 本体と provider CLI（`claude` / `codex` / `copilot` / `cursor-agent` / `grok`）はリモートサーバー側で動かします。ランチャーほど自動ではありませんが、SSH トンネル用のウィンドウを 1 つ開いたままにして、ブラウザで Hub URL を開くだけです。
 
-**SmartScreen ダイアログを避けるより簡単な導線**
+**まず試すより簡単な導線**
 
-ターミナル（`CreateProcess` 経由）からの起動は Explorer の評価チェックを通らないため、SmartScreen の「Windows によって PC が保護されました」ダイアログは基本的に出ません。本体 `many-ai-cli` バイナリだけで完結し、`many-ai-cli-launcher.exe` をダブルクリックせずに済む導線が 2 つあります。
-
-- **Hub の 🖥 Server ボタン** — `many-ai-cli serve`（または通常どおり Hub 起動）後、ダッシュボードのヘッダーにある **🖥 Server** をクリック。プロファイル一覧の接続/切断/追加ができ、接続成功で対象 Hub が新しいタブで開きます。SSH/WSL の子プロセスは Hub 自身が抱えるため、余分なコンソール窓は残りません。
-- **`many-ai-cli connect`** — `many-ai-cli connect --profile <名前>`（または `--last`）で、ランチャーと同じ接続フローをターミナルから直接実行します。
-
-それでも SmartScreen の*ダイアログ*（実ウイルス検知ではない）が出る場合は、まず Mark-of-the-Web を解除してください。展開フォルダの `unblock-windows.cmd` を実行するか、PowerShell の `Unblock-File` でバイナリを解除します。これは評価ダイアログを消すだけで、Microsoft Defender が実際に隔離した場合（未署名の実行ファイルは誤検知され得る）は署名・除外設定・誤検知報告が別途必要です。パッケージマネージャ経由で導入すれば、Mark-of-the-Web が付く原因になるブラウザでのダウンロードを省けます。
+1. **ターミナル起動（`CreateProcess`）で Explorer の SmartScreen ダイアログを避ける**: **Hub の 🖥 Server ボタン**（`many-ai-cli serve` → ヘッダーの **🖥 Server**。SSH/WSL 子プロセスは Hub が抱えるため余分なコンソール窓が残らない）またはターミナルから `many-ai-cli connect --profile <名前>`（または `--last`）を実行する。
+2. **Mark-of-the-Web 解除とブロック種別の切り分け**: 展開先フォルダで `unblock-windows.cmd` を実行する。SmartScreen・Defender 隔離・Smart App Control の違いは「[Windows 初回起動・セキュリティ警告](#windows-初回起動セキュリティ警告smartscreen--mark-of-the-web--defender)」を参照。
+3. **ローカルで `.exe` を一切実行できない場合**は、下の手動 SSH 手順を使う。
 
 **どの設定がどこに保存されるか**
 
@@ -1156,6 +1130,7 @@ set-option -g default-command "MANY_AI_CLI_AUTO=1 bash -c 'eval \"$(many-ai-cli 
   - 各セッションカード: `×`（閉じる）／ プロバイダ色のドット ＋ 番号 ＋ 状態バッジ（実行中 / スタンバイ / 待機中 / エラー / 切断）／ Git ブランチバッジ（取得できる場合）／ 直近の出力プレビュー
   - カード右クリックで Git ビューを開く、Files タブを開く、セッションをアクティブ化、セッションIDコピーが可能
   - エラーのセッションも一覧に残ります（手動で `×` を押すまで保持）
+  - **最近の会話**: 閉じたり止まったりした会話（many-ai-cli を閉じた・Hub が落ちた・AI が自分で終わった）は、セッション一覧の下にカードで新しい順に残ります。カードを押すと、何も立ち上げずに前のやり取りが見えます。**［続ける］** を押すと、その 1 本だけが同じフォルダで続きから立ち上がり、何も送らずに入力を待ちます。続きから開けるのは Claude Code と Codex CLI です。ほかの AI CLI のカードは **「要約で始める」** になり、前のやり取りをクリップボードへ写して、同じ AI・同じフォルダで新しいセッションの画面を開きます。承認の確認を飛ばす設定で立てた会話には **「確認スキップ」** の札が付き、立ち上げる前にもう一度確かめます。`×` で一覧から外せます（履歴には残ります）。残す本数は **設定 → 一覧に残す会話の数** で 10・20・30 から選べます（既定 20）。超えた古い物は履歴から続きを開けます
   - 下部の固定フッターは `設定` のみです。開くたびに既存の一般設定が初期表示されます。設定ナビの `Usage` で契約残量・リンク、`Hub` で外部公開・スマホ接続（QR）・Hub の停止・バグ報告を利用できます。他の設定も同じナビ（基本 / 接続・契約 / 入力 / 承認・通知 / 保守）から選べます。左上の検索欄で項目を絞り込め、`閉じる` ボタンか Esc で閉じます
 - **右ペイン（ターミナル + 入力）**
   - 上部バー: アクティブセッションのプロバイダ・cwd、`↑最上部へ`（PTY バッファの先頭にスクロール）
@@ -1488,6 +1463,40 @@ many-ai-cli issue --provider codex --dry-run
 
 ## トラブルシュート
 
+### Windows 初回起動・セキュリティ警告（SmartScreen / Mark-of-the-Web / Defender）
+
+現在の Windows 向けリリースバイナリは Authenticode コード署名されていません（`SHA256SUMS.txt` と cosign 署名は成果物の完全性確認用であり、Windows のコード署名ではありません）。利用可能なら、Mark-of-the-Web が付きにくい `winget` または `pnpm` 経由を優先してください。
+
+**Windows zip の初回起動手順（1 回で抜ける流れ）:**
+
+1. [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest) から `many-ai-cli-<version>-windows-x64.zip` をダウンロードする
+2. `SHA256SUMS.txt` と cosign 署名で zip を検証する（「[リリース成果物の検証](#リリース成果物の検証チェックサム--署名)」）
+3. zip を通常のフォルダへ展開する（zip の中から直接実行しない）
+4. 展開先フォルダの `unblock-windows.cmd` を実行する — 同じフォルダの `many-ai-cli*.exe`（およびあれば `*.dll`）の `Zone.Identifier` だけを検査・解除して結果を検証する。管理者権限は不要で、システムポリシーを永続変更せず、アプリも自動起動しない
+5. そのフォルダでターミナルを開き `.\many-ai-cli.exe setup` を実行する（ターミナル起動は `CreateProcess` 経由のため Explorer の SmartScreen ダイアログを避けやすい）。手動で `.\many-ai-cli.exe` / `.\many-ai-cli-launcher.exe` を起動することもできる
+
+**どこで止められているかの見分け方:**
+
+| 層 | 症状 | 対処 |
+|---|---|---|
+| **Mark-of-the-Web（`Zone.Identifier`）** | ブラウザから落とした zip / exe での警告 | `unblock-windows.cmd`（または `Unblock-File`）を実行、または `winget` / `pnpm` で導入 |
+| **SmartScreen の評価警告** | Explorer のダブルクリックで「Windows によって PC が保護されました」 | ターミナルから起動（`many-ai-cli.exe setup`・`Hub 🖥 Server`・`many-ai-cli connect`）、またはチェックサムと署名を確認した上で続行 |
+| **Microsoft Defender の隔離** | `.exe` が消える・起動できない | `Unblock-File` では戻せない。Windows セキュリティ → 保護の履歴 で確認し、除外設定や誤検知報告を行う |
+| **Smart App Control（Windows 11）** | 未署名 `.exe` の完全ブロック | `unblock-windows.cmd` では回避不可。ローカル `.exe` なしのリモート Linux Hub 導線を使う（「[Windows がランチャーをブロックする場合](#windows-がランチャーをブロックする場合-ローカル-exe-なしでリモートサーバーに接続)」） |
+| **組織管理ポリシー（AppLocker / WDAC / EDR）** | 会社 PC でのブロック | セキュリティ機構を無効化せず、組織の許可リスト登録手順に従う |
+
+Hub は `127.0.0.1` のみにバインドするため、通常のローカル利用で LAN 公開や Windows Firewall 例外の追加は不要です。画面は普段のブラウザで開きます（WebView2 は不要）。
+
+<details>
+<summary>展開した zip の <code>many-ai-cli.exe</code> を直接ダブルクリックで起動する（非推奨）</summary>
+
+1. zip を展開し、`unblock-windows.cmd` を実行する
+2. `many-ai-cli.exe` をダブルクリックして起動する（または引数なしで `many-ai-cli` を実行） — Hub が起動して `http://127.0.0.1:47777/?token=<token>` が開く（起動済みならブラウザだけ開く）
+3. ダッシュボードの **「+ 新しいセッション」** から AI CLI を起動する
+4. Windows で全 AI セッションとアプリを終了するときは小さい窓の「終了」または「×」を使う（Hub だけ止める場合は別ターミナルで `many-ai-cli stop`）
+
+</details>
+
 ### spawn 直後にセッションカードが `切断` 表示になる (Windows + pnpm 導入版 CLI)
 
 `pnpm add -g` などのパッケージマネージャで Claude Code / Codex CLI / その他 wrap 対象 CLI を入れている場合、Hub UI からの spawn 直後にカードが `切断` 表示になり、PTY 生ログが 0 バイトのままになることがあります。カードには `理由: codex が PATH に見つかりません` のような短い理由表示も付きます。
@@ -1506,11 +1515,9 @@ spawn した wrapper プロセスの出力は、`~/.many-ai-cli/logs/spawn/<prov
 
 ### ワークフロー実行中（ultracode 等）にセッションが `スタンバイ` 表示になる
 
-Claude Code のワークフロー（いわゆる ultracode）のように、裏でサブエージェントが長時間動く処理を実行している間、セッションカードが `実行中` ではなく `スタンバイ` と表示されることがあります。**これは異常ではなく、実際には処理が継続しています。**
+Claude Code と Codex CLI では、端末（PTY）出力に加えて会話ログ上の未完了ツール呼び出し・進行中ワークフロー・Codex のターン状態・サブエージェントログの更新も組み合わせて稼働状態を判定するため、端末が静かな区間でも通常は `実行中` のまま保たれます。
 
-Hub はセッションの稼働状態を **端末（PTY）出力が直近数秒以内にあったか** だけで判定しています（出力が静止し、かつ承認 UI も出ていなければ `スタンバイ`）。ワークフロー実行中はメイン端末への出力が止まる空白期間が頻発するため、その間だけ判定が `スタンバイ` に倒れます。出力が再開すれば自動的に `実行中` に戻ります。入力を促す `保留中`（承認待ち）とは異なり、こちらは単に出力が静かなだけの状態です。
-
-> セッション全体の `実行中` / `スタンバイ` 判定には provider 内部状態を使わないため、出力ベースのヒューリスティックに起因する既知の制限は残ります。Claude の Workflow 進捗は、後述するローカル journal メタ情報から別系統で追跡します。表示が `スタンバイ` でも、端末本体を見れば処理が続いているか確認できます。
+会話ログやワークフロー進捗を持たない CLI や、サブエージェント間の短い空白では、従来どおり **端末（PTY）出力が直近数秒以内にあったか** で判定します（出力が静止し、承認 UI も出ていなければ `スタンバイ`）。**これは異常ではなく処理は継続しており**、出力が再開すると自動で `実行中` に戻ります。入力を促す `保留中`（承認待ち）とは異なり、単に端末が静かな状態です。
 
 ### 端末の右半分に未コミットファイルの一覧が出る（Claude Code の差分パネル）
 

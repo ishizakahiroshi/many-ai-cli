@@ -127,6 +127,19 @@ impl AgentHistory {
         raw_offset: &str,
     ) -> Result<Value, Error> {
         let identity = self.identity(id)?;
+        self.chat_for(&identity, raw_limit, raw_cursor, raw_offset)
+    }
+    /// The same read for a session the Hub no longer holds (a stopped session
+    /// card's earlier screen), from the identity its row lets the caller
+    /// rebuild. Read-only and masked like `chat`.
+    pub fn chat_for(
+        &self,
+        identity: &TranscriptSessionIdentity,
+        raw_limit: &str,
+        raw_cursor: &str,
+        raw_offset: &str,
+    ) -> Result<Value, Error> {
+        let identity = identity.clone();
         if let Some(t) = declared::declaration(&identity.provider)
             && let Some(reader) = t.reader.as_ref()
         {

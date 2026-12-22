@@ -382,6 +382,64 @@ pub struct SessionStart {
     pub board_path: String,
     pub worktree_branch: String,
     pub subscription_id: String,
+    /// Rust only: the AI CLI's own conversation id (Claude's `--session-id`),
+    /// kept so a stopped session can be opened again. Empty when not known.
+    pub agent_session_id: String,
+    /// Rust only: the start settings a later start of the same conversation
+    /// needs (JSON of `ordinary_spawn::LaunchSpec`). Empty when not known.
+    pub launch_spec: String,
+    /// Rust only: the stopped row this session continues (a session card's
+    /// ［続ける］). Kept when the same launch comes back.
+    pub resumed_from: Option<DbSessionId>,
+}
+
+/// Rust only: a session's row as the session cards read it (the stopped
+/// sessions a person can continue). Names follow the row's columns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionCardRow {
+    pub id: DbSessionId,
+    pub provider: String,
+    pub display: String,
+    pub cwd: String,
+    pub label: String,
+    pub auto_title: String,
+    pub state: String,
+    pub end_reason: String,
+    pub started_at: String,
+    /// Empty while the row is open (the session runs, or its wrapper may still
+    /// come back).
+    pub ended_at: String,
+    pub last_output_at: String,
+    /// The subscription profile the session actually ran with.
+    pub subscription_id: String,
+    pub route: String,
+    pub agent_session_id: String,
+    pub launch_spec: String,
+    pub resumed_from: Option<DbSessionId>,
+    pub log_path: String,
+    pub message_count: i64,
+    pub parent_session_id: LiveSessionId,
+    pub role: String,
+    pub auto: bool,
+    pub orchestration_id: OrchestrationId,
+    /// Taken off the session cards with ×; the history still lists it.
+    pub card_dismissed: bool,
+}
+
+/// `end_reason` of a session stopped by ［すべて終了］ (`/api/kill-all`). It is
+/// written before the stop, and neither the session's later end nor the next
+/// Hub start (`hub_restart`) replaces it.
+pub const END_REASON_USER_EXIT_ALL: &str = "user_exit_all";
+
+/// Rust only: what a stopped session's row holds for opening it again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionResumeMeta {
+    /// The AI CLI's own conversation id; empty when not known.
+    pub agent_session_id: String,
+    /// JSON of the start settings; empty when not known.
+    pub launch_spec: String,
+    /// The row this session was opened again from.
+    pub resumed_from: Option<DbSessionId>,
 }
 
 #[derive(Clone, Default)]
@@ -1053,6 +1111,65 @@ pub trait SessionStorage: Send + Sync {
             detail: "orchestration metadata update unavailable".into(),
         })
     }
+    /// Rust only: the AI CLI's own conversation id of the open row, written
+    /// again when the conversation changes (Claude `/resume`, a Codex thread).
+    fn update_agent_session_id(&self, _session: LiveSessionId, _id: &str) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "conversation id update unavailable".into(),
+        })
+    }
+    /// Rust only: the open row's end reason, written before the Hub stops the
+    /// session. The row stays open until the session actually ends.
+    fn mark_session_end_reason(&self, _session: LiveSessionId, _reason: &str) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "end reason update unavailable".into(),
+        })
+    }
+    /// Rust only: links a row to the stopped row it was opened again from.
+    fn update_session_resumed_from(
+        &self,
+        _session: DbSessionId,
+        _from: DbSessionId,
+    ) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "resume link update unavailable".into(),
+        })
+    }
+    /// Rust only: what the row holds for opening it again.
+    fn session_resume_meta(&self, _session: DbSessionId) -> StorageResult<SessionResumeMeta> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "resume metadata unavailable".into(),
+        })
+    }
+    /// Rust only: the stopped sessions a person started, newest first, at
+    /// most `limit`: no child, relay, conductor, auto-started, shell or
+    /// headless row, none closed with × (`dismissed`) or taken off the cards,
+    /// and none that another row continues (`resumed_from`).
+    fn session_card_rows(&self, _limit: i64) -> StorageResult<Vec<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "session cards unavailable".into(),
+        })
+    }
+    /// Rust only: one row as the session cards read it, whatever its state.
+    fn session_card_row(&self, _session: DbSessionId) -> StorageResult<Option<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "session card unavailable".into(),
+        })
+    }
+    /// Rust only: takes the row off the session cards for good; the history
+    /// still lists it. `false` when there is no such row.
+    fn dismiss_session_card(&self, _session: DbSessionId) -> StorageResult<bool> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "session card update unavailable".into(),
+        })
+    }
     fn update_session_messages(&self, session: LiveSessionId, first: &str, last: &str);
     fn update_session_state(&self, session: LiveSessionId, state: &str, last_output_at: &str);
     fn session_card_meta_by_live_session(
@@ -1439,6 +1556,11 @@ pub trait SessionCore:
         reason: StopReason,
         now: Timestamp,
     ) -> Result<CoreEffects, SessionError>;
+    /// Rust only: the row mark of ［すべて終了］ (`END_REASON_USER_EXIT_ALL`),
+    /// applied before `stop` with `StopReason::KillAll`. Default: no mark.
+    fn mark_exit_all(&self, _session: LiveSessionId) -> Result<CoreEffects, SessionError> {
+        Ok(CoreEffects::default())
+    }
     fn registered_session_count(&self) -> usize;
     fn patch_card_meta(
         &self,
@@ -1943,6 +2065,17 @@ pub enum PersistenceEffect {
         ended_at: Timestamp,
     },
     ClearSessionHistory(LiveSessionId),
+    /// Rust only, best effort: the conversation the session now follows.
+    AgentSession {
+        session: LiveSessionId,
+        agent_session_id: String,
+    },
+    /// Rust only, best effort: the reason written on the open row before the
+    /// Hub stops the session (`END_REASON_USER_EXIT_ALL`).
+    EndReasonMark {
+        session: LiveSessionId,
+        reason: String,
+    },
 }
 /// Typed updates supplied by transcript/workflow/services observers. No arbitrary
 /// metadata bag may carry hidden session fields through this boundary.
@@ -2856,6 +2989,16 @@ pub struct SpawnRegistrationMetadata {
     pub initial_prompt: String,
     pub handoff_from: LiveSessionId,
     pub prompt_at_launch: bool,
+    /// Rust only: JSON of the start settings (`ordinary_spawn::LaunchSpec`),
+    /// saved on the session's row. Empty for a start that does not record them.
+    pub launch_spec: String,
+    /// Rust only: the stopped row this start continues (a session card's
+    /// ［続ける］), saved on the new row as `resumed_from`.
+    pub resumed_from: Option<DbSessionId>,
+    /// Rust only: the AI CLI's conversation that start opens again. The new
+    /// row starts with it when the wrapper names none (a resumed Claude
+    /// conversation keeps its id; Codex names none at launch).
+    pub resumed_conversation: String,
 }
 impl SpawnRegistrationMetadata {
     pub fn needs_initial_gate(&self) -> bool {
@@ -2949,6 +3092,44 @@ pub enum WrappedStartKind {
     OrdinaryAi {
         delegation: bool,
     },
+    /// An ordinary start that opens a stopped session's conversation again:
+    /// the provider's declared `launch.resume_args` with this id follow every
+    /// other argument. Rust only.
+    Resume {
+        conversation: ConversationArg,
+        delegation: bool,
+    },
+}
+/// An AI CLI's own conversation id, held inline so a start kind stays `Copy`.
+/// Only an id in the shape a resume argument may carry
+/// (`core_provider_session::conversation_id_shape`, at most 128 bytes) is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConversationArg {
+    bytes: [u8; 128],
+    len: u8,
+}
+impl ConversationArg {
+    pub fn new(id: &str) -> Option<Self> {
+        if !crate::core_provider_session::conversation_id_shape(id) {
+            return None;
+        }
+        let mut bytes = [0u8; 128];
+        bytes[..id.len()].copy_from_slice(id.as_bytes());
+        Some(Self {
+            bytes,
+            len: u8::try_from(id.len()).ok()?,
+        })
+    }
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+impl std::fmt::Debug for ConversationArg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ConversationArg")
+            .field(&self.as_str())
+            .finish()
+    }
 }
 pub struct WrappedStartRequest {
     pub spec: WrappedSpawnSpec,

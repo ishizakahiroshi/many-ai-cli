@@ -585,6 +585,18 @@ async fn approve_all_leaves_a_high_risk_prompt_to_the_person() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn plan_c2_approve_all_leaves_reading_the_hub_settings_to_the_person() {
+    // `cat` is low, but this command reads the Hub's own settings file.
+    let f = Fixture::new(false);
+    let (id, record) = f.inline_candidate("cat ~/.many-ai-cli/config.yaml").await;
+    assert_eq!(record.data().summary.risk, "high");
+    f.rules.set_approve_all(Scope::AllSessions, true);
+    assert!(!f.rules.try_apply(id, &record).await.unwrap());
+    assert_eq!(sent(&f), 0);
+    assert!(f.core.details(id).unwrap().approval.record.is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn approve_all_for_one_session_does_not_answer_another() {
     let f = Fixture::new(false);
     let (first, _) = f.inline_candidate("npm test").await;

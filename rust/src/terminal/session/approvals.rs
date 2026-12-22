@@ -340,6 +340,8 @@ impl ApprovalActions for SessionEngine {
         // Kept, it would vouch for the next prompt with this command's `Verified`.
         s.pending_shell = None;
         s.refresh_awaiting();
+        s.recompute_workflow_active(now);
+        s.snapshot.activity.normalize();
         if !terminal(&s.snapshot.state) {
             let previous = s.snapshot.state.clone();
             s.snapshot.state = s.snapshot.activity.display_state().into();

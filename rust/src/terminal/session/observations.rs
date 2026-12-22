@@ -91,11 +91,9 @@ impl SessionEngine {
             s.retire_iris_confirmation();
         }
         let eligible = s.native_detection_eligible(now);
-        if eligible
-            && !s.marker_source.is_transcript(&s.snapshot.provider)
-            && let Some(marker) = marker::extract_vt(&s.vt)
-        {
-            let (marker_effects, warning) = s.observe_marker(Some(marker), "go_vt", now)?;
+        let read_each_chunk = self.options.native_settle.is_zero() && eligible;
+        if read_each_chunk {
+            let (marker_effects, warning) = s.scan_vt_marker(now)?;
             effects.0.extend(marker_effects.0);
             marker_warning = warning;
         }
@@ -105,13 +103,17 @@ impl SessionEngine {
             data: chunk.bytes,
             ..Default::default()
         }));
-        // The screen is not read here. A CLI that redraws its history (after a
-        // resize, a card switch or its own refresh) passes old prompts through
-        // the visible screen while it streams; `evaluate_idle` reads the screen
-        // once it has been quiet for `NATIVE_SETTLE`.
+        // The screen is not read here, for markers or native prompts. A CLI
+        // that redraws its history (after a resize, a card switch or its own
+        // refresh; Antigravity repaints the whole conversation) passes old
+        // prompts and old markers through the visible screen while it streams,
+        // and each one read mid-redraw became a new record at the current
+        // epoch: answered questions came back as fresh popups, and a folded
+        // popup reopened. `evaluate_idle` reads the screen once it has been
+        // quiet for `NATIVE_SETTLE`.
         if !s.usage_probe && s.snapshot.provider != "shell" {
             s.native_scan_pending = true;
-            if self.options.native_settle.is_zero() && eligible {
+            if read_each_chunk {
                 s.native_scan_pending = false;
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
                 effects.0.extend(s.scan_native_prompt(&phrases, now).0);
@@ -310,9 +312,39 @@ impl SessionEngine {
                         "negative transcript offset".into(),
                     ));
                 }
+                let prev_offset = s.transcript_offset;
+                let same_path = !s.transcript.native_log_path.is_empty()
+                    && s.transcript.native_log_path == path.to_string_lossy();
                 s.transcript.native_log_path = path.to_string_lossy().into_owned();
                 s.transcript.agent_session_id = agent_session_id;
+                // The conversation this session follows now goes on its row,
+                // so it can be opened again after the session stops: the id
+                // the transcript file is named after (Claude, Codex), else the
+                // one the session holds. Written again only when it changes
+                // (Claude `/resume` or `/clear`, a new Codex thread).
+                let conversation =
+                    crate::core_provider_session::conversation_id_in_file_name(&path)
+                        .unwrap_or_else(|| s.transcript.agent_session_id.trim().to_owned());
+                if !s.usage_probe
+                    && crate::core_provider_session::conversation_id_shape(&conversation)
+                    && conversation != s.saved_conversation_id
+                {
+                    s.saved_conversation_id = conversation.clone();
+                    effects
+                        .0
+                        .push(CoreEffect::Persist(PersistenceEffect::AgentSession {
+                            session: id,
+                            agent_session_id: conversation,
+                        }));
+                }
                 s.transcript_offset = safe_offset;
+                if s.snapshot.state == "running"
+                    && same_path
+                    && safe_offset > prev_offset
+                    && prev_offset > 0
+                {
+                    s.live_transcript_grew_at = Some(now);
+                }
                 if !s.marker_source.resolved_path.as_os_str().is_empty()
                     && s.marker_source.resolved_path != path
                 {
@@ -336,11 +368,14 @@ impl SessionEngine {
                     && s.subagent_activity_at.is_none_or(|m| latest > m)
                 {
                     s.subagent_activity_at = Some(latest);
+                    s.subagent_activity_observed_at = Some(now);
                     let push = s.note_growth(timestamp(now)?, now);
                     effects.0.extend(push.map(CoreEffect::Broadcast));
                 }
             }
             SessionObservation::Workflow(progress) => {
+                let before = s.snapshot.activity.clone();
+                let old = s.snapshot.state.clone();
                 s.workflow = Some(progress.clone());
                 effects.0.push(CoreEffect::Broadcast(proto::Message {
                     r#type: "workflow_progress".into(),
@@ -354,8 +389,31 @@ impl SessionEngine {
                         binding,
                         progress,
                     }));
+                if !terminal(&s.snapshot.state) {
+                    s.refresh_awaiting();
+                    s.recompute_workflow_active(now);
+                    s.snapshot.activity.normalize();
+                    s.snapshot.state = s.snapshot.activity.display_state().into();
+                    s.restart_stall_clock(&old, now);
+                    if old == "running"
+                        && s.snapshot.state == "standby"
+                        && let Ok(end) = s.schedule_fallback(now)
+                    {
+                        effects.0.extend(end.0);
+                    }
+                    if before != s.snapshot.activity || old != s.snapshot.state {
+                        effects.0.push(CoreEffect::Broadcast(s.activity_update()));
+                        effects.0.push(CoreEffect::Notify(CoreEvent::SessionState {
+                            binding,
+                            activity: s.snapshot.activity.clone(),
+                            display_state: s.snapshot.state.clone(),
+                        }));
+                    }
+                }
             }
             SessionObservation::Subagents(tree) => {
+                let before = s.snapshot.activity.clone();
+                let old = s.snapshot.state.clone();
                 s.subagents = (!tree.nodes.is_empty()).then(|| tree.clone());
                 effects.0.push(CoreEffect::Broadcast(proto::Message {
                     r#type: "subagent_tree".into(),
@@ -369,6 +427,27 @@ impl SessionEngine {
                         binding,
                         tree,
                     }));
+                if !terminal(&s.snapshot.state) {
+                    s.refresh_awaiting();
+                    s.recompute_workflow_active(now);
+                    s.snapshot.activity.normalize();
+                    s.snapshot.state = s.snapshot.activity.display_state().into();
+                    s.restart_stall_clock(&old, now);
+                    if old == "running"
+                        && s.snapshot.state == "standby"
+                        && let Ok(end) = s.schedule_fallback(now)
+                    {
+                        effects.0.extend(end.0);
+                    }
+                    if before != s.snapshot.activity || old != s.snapshot.state {
+                        effects.0.push(CoreEffect::Broadcast(s.activity_update()));
+                        effects.0.push(CoreEffect::Notify(CoreEvent::SessionState {
+                            binding,
+                            activity: s.snapshot.activity.clone(),
+                            display_state: s.snapshot.state.clone(),
+                        }));
+                    }
+                }
             }
             SessionObservation::Done(summary) => {
                 effects
@@ -555,6 +634,7 @@ impl SessionEngine {
         let mut questions = self.open_idle_text_questions(now);
         let mut state = lock(&self.state);
         let mut effects = CoreEffects::default();
+        let mut marker_warnings = Vec::new();
         for s in state.sessions.values_mut() {
             if terminal(&s.snapshot.state) {
                 continue;
@@ -568,6 +648,15 @@ impl SessionEngine {
                 && s.native_detection_eligible(now)
             {
                 s.native_scan_pending = false;
+                // Marker first, as `observe_output` reads it when the settle
+                // window is zero: an open native record still blocks a VT marker.
+                match s.scan_vt_marker(now) {
+                    Ok((marker_effects, warning)) => {
+                        effects.0.extend(marker_effects.0);
+                        marker_warnings.extend(warning);
+                    }
+                    Err(error) => self.warn("approval marker scan failed", &error),
+                }
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
                 effects.0.extend(s.scan_native_prompt(&phrases, now).0);
             }
@@ -575,9 +664,7 @@ impl SessionEngine {
                 now.duration_since(at).unwrap_or_default() >= self.options.idle_after
             });
             s.refresh_awaiting();
-            s.snapshot.activity.workflow_active = (s.completion.codex_turn_active
-                || !s.snapshot.activity.output_idle)
-                && !s.snapshot.activity.awaiting_user;
+            s.recompute_workflow_active(now);
             s.snapshot.activity.normalize();
             s.snapshot.state = s.snapshot.activity.display_state().into();
             s.restart_stall_clock(&old, now);
@@ -600,6 +687,10 @@ impl SessionEngine {
             }
         }
         questions.0.extend(state.route(effects).0);
+        drop(state);
+        for warning in marker_warnings {
+            self.warn("approval marker suppressed: corrupt block", &warning);
+        }
         questions
     }
 }
@@ -745,6 +836,21 @@ impl Session {
         }
         effects
     }
+    /// Reads the screen (and its scrollback tail) for an approval marker, unless
+    /// the CLI transcript is this session's marker source. Called only for a
+    /// settled screen, or for every chunk when the settle window is zero.
+    fn scan_vt_marker(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<(CoreEffects, Option<SessionError>), SessionError> {
+        if self.marker_source.is_transcript(&self.snapshot.provider) {
+            return Ok((CoreEffects::default(), None));
+        }
+        let Some(marker) = marker::extract_vt(&self.vt) else {
+            return Ok((CoreEffects::default(), None));
+        };
+        self.observe_marker(Some(marker), "go_vt", now)
+    }
     /// Whether the screen is read for approvals (markers and native prompts).
     pub(super) fn native_detection_eligible(&self, now: Timestamp) -> bool {
         !self.usage_probe
@@ -819,6 +925,8 @@ impl Session {
         };
         self.snapshot.transcript_grew_at = at;
         self.subagent_activity_at = None;
+        self.subagent_activity_observed_at = None;
+        self.live_transcript_grew_at = None;
         self.transcript_grew_sent_at = Some(now);
         self.transcript_grew_pending = false;
         true
@@ -929,15 +1037,53 @@ impl Session {
             }
         }
     }
+    pub(super) fn has_active_workflow(&self) -> bool {
+        self.workflow.as_ref().is_some_and(|w| {
+            w.detected
+                && !w.settled
+                && (w.running > 0
+                    || w.pending > 0
+                    || w.waiting_dynamic > 0
+                    || (w.total > 0 && w.done < w.total))
+        })
+    }
+    pub(super) fn has_running_subagents(&self) -> bool {
+        self.subagents
+            .as_ref()
+            .is_some_and(|t| t.nodes.iter().any(|n| n.state == "running"))
+    }
+    pub(super) fn has_recent_subagent_activity(&self, now: Timestamp) -> bool {
+        // Larger than the 10s subagent log probe interval so active subagent
+        // work keeps the session running across quiet PTY stretches (A2).
+        const SUBAGENT_ACTIVE_GRACE: Duration = Duration::from_secs(25);
+        self.subagent_activity_observed_at.is_some_and(|at| {
+            now.duration_since(at)
+                .is_ok_and(|age| age < SUBAGENT_ACTIVE_GRACE)
+        })
+    }
+    pub(super) fn has_recent_transcript_growth(&self, now: Timestamp) -> bool {
+        const TRANSCRIPT_GROWTH_ACTIVE_GRACE: Duration = Duration::from_secs(15);
+        self.live_transcript_grew_at.is_some_and(|at| {
+            now.duration_since(at)
+                .is_ok_and(|age| age < TRANSCRIPT_GROWTH_ACTIVE_GRACE)
+        })
+    }
+    pub(super) fn recompute_workflow_active(&mut self, now: Timestamp) {
+        let active_work = !self.snapshot.activity.output_idle
+            || self.completion.codex_turn_active
+            || self.completion.provider_open_tools
+            || self.has_active_workflow()
+            || self.has_running_subagents()
+            || self.has_recent_subagent_activity(now)
+            || self.has_recent_transcript_growth(now);
+        self.snapshot.activity.workflow_active =
+            active_work && !self.snapshot.activity.awaiting_user;
+    }
     pub(super) fn refresh_approval_activity(&mut self, now: Timestamp) -> Option<proto::Message> {
         let before = self.snapshot.activity.clone();
         let before_state = self.snapshot.state.clone();
         self.refresh_awaiting();
-        if self.completion.codex_turn_active {
-            // Resolving an approval resumes the same provider turn immediately,
-            // even if no terminal output has arrived since the approval closed.
-            self.snapshot.activity.workflow_active = !self.snapshot.activity.awaiting_user;
-        }
+        self.recompute_workflow_active(now);
         self.snapshot.activity.normalize();
         if terminal(&self.snapshot.state) {
             return None;

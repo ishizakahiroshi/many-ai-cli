@@ -19,7 +19,7 @@ import {
   acpProviderIds, onProviderDeclarationsChanged, providerLongLabel,
 } from './provider-declarations.js';
 import {
-  applyEventsResponse, diffLines, emptyState, permissionAnswer,
+  applyEventsResponse, diffLines, emptyState, liveOrder, permissionAnswer, waitingSessions,
 } from './agent-session-model.js';
 import type { AgentEvent, PendingPermission, SessionState, TimelineItem } from './agent-session-model.js';
 
@@ -28,6 +28,10 @@ type SessionView = {
   phase: 'idle' | 'running' | 'ended'; ended_reason?: string | null; log_file?: string | null;
   can_list_agent_sessions: boolean; can_resume: boolean; can_close: boolean; accepts_images: boolean;
   bypass_permissions?: boolean;
+  // 許可の確認を待っている要求の数（中身は出来事の応答の pending_permissions にだけある）。
+  waiting_permissions?: number;
+  // 看板で任された仕事のために Hub が開いた会話（unattended_board_runs の AI だけ）。
+  board?: { project: string; item_id: string; request_id: string } | null;
 };
 type SavedSession = { file: string; provider: string; cwd: string; agent_session_id: string; started_at: string };
 type AgentConversation = { agent_session_id: string; cwd?: string; title?: string; updated_at?: string };
@@ -235,13 +239,23 @@ async function showList(preset?: AgentSessionPreset): Promise<void> {
     if (!current(epoch)) return;
     live.lastElementChild?.remove();
     if (!list.sessions.length) live.append(node('p', tr('empty_live'), 'agent-session-note'));
-    for (const view of list.sessions) {
+    showWaiting(waitingSessions(list.sessions));
+    // 許可の確認を待つ会話、看板の仕事、そのほかの順。看板の仕事はカードの番号を行の頭に出す。
+    for (const view of liveOrder(list.sessions)) {
       const row = node('div', '', 'agent-session-row');
+      const where = `${providerLongLabel(view.provider)} · ${view.cwd}`;
       row.append(
-        node('span', `${providerLongLabel(view.provider)} · ${view.cwd}`, 'agent-session-row-main'),
+        node('span', view.board ? `${t('agent_session_board_row', { item: view.board.item_id })} · ${where}` : where, 'agent-session-row-main'),
         node('span', tr('phase_' + view.phase), 'agent-session-badge'),
       );
+      const waiting = view.waiting_permissions ?? 0;
+      if (waiting > 0) row.append(node('span', t('agent_session_waiting_badge', { count: String(waiting) }), 'agent-session-badge agent-session-badge-waiting'));
       if (view.bypass_permissions) row.append(node('span', tr('bypass_badge'), 'agent-session-badge'));
+      if (view.board) {
+        const boardBadge = node('span', tr('board_badge'), 'agent-session-badge');
+        boardBadge.title = view.board.item_id;
+        row.append(boardBadge);
+      }
       row.append(button(tr('open'), () => void showSession(view), 'primary'));
       live.append(row);
     }
@@ -342,7 +356,13 @@ function showSession(initial: SessionView): void {
   const bypassBadge = node('span', tr('bypass_badge'), 'agent-session-badge');
   bypassBadge.title = tr('bypass_permissions_note');
   bypassBadge.hidden = !view.bypass_permissions;
-  top.append(back, title, phase, bypassBadge);
+  // 看板の仕事のために Hub が開いた会話は、最初の頼みが本人のものでないことを、開いている間ずっと出す。
+  const boardBadge = node('span', tr('board_badge'), 'agent-session-badge');
+  boardBadge.hidden = !view.board;
+  if (view.board) boardBadge.title = view.board.item_id;
+  top.append(back, title, phase, bypassBadge, boardBadge);
+  const boardNote = node('p', view.board ? t('agent_session_board_note', { item: view.board.item_id }) : '', 'agent-session-note');
+  boardNote.hidden = !view.board;
   const meta = node('p', '', 'agent-session-note');
   const timeline = node('div', '', 'agent-session-timeline');
   timeline.setAttribute('aria-live', 'polite');
@@ -392,7 +412,7 @@ function showSession(initial: SessionView): void {
   const conversations = node('div', '', 'agent-session-group');
   conversations.hidden = true;
   tools.append(usageBtn, conversationsBtn, endBtn);
-  content.append(top, meta, timeline, permissions, retry, composer, tools, usageBox, endConfirm, conversations);
+  content.append(top, boardNote, meta, timeline, permissions, retry, composer, tools, usageBox, endConfirm, conversations);
 
   function confirmEnd(): void {
     endConfirm.hidden = false;
@@ -447,6 +467,7 @@ function showSession(initial: SessionView): void {
       for (const b of buttons) b.disabled = true;
       try {
         await request('/api/acp/sessions/' + view.id + '/permission', post(body));
+        void refreshWaiting();
       } catch (error) {
         if (current(epoch)) { showError(error); for (const b of buttons) b.disabled = false; }
       }
@@ -474,8 +495,12 @@ function showSession(initial: SessionView): void {
     meta.hidden = parts.length === 0;
     timeline.replaceChildren(...state.items.map(renderItem));
     if (nearBottom) timeline.scrollTop = timeline.scrollHeight;
-    // 許可のボタンは Hub の保留中の記録（pending_permissions）だけから作る。
-    permissions.replaceChildren(...state.pending.map(permissionBlock));
+    // 許可のボタンは Hub の保留中の記録（pending_permissions）だけから作る。待っている間は、
+    // 何件待っているかを頭に出す（狭い画面でも見えるよう、この欄は下に貼り付く）。
+    permissions.replaceChildren(
+      ...(state.pending.length ? [node('p', t('agent_session_permissions_waiting', { count: String(state.pending.length) }), 'agent-session-permissions-head')] : []),
+      ...state.pending.map(permissionBlock),
+    );
     const ended = phaseNow === 'ended';
     composer.hidden = ended;
     send.disabled = state.phase === 'running';
@@ -527,3 +552,37 @@ function showSession(initial: SessionView): void {
 document.addEventListener('click', (event) => {
   if ((event.target as Element)?.closest?.('[data-open-agent-sessions]')) openAgentSessions();
 });
+
+// ---- サイドバーのボタンの数（許可の確認を待っている会話） ----
+// 人がいない間に看板の仕事の会話が許可を待っていても、画面を開いている人に分かるように、
+// ボタンに数を出す。数えるだけで、何も答えない。取れなかったときは前の数のまま、次の回に聞き直す
+// （看板で任された仕事のボタンと同じ間隔の考え方。画面が隠れている間は聞かない）。
+const WAITING_REFRESH_MS = 30_000;
+let waitingLoading = false;
+
+function showWaiting(count: number): void {
+  for (const el of document.querySelectorAll<HTMLElement>('[data-agent-sessions-waiting]')) {
+    el.textContent = count ? String(count) : '';
+    el.hidden = count === 0;
+    el.title = count ? t('agent_session_waiting_title', { count: String(count) }) : '';
+  }
+}
+
+async function refreshWaiting(): Promise<void> {
+  if (waitingLoading || document.hidden) return;
+  waitingLoading = true;
+  try {
+    const response = await apiFetch('/api/acp/sessions?saved=0');
+    if (response.ok) {
+      const list = await response.json() as { sessions?: SessionView[] };
+      showWaiting(waitingSessions(Array.isArray(list.sessions) ? list.sessions : []));
+    }
+  } catch (_) { /* 前の数のまま。次の回に聞き直す */ }
+  finally { waitingLoading = false; }
+}
+
+if (typeof window !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshWaiting(); });
+  setInterval(() => void refreshWaiting(), WAITING_REFRESH_MS);
+  queueMicrotask(() => void refreshWaiting());
+}

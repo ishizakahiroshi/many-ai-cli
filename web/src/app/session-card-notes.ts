@@ -9,6 +9,7 @@ export interface CardNoteSession {
   worktree_branch?: string;
   handoff_from?: number;
   board_notify_pending?: boolean;
+  last_notice?: string;
 }
 
 export interface CardBaselines {
@@ -18,7 +19,7 @@ export interface CardBaselines {
 }
 
 export interface CardNote {
-  kind: 'permission' | 'branch' | 'note' | 'role' | 'headless' | 'worktree' | 'handoff-from' | 'handoff-to' | 'board';
+  kind: 'permission' | 'branch' | 'note' | 'role' | 'headless' | 'worktree' | 'handoff-from' | 'handoff-to' | 'board' | 'notice';
   labelKey: string;
   value: string;
 }
@@ -62,5 +63,6 @@ export function collectCardNotes(session: CardNoteSession, baselines: CardBaseli
   if (session.handoff_from) notes.push({ kind: 'handoff-from', labelKey: 'card_handoff_from_tooltip', value: String(session.handoff_from) });
   if (successorID) notes.push({ kind: 'handoff-to', labelKey: 'card_handoff_to_tooltip', value: String(successorID) });
   if (session.board_notify_pending) notes.push({ kind: 'board', labelKey: 'card_board_update_pending', value: '' });
+  if (session.last_notice) notes.push({ kind: 'notice', labelKey: 'card_note_notice', value: session.last_notice });
   return notes;
 }

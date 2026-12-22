@@ -107,7 +107,7 @@ test('actual snapshot caller builds the FULL session map before family correlati
   purgeLocalStateForHubRestart:noop,setApprovalFoldScope:noop,requestSessionDismiss:noop,deriveProjectKeyFromCwd:()=> 'example',addToSessionOrder:noop,
   noteSpawnSnapshot:(_instance:string,all:any[])=>{seen=all.map(s=>s.id);assert.equal(all.find(s=>s.id===2).parent_session_id,1);},
   document:{dispatchEvent:noop,getElementById:()=>({textContent:''})},Event:class{},window:{},t:(key:string)=>key,
-  migratePinnedSessionsOnce:noop,renderSessionList:noop,checkApprovalOnStartup:noop,syncElapsedTimer:noop};
+  migratePinnedSessionsOnce:noop,renderSessionList:noop,checkApprovalOnStartup:noop,syncElapsedTimer:noop,refreshSessionCards:noop};
  runInNewContext(compile('function apply(m:any) {\n'+text.slice(start,end)+'\n}\n}\nglobalThis.apply=apply;'),ctx);
  ctx.apply({type:'snapshot',hub_instance:'hub-A',sessions:[session(2,'r',{parent_session_id:1}),session(1,'r')]});assert.deepEqual([...seen],[2,1]);
 });
@@ -226,18 +226,20 @@ test('actual headless progress caller replaces only a newer snapshot of a headle
 
 test('actual snapshot caller keeps a completed headless run with its final progress and dismisses others',()=>{
  const text=source('ws-client.ts'),start=text.indexOf("  if (m.type === 'snapshot') {"),end=text.indexOf("  } else if (m.type === 'session_update')",start);
- const sessions=new Map();const dismissed:number[]=[],scheduled:number[]=[];const noop=()=>{};
+ const sessions=new Map();const dismissed:number[]=[],scheduled:number[]=[];const noop=()=>{};let cardRefreshes=0;
  const ctx:any={receiveHeadlessProgress,setHeadlessConnected,isHeadlessSession:isHeadless,scheduleDeadSessionDismiss:(id:number)=>scheduled.push(id),
   sessions,_hubInstance:'',_pendingOpenSessionId:0,pendingOpenFromReconnect:false,purgeLocalStateForHubRestart:noop,setApprovalFoldScope:noop,
   requestSessionDismiss:(id:number)=>dismissed.push(id),deriveProjectKeyFromCwd:()=> 'example',addToSessionOrder:noop,noteSpawnSnapshot:noop,
   document:{dispatchEvent:noop,getElementById:()=>({textContent:''})},Event:class{},window:{},t:(key:string)=>key,
-  migratePinnedSessionsOnce:noop,renderSessionList:noop,checkApprovalOnStartup:noop,syncElapsedTimer:noop};
+  migratePinnedSessionsOnce:noop,renderSessionList:noop,checkApprovalOnStartup:noop,syncElapsedTimer:noop,refreshSessionCards:()=>{cardRefreshes++;}};
  runInNewContext(compile('function apply(m:any) {\n'+text.slice(start,end)+'\n}\n}\nglobalThis.apply=apply;'),ctx);
  const final=headlessProgress({sequence:5,state:'completed',ended_at_ms:3,cost:{amount_usd:0.25,currency:'USD',kind:'result',coverage:'cli-result'}});
  ctx.apply({type:'snapshot',hub_instance:'hub-A',sessions:[{id:1,state:'completed',cwd:'/repos/example'},
   {id:2,state:'completed',execution_mode:'headless',cwd:'/repos/example',headless_progress:final},
   {id:3,state:'running',execution_mode:'headless',cwd:'/repos/example',headless_progress:{...final,elapsed_ms:-1}}]});
  assert.deepEqual(dismissed,[1]);assert.deepEqual(scheduled,[2]);
+ // 止まった会話のカード（Hub のデータベースが正本）を、今の一覧が揃ったあとに取り直す。
+ assert.equal(cardRefreshes,1);
  assert.equal(sessions.get(2).headless_progress.cost.amount_usd,0.25);
  // A snapshot that fails the allowlist is dropped rather than shown.
  assert.equal(sessions.get(3).headless_progress,null);
@@ -245,18 +247,34 @@ test('actual snapshot caller keeps a completed headless run with its final progr
 
 test('actual session_end caller keeps a completed headless card and its pane placement',()=>{
  const text=source('ws-client.ts'),start=text.indexOf("  } else if (m.type === 'session_end') {"),end=text.indexOf("  } else if (m.type === 'session_removed')",start);
- const removed:number[]=[],dismissed:number[]=[],ended:number[]=[],scheduled:number[]=[];const noop=()=>{};
+ const removed:number[]=[],dismissed:number[]=[],ended:number[]=[],scheduled:number[]=[];const noop=()=>{};let cardRefreshes=0;
  const headless:any={id:17,execution_mode:'headless',state:'running'};
  const ctx:any={sessions:new Map([[17,headless],[18,{id:18,state:'running'}]]),activeSessionId:0,isHeadlessSession:isHeadless,
   window:{multiPaneManager:{onSessionEnded:(id:number)=>ended.push(id)}},scheduleGitLockCheck:noop,
   requestSessionDismiss:(id:number)=>dismissed.push(id),removeLocalSession:(id:number)=>removed.push(id),
   updateInputAffordance:noop,syncLiveStatusDomForActive:noop,clearApprovalMarkerSuppressed:noop,removeApprovalAutoSwitchTarget:noop,
-  maybeAutoSwitchToNextApproval:noop,scheduleDeadSessionDismiss:(id:number)=>scheduled.push(id)};
+  maybeAutoSwitchToNextApproval:noop,scheduleDeadSessionDismiss:(id:number)=>scheduled.push(id),refreshSessionCards:()=>{cardRefreshes++;}};
  runInNewContext(compile('function apply(m:any) {\n  if (false) {\n'+text.slice(start,end)+'\n  }\n}\nglobalThis.apply=apply;'),ctx);
  ctx.apply({type:'session_end',session_id:17,state:'completed'});
  ctx.apply({type:'session_end',session_id:18,state:'completed'});
  assert.equal(headless.state,'completed');assert.deepEqual(scheduled,[17]);
  assert.deepEqual(removed,[18]);assert.deepEqual(dismissed,[18]);assert.deepEqual(ended,[18]);
+ // 止まった物はカードになるので取り直す（すぐ閉じる完了の物は session_removed の側で取り直す）。
+ assert.equal(cardRefreshes,1);
+});
+
+// 止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の A2）: Hub が動いている間に止まった物は、
+// 続きから開けるカードがあれば 24 時間でも片付けない。カードにならない物は今までどおり翌日に片付ける。
+test('actual dead-session timer keeps a stopped session that has a card, and dismisses one without',()=>{
+ const text=source('ws-client.ts'),start=text.indexOf('function scheduleDeadSessionDismiss'),end=text.indexOf('export function _connectWs',start);
+ assert.ok(start>=0&&end>start);
+ const timers:Array<()=>void>=[];const dismissed:number[]=[];
+ const ctx:any={autoDismissTimers:new Map(),setTimeout:(fn:()=>void)=>{timers.push(fn);return timers.length;},
+  dismissSession:(id:number)=>dismissed.push(id),sessionCardForLive:(id:number)=>id===5?{session_db_id:50,live_session_id:5}:null};
+ runInNewContext(compile(text.slice(start,end))+'\nglobalThis.schedule=scheduleDeadSessionDismiss;',ctx);
+ ctx.schedule(5);ctx.schedule(6);
+ for(const fire of timers)fire();
+ assert.deepEqual(dismissed,[6]);
 });
 
 // 画面から足した AI（モデルと考える量を起動の引数で受け取る定義）を、新しいセッションの画面から起動する。

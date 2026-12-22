@@ -119,6 +119,45 @@ pub fn resolve_argv(definition: &Definition, selected: &str) -> Result<Vec<Strin
         .collect())
 }
 
+// Only reviewed terminal CLIs with a standalone "update" and "--version"
+// interface may use the dashboard maintenance routes while human-only.
+// Never inherit a replacement command, extra arguments or a fallback binary.
+fn dashboard_updater(def: &Definition) -> bool {
+    def.human_only
+        && !crate::profile::declared::connects_over_acp(def)
+        && def.launch.as_ref().is_some_and(|launch| {
+            launch.executable_candidates.is_empty()
+                && include_str!("dashboard-updaters.list")
+                    .lines()
+                    .any(|name| !name.is_empty() && name == launch.executable)
+        })
+        && def.update.as_ref().is_none_or(|u| {
+            u.executable.is_empty()
+                && (u.args.is_empty() || u.args == ["update"])
+                && (u.version_args.is_empty() || u.version_args == ["--version"])
+        })
+}
+
+// Older registrations have no update arguments. Expose the same disabled
+// default to both the dashboard editor and the planner without rewriting disk.
+pub(crate) fn apply_dashboard_defaults(def: &mut Definition) {
+    if dashboard_updater(def) {
+        let update = def.update.get_or_insert_with(Default::default);
+        update.enabled.get_or_insert(false);
+        if update.args.is_empty() {
+            update.args.push("update".into());
+        }
+    }
+}
+
+pub(crate) fn dashboard_maintenance_enabled(def: &Definition) -> bool {
+    dashboard_updater(def)
+        && def
+            .update
+            .as_ref()
+            .is_some_and(|u| u.enabled == Some(true) && u.args == ["update"])
+}
+
 /// `resolve` is the platform executable lookup owned by the caller. It is called
 /// for B even when A was found. An absent B never falls back to A's resolved path.
 pub fn plan_update(
@@ -127,11 +166,11 @@ pub fn plan_update(
     mut resolve: impl FnMut(&str) -> Option<PathBuf>,
 ) -> Result<UpdatePlan, Unavailable> {
     // Before anything is looked up: a built-in reads as it shipped.
-    if crate::profile::declared::resolved_for(&definition.id, Some(definition))
+    let human_only = crate::profile::declared::resolved_for(&definition.id, Some(definition))
         .as_ref()
         .and_then(crate::profile::declared::human_only_reason)
-        .is_some()
-    {
+        .is_some();
+    if human_only && !dashboard_updater(definition) {
         return Err(Unavailable::HumanOnly);
     }
     let launch = definition
@@ -147,6 +186,9 @@ pub fn plan_update(
         .find_map(|name| resolve(name).map(|p| (name.to_string(), p)))
         .ok_or(Unavailable::NotInstalled)?;
     let update = definition.update.as_ref();
+    if human_only && !dashboard_maintenance_enabled(definition) {
+        return Err(Unavailable::UpdateDisabled);
+    }
     if !update_enabled(update) {
         return Err(if update.is_some_and(|u| u.login_may_be_required) {
             Unavailable::LoginMayBeRequired

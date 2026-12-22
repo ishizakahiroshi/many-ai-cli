@@ -59,6 +59,14 @@ impl SessionEngine {
             reason,
         }]))
     }
+    /// A start that continues stopped row `from` was launched and has not
+    /// registered or failed yet (its wrapper is still starting).
+    pub fn resume_pending(&self, from: DbSessionId) -> bool {
+        lock(&self.state)
+            .spawn_proofs
+            .values()
+            .any(|pending| pending.metadata.resumed_from == Some(from))
+    }
 }
 impl ProviderUpdateAdmission for SessionEngine {
     fn begin_provider_spawn(

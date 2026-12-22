@@ -127,6 +127,27 @@ impl SubscriptionLauncher {
             write,
         )
     }
+    /// Read-only capability inspection (browser integration, visible skills,
+    /// MCP server counts, and settings sync drift). Never reads credentials or
+    /// writes to disk.
+    pub fn profile_capabilities(
+        &self,
+        provider: &str,
+        profile: &config::SubscriptionProfile,
+        base_environment: &[String],
+    ) -> io::Result<diagnostics::ProfileCapabilities> {
+        if adapter(provider).is_none() {
+            return Err(invalid("provider does not support subscription profiles"));
+        }
+        seed::profile_capabilities(
+            &self.paths,
+            &self.home,
+            &self.hub_cwd,
+            base_environment,
+            provider,
+            profile,
+        )
+    }
     pub fn launch(
         &self,
         cfg: &Config,

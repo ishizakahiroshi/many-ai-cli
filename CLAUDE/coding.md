@@ -1,6 +1,7 @@
 # many-ai-cli コーディング規約
 
-> 最終更新: 2026-10-19(月) 23:29:43 — 本線を Rust 版へ移したことを冒頭に注記（本文の Go 前提の記述は未改訂）
+> 最終更新: 2026-12-20(日) 19:12:03 — Rust 版の build.rs 資産整合（web/src 新規 .ts 不可）・新規 HTTP ルート登録・API スキーマ照合の注意を追記
+> 2026-10-19(月) 23:29:43 — 本線を Rust 版へ移したことを冒頭に注記（本文の Go 前提の記述は未改訂）
 >
 > **2026-10-19 から本線は Rust 版（develop）で、Go 版のソースは `go/` に凍結した。** 本書の Go 固有の記述（gofmt・go build・goreleaser・`internal/` のパス等）は凍結した Go 版の記録として読む。Rust 版のビルド・構文確認は `CLAUDE.md` の「AI 作業共通ルール」と `rust/README.md` を正とする。本書の Rust 版への書き換えは `docs/local/pending_rust-design-index-remap.md`。
 > 2026-10-09(金) 19:36:22 — 全修正の普段のビルド元への反映を明文化
@@ -112,6 +113,12 @@
   - **AI の確認では `bun run test` も `bun --cwd web test` も使わない。** package の `test` は先頭で `bun run build` を実行して `web/dist` を書き換える（ビルドはユーザーが行う決まり）。ビルドせずに走らせるには、`web` ディレクトリで `bun test ./tests/<name>.test.ts`、fixture なら `bun test ./src/app/<name>-fixtures.ts` を使う（2026-09-23 と 2026-09-24 に同じ取り違えが 2 回）
 - **手動検証:** 4 ペイン（Claude × 2 / Codex × 2）並列起動 + Hub UI を別画面で常時表示して動作を確認する（画面の仕様は README とソースが正本）
 
+### Rust 版の実装時の注意（build.rs・HTTP ルート・API 突き合わせ）
+
+- **AI 作業中に `web/src/` 配下へ新規 `.ts` ファイルを作らない。** `rust/build.rs` の `asset_contract::validate_web_assets` は `web/src/` と `web/dist/` の 1 対 1 整合を検査する。AI は `bun run build` を実行しない決まりのため、`web/src/` に新規ファイルを増やすと直後の `cargo check` / `cargo test` が `missing generated Web asset` で止まる。新しい純粋関数やロジックは既存の `web/src/app/*.ts` へ追記し、新規テストは `web/src/` 外の `web/tests/*.test.ts` へ置く
+- **新規 HTTP ルートを Rust へ足すときは 2 点を同時に更新する。** `rust/src/hub/router.rs` の `needs_owned_request`（owned handler の場合）と、`rust/src/hub/route_coverage.json`（エントリ追加と `http_registrations` / `http_source_bound` 件数）。片方でも抜けると `hub::tests::current_route_ledger_matches_router` が落ちる（既存プレフィックス配下のサブルートは件数増なし）
+- **Web から既存 API を叩く前にハンドラ実コードと既存ラッパーを確認する。** たとえば `POST /api/path-exists` は `{ paths: [...] }` → `{ results: { path: bool } }` であり、エンドポイント名からの推測で `{ path }` を送ると素通りする。新規 `apiFetch` を書く前に `rust/src/hub/*_routes.rs` のスキーマと、同一ファイル内の既存ヘルパ（例: `checkPathsExist`）を照合して再利用する
+
 ### proto / wire 構造体にフィールドを足したら Go oracle fixture を 3 点更新する
 
 `rust/src/proto/` の DTO（`CapabilitySummary` 等）は Go 版が出した正確なバイト列を fixture で固定している。フィールドを足すと次が赤くなる:
@@ -136,6 +143,8 @@ git worktree remove --force <tmp>
 ```
 
 **`web/dist` のコピーを忘れない。** gitignore されているので clean な worktree には存在せず、`internal/hub` は `go:embed` で参照するため、テストではなくパッケージの setup が落ちる（`FAIL ... [setup failed]`）。
+
+**Rust の `cargo test` は、古い `web/dist` の写しでは通らない。** `rust/build.rs` は、`web/dist/index.html` が無いと止まり、続けて `asset_contract::validate_web_assets` で、今の `web/src` から期待する成果物が `web/dist` に全部あるか・主なファイルが空でないか・`.src-hash` が 12 桁の 16 進か、を確かめる（ハッシュの値を今の `web/src` と突き合わせはしない）。そのため、別の作業ツリーの `web/dist` を写しても、`web/src` に足されたファイルの分が欠けていれば `generated Web asset validation failed` で止まる。新しい worktree で `cargo test` を回すには、その worktree の `web` で `bun install --frozen-lockfile` と `bun run build` を先に行う。画面のビルドはユーザーが行う決まりなので、AI はビルドしてよいかを先に聞く（2026-12-18、秘密のパスの判定を直したとき、写した `web/dist` で止まり、試験を回す前に聞き直した）。
 
 2026-09-08、引き継ぎ看板の実装後に `go test ./...` が落ち、実行ごとに違うテストが落ちた。HEAD の worktree で同じコマンドを回したところ同じテストが落ちたため、変更起因ではないと確定できた。
 

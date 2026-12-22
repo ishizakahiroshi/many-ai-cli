@@ -1505,3 +1505,49 @@ async fn a_token_only_start_cannot_declare_its_own_risk_confirmation() {
         .unwrap();
     assert_eq!(f.capture.requests.lock().unwrap().len(), 1);
 }
+
+/// Session cards (resume), C1: an ordinary start records the settings a later
+/// start of the same conversation needs, and nothing of its prompt or request.
+#[tokio::test]
+async fn an_ordinary_start_records_its_settings_for_starting_the_conversation_again() {
+    let f = Fixture::new(SpawnStartOutcome::Started { pid: 42 });
+    let mut body = f.body();
+    body.client_request_id = "request_settings-1".into();
+    body.permission_mode = "bypassPermissions".into();
+    body.utf8_session = true;
+    body.delegation = Some(false);
+    f.spawn(body).await.unwrap();
+    let request = f.capture.requests.lock().unwrap().pop().unwrap();
+    let saved = &request.spec.registration_metadata.launch_spec;
+    let spec: LaunchSpec = serde_json::from_str(saved).unwrap();
+    assert_eq!(
+        spec,
+        LaunchSpec {
+            model: request.spec.model.clone(),
+            model_selection_mode: request.spec.model_selection.clone(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: request.spec.sandbox.clone(),
+            ask_for_approval: request.spec.ask_for_approval.clone(),
+            effort: request.spec.effort.clone(),
+            execution_mode: request.spec.execution_mode.clone(),
+            permission_preset: request.spec.permission_preset.clone(),
+            subscription_profile_id: String::new(),
+            label: "synthetic-ordinary".into(),
+            utf8_session: true,
+            route: String::new(),
+            delegation: false,
+        }
+    );
+    for left_out in [
+        "synthetic injection",
+        "request_settings-1",
+        "initial_prompt",
+        "client_request_id",
+        "handoff_from",
+        "orchestration",
+        "isolate_worktree",
+        "risk_confirmed",
+    ] {
+        assert!(!saved.contains(left_out), "{left_out}: {saved}");
+    }
+}

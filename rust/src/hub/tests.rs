@@ -675,6 +675,49 @@ fn service_settings_first_value_case_fold_null_unknown_and_reload() {
     r.body = br#"{"deferred_enter_ms":"bad","deferred_enter_ms":1}"#.to_vec();
     assert_eq!(router.handle(&r, 1000).response.status, 400);
 }
+/// The number of session cards: 20 until chosen, then one of 10/20/30 only.
+#[test]
+fn session_card_limit_offers_three_choices_and_saves_only_those() {
+    let (_dir, router) = router();
+    let mut r = request();
+    r.path = "/api/session-card-limit".into();
+    r.method = "GET".into();
+    let got = router.handle(&r, 1000).response;
+    assert_eq!(got.status, 200);
+    assert_eq!(json_response(&got)["session_card_limit"], 20);
+    assert_eq!(
+        json_response(&got)["choices"],
+        serde_json::json!([10, 20, 30])
+    );
+    r.method = "POST".into();
+    for bad in [br#"{"session_card_limit":25}"#.to_vec(), br#"{}"#.to_vec()] {
+        r.body = bad;
+        assert_eq!(router.handle(&r, 1000).response.status, 400);
+    }
+    assert_eq!(
+        router
+            .config
+            .snapshot()
+            .unwrap()
+            .config
+            .hub
+            .session_card_limit,
+        0
+    );
+    r.body = br#"{"session_card_limit":30}"#.to_vec();
+    assert_eq!(router.handle(&r, 1000).response.status, 200);
+    let bytes = std::fs::read(router.paths.resource(crate::config::Resource::Config)).unwrap();
+    let loaded =
+        crate::config::Config::from_yaml(std::str::from_utf8(&bytes).unwrap(), &router.paths)
+            .unwrap();
+    assert_eq!(loaded.hub.session_card_limit, 30);
+    r.method = "GET".into();
+    r.body.clear();
+    assert_eq!(
+        json_response(&router.handle(&r, 1000).response)["session_card_limit"],
+        30
+    );
+}
 #[test]
 fn ai_launch_shell_defaults_missing_values_and_roundtrips_explicit_invalid_values() {
     let (_dir, router) = router();
@@ -2624,4 +2667,40 @@ fn tailscale_logins_must_be_exact_login_names() {
     let mut cfg = config();
     cfg.hub.tailscale_logins = vec!["owner@example.com".into()];
     assert!(!about_logins(&cfg));
+}
+
+/// The board-run routes take only the picker's key (`board_run_routes`): a
+/// Hub that has no board-run owner keeps them closed, and the Hub's own token,
+/// in the query or as a Bearer, does not open them.
+#[test]
+fn board_run_routes_do_not_take_the_hub_token() {
+    let (_dir, router) = router();
+    for (method, path) in [
+        ("POST", "/api/board-runs"),
+        ("GET", "/api/board-runs/REQ-20260102-0a0b0c0d"),
+    ] {
+        let mut r = request();
+        r.method = method.into();
+        r.path = path.into();
+        assert_eq!(
+            router.preflight(&r, 1000).unwrap_err().status,
+            503,
+            "{path}"
+        );
+        r.query.clear();
+        r.headers
+            .push(("Authorization".into(), "Bearer synthetic".into()));
+        assert_eq!(
+            router.preflight(&r, 1000).unwrap_err().status,
+            503,
+            "{path}"
+        );
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answered = runtime.block_on(router.handle_async_at(&r, at)).response;
+        assert_eq!(answered.status, 503, "{path}");
+    }
 }

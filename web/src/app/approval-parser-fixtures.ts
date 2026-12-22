@@ -769,3 +769,39 @@ test('corrupt hub marker blocks are rejected', () => {
     CLOSE,
   ]));
 });
+
+test('long-explanation preambles (>20 lines) stay intact for Y/N, single choice, and batch markers (B5)', () => {
+  const OPEN = '[' + 'MANY-AI-CLI' + ']';
+  const CLOSE = '[/' + 'MANY-AI-CLI' + ']';
+  const preambleLines = Array.from({ length: 24 }, (_, i) => `背景の説明行 ${i + 1}: 影響範囲と理由を記載しています。`);
+
+  const yn = parser.extractHubMarkerApproval([
+    OPEN,
+    ...preambleLines,
+    '',
+    'この変更を適用しますか？ (Y:1/N:0)',
+    CLOSE,
+  ]);
+  assert.ok(yn, 'long-preamble Y/N must be parsed');
+  assert.deepEqual(numbers(yn), [1, 0]);
+  assert.ok(String((yn as any)._preamble || '').includes('背景の説明行 1'));
+  assert.ok(String((yn as any)._preamble || '').includes('背景の説明行 24'));
+
+  const batch = parser.extractHubMarkerApproval([
+    OPEN,
+    ...preambleLines,
+    '',
+    'Q1 方式を選びますか？',
+    ' 1. 案 A (Recommended)',
+    ' 2. 案 B',
+    ' N. User specifies',
+    'Q2 範囲を選びますか？',
+    ' 3. 最小 (Recommended)',
+    ' 4. 全体',
+    ' N. User specifies',
+    CLOSE,
+  ]);
+  assert.ok(batch, 'long-preamble batch must be parsed');
+  assert.equal(parser.isBatchOptions(batch), true);
+  assert.ok(String((batch as any)._preamble || '').includes('背景の説明行 24'));
+});

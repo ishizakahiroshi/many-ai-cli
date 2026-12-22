@@ -2108,3 +2108,249 @@ async fn on_a_board_with_generations_work_for_local_claude_from_the_list_is_comp
     assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
     f.cancel.cancel();
 }
+
+// ---- Board runs: what the board says about a picker's taken work ----------
+
+const PICKER_KEY: &str = "synthetic-picker-key-0123456789abcdef";
+
+/// A board that answers every call with `reply` and remembers who asked what.
+struct ReplyBoard {
+    reply: Mutex<serde_json::Value>,
+    seen: Mutex<Vec<(String, String, serde_json::Value)>>,
+}
+async fn answer(
+    axum::extract::State(board): axum::extract::State<Arc<ReplyBoard>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> axum::Json<serde_json::Value> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    lock(&board.seen).push((
+        auth,
+        body["params"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        body["params"]["arguments"].clone(),
+    ));
+    let reply = lock(&board.reply).clone();
+    axum::Json(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "result": {"structuredContent": reply},
+    }))
+}
+
+struct RunsFixture {
+    sync: Arc<BoardSync>,
+    _owner: HubTaskOwner,
+    board: Arc<ReplyBoard>,
+    warnings: Arc<Mutex<Vec<String>>>,
+    cancel: crate::process::Cancellation,
+    // Last: the folder the settings and keys live in, removed when dropped.
+    _root: tempfile::TempDir,
+}
+fn runs_section(root: &Path, url: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "url": url,
+        "assignee": "synthetic-bot",
+        "picker_key_file": root.join("picker.key"),
+        "work_root": root.join("work"),
+        "provider": "synthetic-board",
+        "repos": [{"project": "demo", "path": root.join("repos").join("demo-repo")}],
+    })
+}
+/// `runs` writes `board-runs.json` from the folder and the board's URL; the
+/// Hub's own board.json is written beside it, as a Hub that also syncs has.
+async fn runs_fixture(runs: impl FnOnce(&Path, &str) -> Option<serde_json::Value>) -> RunsFixture {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let board = Arc::new(ReplyBoard {
+        reply: Mutex::new(serde_json::json!({"ok": true, "paused": false, "items": []})),
+        seen: Mutex::default(),
+    });
+    let app = axum::Router::new()
+        .fallback(axum::routing::post(answer))
+        .with_state(board.clone());
+    let cancel = crate::process::Cancellation::default();
+    let stopping = cancel.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { stopping.cancelled().await })
+            .await
+            .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repos").join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(root.path().join("writer.key"), format!("{KEY}\n")).unwrap();
+    std::fs::write(root.path().join("picker.key"), format!("{PICKER_KEY}\n")).unwrap();
+    let url = format!("http://{address}/board/mcp");
+    let settings = serde_json::json!({
+        "schema_version": 1,
+        "url": url,
+        "key_file": root.path().join("writer.key"),
+        "repos": [{"path": repo, "project": "demo"}],
+    });
+    std::fs::write(root.path().join(FILE_NAME), settings.to_string()).unwrap();
+    if let Some(board_runs) = runs(root.path(), &url) {
+        std::fs::write(root.path().join(RUNS_FILE_NAME), board_runs.to_string()).unwrap();
+    }
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let sink = warnings.clone();
+    let sync = BoardSync::new(
+        root.path(),
+        false,
+        owner.handle(),
+        Arc::new(move |operation: &str, detail: &str| {
+            lock(&sink).push(format!("{operation}: {detail}"))
+        }),
+    )
+    .unwrap();
+    RunsFixture {
+        sync,
+        _owner: owner,
+        board,
+        warnings,
+        cancel,
+        _root: root,
+    }
+}
+impl RunsFixture {
+    fn answer_with(&self, reply: serde_json::Value) {
+        *lock(&self.board.reply) = reply;
+    }
+}
+fn taken_item(request: &str, by: &str, request_title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "item_id": "backlog/1", "project": "demo", "kind": "task", "title": "The item's own title",
+        "source_ref": "https://example.com/issues/1", "state": "in_progress",
+        "handoff": {"state": "accepted", "request_id": request, "accepted_by": by,
+                    "title": request_title, "generation": 2},
+    })
+}
+
+/// The Hub asks the board with the picker's key, reads only, and opens work
+/// only when the assignee took exactly this request of this item.
+#[tokio::test]
+async fn the_board_says_whether_the_assignee_took_the_request() {
+    let f = runs_fixture(|root, url| Some(runs_section(root, url))).await;
+    let settings = f.sync.board_runs().expect("the board_runs section is read");
+    assert_eq!(settings.runs.assignee, "synthetic-bot");
+    assert_eq!(settings.projects.len(), 1);
+    assert_eq!(settings.projects[0].0, "demo");
+    let request = "REQ-20260102-0a0b0c0d";
+    f.answer_with(serde_json::json!({"ok": true, "paused": false,
+        "items": [taken_item(request, "synthetic-bot", "Do the requested part")]}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Yes {
+            title: "Do the requested part".into(),
+            source_ref: Some("https://example.com/issues/1".into()),
+        }
+    );
+    // Without a request title, the item's own title names the work.
+    f.answer_with(serde_json::json!({"ok": true, "paused": false,
+        "items": [taken_item(request, "synthetic-bot", "")]}));
+    assert!(matches!(
+        f.sync.taken_by_picker(&settings, "demo", "backlog/1", request).await,
+        Taken::Yes { title, .. } if title == "The item's own title"
+    ));
+    // Another request, another assignee, another item: not this work.
+    for (item, request_asked) in [
+        (
+            taken_item("REQ-20260102-ffffffff", "synthetic-bot", "x"),
+            request,
+        ),
+        (taken_item(request, "someone-else", "x"), request),
+    ] {
+        f.answer_with(serde_json::json!({"ok": true, "paused": false, "items": [item]}));
+        assert_eq!(
+            f.sync
+                .taken_by_picker(&settings, "demo", "backlog/1", request_asked)
+                .await,
+            Taken::No
+        );
+    }
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/2", request)
+            .await,
+        Taken::No
+    );
+    f.answer_with(serde_json::json!({"ok": true, "paused": true, "items": []}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Paused
+    );
+    f.answer_with(serde_json::json!({"ok": false}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Unreached
+    );
+    let seen = lock(&f.board.seen).clone();
+    assert!(!seen.is_empty());
+    for (auth, tool, args) in &seen {
+        assert_eq!(auth, &format!("Bearer {PICKER_KEY}"));
+        assert_eq!(tool, "board_my_work");
+        assert_eq!(args, &serde_json::json!({"project": "demo"}));
+    }
+    f.cancel.cancel();
+}
+
+/// Without `board-runs.json` the routes stay closed. A file with a relative
+/// path, an unknown field, or no repository is not half read: board runs stay
+/// closed, the log says so once, and board.json is read as before.
+#[tokio::test]
+async fn board_runs_are_off_without_the_file_and_refused_when_it_is_unusable() {
+    let f = runs_fixture(|_, _| None).await;
+    assert!(f.sync.board_runs().is_none());
+    f.cancel.cancel();
+    let broken: [fn(&mut serde_json::Value); 4] = [
+        |runs| runs["picker_key_file"] = "picker.key".into(),
+        |runs| runs["work_root"] = "work".into(),
+        |runs| runs["unknown"] = true.into(),
+        |runs| runs["repos"] = serde_json::json!([]),
+    ];
+    for change in broken {
+        let f = runs_fixture(|root, url| {
+            let mut runs = runs_section(root, url);
+            change(&mut runs);
+            Some(runs)
+        })
+        .await;
+        assert!(f.sync.board_runs().is_none());
+        assert!(f.sync.board_runs().is_none());
+        let said = lock(&f.warnings).clone();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("board runs: board-runs.json"),
+            "{said:?}"
+        );
+        f.cancel.cancel();
+    }
+}
+
+/// A Hub that opens board work needs no board.json: `board-runs.json` alone
+/// is read, and nothing of it is taken from board.json.
+#[tokio::test]
+async fn board_runs_need_no_board_json() {
+    let f = runs_fixture(|root, url| Some(runs_section(root, url))).await;
+    std::fs::remove_file(f._root.path().join(FILE_NAME)).unwrap();
+    let settings = f
+        .sync
+        .board_runs()
+        .expect("board-runs.json alone is enough");
+    assert_eq!(settings.projects.len(), 1);
+    assert_eq!(settings.projects[0].0, "demo");
+    f.cancel.cancel();
+}

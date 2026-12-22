@@ -10,6 +10,54 @@ Release artifacts are published at
 
 ## [Unreleased]
 
+### Changed
+
+- A single approval question with four or more choices now lists them in one
+  column (at most 640px wide) on wide screens, so the pointer travels less.
+
+### Fixed
+
+- A failed AI CLI update now shows what the update command itself said under
+  the row, not only the exit code.
+- The completion tags no longer show up in the terminal when the CLI wraps a
+  line with padding spaces or repaints only the end of a summary. They are now
+  hidden wherever they appear, so the tag text quoted in a sentence or a file
+  is hidden in the terminal too; the text around it stays.
+
+### Added
+
+- **Work your board's picker took can open as an agent session with no one at
+  the screen, for an ACP CLI you mark yourself.** Mark an ACP definition you
+  added `"unattended_board_runs": true` (refused on a built-in, a terminal CLI
+  and a `human_only` definition; adding it waits for your confirmation on the
+  dashboard, with a danger mark) and write `board-runs.json` next to
+  `board.json` (a file of its own; a Hub that only opens board work needs no
+  `board.json` and writes nothing to the board). The assignee's picker (Many
+  Iris) then asks
+  `POST /api/board-runs` with its own writer key; the Hub opens the card only
+  after the board says, to that key, that the assignee took exactly that
+  request, makes a git worktree of its own for it, and sends a first prompt it
+  writes from the board's words. `GET /api/board-runs/<request_id>` says how it
+  went, with the masked summary of the last turn. The Hub's token does not open
+  these routes, they answer only a program on the same machine, each request
+  opens once (also after a restart), and the Hub writes nothing to the board
+  for this work. Permission requests, later prompts and the end stay with you
+  on the dashboard; every other automated path keeps refusing an ACP CLI. A
+  sample definition is in `docs/samples/board-agent-acp-sample.json`. Not
+  verified against a real agent yet.
+- A board run tells you without its words: its permission request goes to
+  ntfy and Web Push, the end of a turn and a used-up paid allowance go to ntfy.
+  When the AI's allowance runs out (Anthropic's "credit balance is too low"),
+  its board work stays closed for 24 hours (`409 allowance_used_up`), then one
+  run is tried again, and the run's state says `allowance_used_up`. A stopping
+  Hub waits up to 2 minutes for a running turn of board work, but not for one
+  that waits for your answer.
+- The **Agent sessions** button in the sidebar shows how many conversations
+  wait for your answer (it asks the Hub every 30 seconds while the page is in
+  view). The list puts those conversations first and board work next, with the
+  card's number, and in a conversation the permission requests stay in view at
+  the bottom, also on a phone.
+
 ## [0.14.0] - 2026-12-18
 
 ### Added
@@ -140,6 +188,10 @@ Release artifacts are published at
   screen (for example after switching session cards): the screen is read once
   it has been quiet for a moment, and only the prompt waiting at the bottom
   counts.
+- A question you already answered no longer comes back as a new popup when a
+  CLI repaints its whole conversation (Antigravity does), and a popup you
+  folded with ✕ stays folded: the questions an AI prints for the dashboard are
+  also read only once the screen has been quiet for a moment.
 - The **Raw log** button works for the Antigravity terminal sample: it opens the
   folder where `agy` keeps its conversations. A definition's `transcript` may now
   name a `root` with `dir_fallback` alone, for a CLI whose conversations cannot
@@ -181,6 +233,9 @@ Release artifacts are published at
 - The 60-second tour no longer shows raw key names such as
   `first_run_tour_skip` the first time the Hub is opened. It could open before
   the translations had loaded; it now waits for them (#56).
+- The 60-second tour button now accepts clicks while translations are loading.
+  The tour opens when they arrive and can also start if they loaded before the
+  tour was initialized (#57).
 - **An agent session (ACP, such as Antigravity) now shows the agent's
   answers.** The session started and prompts were sent, but every read
   (the session list, its events and its saved conversations) was refused with

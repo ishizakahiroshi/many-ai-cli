@@ -31,6 +31,61 @@ const RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 /// What a seed reports for a plugin whose install it started.
 pub(super) const INSTALLING: &str = " (installing in the background)";
 
+/// Read-only snapshot of Codex Desktop's bundled Browser/Chrome plugins for a
+/// profile. Inspects directory presence and in-memory job state only; never
+/// spawns commands or modifies files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct BrowserPluginStatus {
+    pub default_marketplace: bool,
+    pub link_present: bool,
+    pub installed: Vec<String>,
+    pub missing: Vec<String>,
+    pub installing: bool,
+    pub failed: bool,
+}
+
+pub(super) fn inspect_status(bundled: &Path, profile: &Path) -> BrowserPluginStatus {
+    let default_marketplace = bundled.join(MARKETPLACE).is_dir();
+    let link_present = profile
+        .join(".tmp")
+        .join("bundled-marketplaces")
+        .join(MARKETPLACE)
+        .is_dir();
+    let cache = profile.join("plugins").join("cache").join(MARKETPLACE);
+    let mut installed = Vec::new();
+    let mut missing = Vec::new();
+    for plugin in PLUGINS {
+        if cache.join(plugin).is_dir() {
+            installed.push((*plugin).to_owned());
+        } else {
+            missing.push((*plugin).to_owned());
+        }
+    }
+    let canonical = std::fs::canonicalize(profile).ok();
+    let (installing, failed) = {
+        let map = jobs();
+        let state = map.get(profile).or_else(|| {
+            let target = canonical.as_ref()?;
+            map.iter()
+                .find(|(key, _)| std::fs::canonicalize(key).ok().as_ref() == Some(target))
+                .map(|(_, job)| job)
+        });
+        match state {
+            Some(Job::Running) => (true, false),
+            Some(Job::Failed(at)) if at.elapsed() < RETRY_AFTER => (false, true),
+            _ => (false, false),
+        }
+    };
+    BrowserPluginStatus {
+        default_marketplace,
+        link_present,
+        installed,
+        missing,
+        installing,
+        failed,
+    }
+}
+
 /// The background install of a profile, by profile directory.
 enum Job {
     Running,

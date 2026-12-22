@@ -373,6 +373,65 @@ impl SpawnLaunchPolicy for Hooks {
     }
 }
 
+/// A stopped session continued from its card: the provider's declared
+/// arguments for opening the conversation come last, behind `--`, and the start
+/// is otherwise an ordinary one (delegation included). A provider that declares
+/// none is refused before anything starts; Claude gets no `--session-id`.
+#[test]
+fn a_continued_session_opens_its_conversation_with_the_declared_arguments_last() {
+    const ID: &str = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
+    let t = runtime(8, false);
+    let conversation = crate::proto::core::ConversationArg::new(ID).unwrap();
+    for (provider, tail) in [
+        ("claude", Some(["--resume", ID])),
+        ("codex", Some(["resume", ID])),
+        ("copilot", None),
+    ] {
+        let mut req = request(
+            &t,
+            1,
+            WrappedStartKind::Resume {
+                conversation,
+                delegation: true,
+            },
+        );
+        req.spec.provider = provider.into();
+        req.spec.risk_confirmed = true;
+        let prepared = launch::prepare_start(
+            &t.options,
+            t.policy.as_ref(),
+            &req.spec,
+            &req.policy,
+            req.kind,
+            &|_| {},
+        );
+        let Some(tail) = tail else {
+            assert!(prepared.is_err(), "{provider}");
+            continue;
+        };
+        let prepared = prepared.unwrap();
+        let args = prepared
+            .process
+            .args
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            args.ends_with(&tail.map(str::to_owned)),
+            "{provider}: {args:?}"
+        );
+        let separator = args.iter().position(|v| v == "--").unwrap();
+        assert!(separator < args.len() - 2, "{provider}: {args:?}");
+        assert!(!args.iter().any(|v| v == "--session-id"), "{provider}");
+        assert!(!args.iter().any(|v| v == "--prompt-file"), "{provider}");
+        assert_eq!(
+            prepared.process.env[std::ffi::OsStr::new("MANY_AI_CLI_DELEGATION")],
+            Some("1".into()),
+            "{provider}"
+        );
+    }
+}
+
 #[test]
 fn ordinary_prepared_policy_is_used_once_and_delegation_overrides_both_values() {
     let t = runtime(8, true);

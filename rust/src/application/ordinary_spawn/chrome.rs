@@ -124,8 +124,15 @@ impl OrdinarySpawnService {
             permission_mode: "default".into(),
             ..Default::default()
         };
-        self.start(body, verified, waiter, now, offset, Some(resume))
-            .await?;
+        self.start(
+            body,
+            verified,
+            waiter,
+            now,
+            offset,
+            Some(Reopen::Chrome(resume)),
+        )
+        .await?;
         Ok(serde_json::json!({"ok":true}))
     }
 }

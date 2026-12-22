@@ -108,6 +108,13 @@
 // これで出力を捨てる分岐が 1 つも無くなるので、CLOSE の有無に関わらず端末が固まらない。
 // inDone / inMarker は「ブロックの中か」を示すだけの札になり、stray な CLOSE を位置に関係なく
 // 受理してよいかの判定にしか使わない。
+//
+// 案 K（2026-12-20）: DONE タグは位置に関係なく隠す（利用者の判断）。CLI は前の行の余白を空白で
+// 埋め、改行せずに次の行を書くことがあり、画面では行頭でもバイト列では文中になる。行頭ゲートの
+// ままだと開始タグが残り、ラッチしないので行末の終了タグも残った。代償として、地の文やファイルの
+// 中身にある DONE タグの文字も端末では見えなくなる（前後の文は残る）。
+// inDone のラッチは従来どおり行頭だけ（文中の引用でラッチすると承認タグが剥がれなくなる）。
+// 承認タグの行頭ゲートは変えない。
 
 
 export const hubMarkerBytePatterns = [
@@ -336,29 +343,22 @@ export function filterHubMarkersPure(bytes: Uint8Array, state: HubMarkerFilterSt
     }
     if (doneTag) {
       const isDoneClose = doneTag === doneClose;
-      // 行頭ゲート: OPEN は行頭のみラッチ。close は inDone 中なら位置を問わず受理し、
-      // stray close（開きなし）は行頭のみマーカー扱いにする（承認側と同じ規則）。
-      // 承認ブロックの本文に DONE マーカーのリテラルが現れても DONE として扱わないよう、
-      // 案 E〜G と同じ「ブロック内では相手方のマーカーを見ない」挙動を維持する。
-      if (!inMarker && (inDone || lineStart)) {
-        i += doneTag.consumed;
-        lineStart = false;
-        // 案 I: 折り返しがタグの途中へ割り込ませた CR / LF / 空白 / ESC は本文側の描画指示
-        // なので落とさず素通しする（案 J の「本文へ 1 バイトも足さない・削らない」を保つ）。
-        for (const b of doneTag.noise) {
-          out.push(b);
-          if (doneTag.fragment) trackByte(b);
-        }
-        if (!doneTag.fragment) {
-          inDone = !isDoneClose;
-          doneSeen = 0;
-        }
-        continue;
+      // 案 K: タグ文字列は常に落とす。ラッチを動かすのは、承認ブロックの外で、行頭の OPEN
+      // （または DONE ブロック中のタグ）だけ。終了タグはどこにあってもラッチを解く。
+      const latches = !inMarker && (inDone || lineStart);
+      i += doneTag.consumed;
+      lineStart = false;
+      // 案 I: 折り返しがタグの途中へ割り込ませた CR / LF / 空白 / ESC は本文側の描画指示
+      // なので落とさず素通しする（案 J の「本文へ 1 バイトも足さない・削らない」を保つ）。
+      // 行頭と ESC の追跡は、素通しするこれらのバイトで続ける。
+      for (const b of doneTag.noise) {
+        out.push(b);
+        trackByte(b);
       }
-      // 文中の prose リテラルはマーカー扱いせず素通し（'[' 1 バイトだけ進めて再走査）
-      trackByte(combined[i]);
-      out.push(combined[i]);
-      i++;
+      if (!doneTag.fragment && (latches || isDoneClose)) {
+        inDone = !isDoneClose;
+        doneSeen = 0;
+      }
       continue;
     }
 
@@ -391,12 +391,11 @@ export function filterHubMarkersPure(bytes: Uint8Array, state: HubMarkerFilterSt
       i++;
       continue;
     }
-    // マーカー prefix の carry は「ラッチし得る文脈」のときだけ行う（文中は素通しでよい）
-    const needMoreForMarker = doneOpen.consumed < 0
-      || doneClose.consumed < 0
-      || approvalOpen.consumed < 0
-      || approvalClose.consumed < 0;
-    if ((inDone || inMarker || lineStart) && needMoreForMarker) break;
+    // DONE タグは文中でも隠すので、途中でチャンクが切れたら常に持ち越す。
+    // 承認マーカーの持ち越しは「ラッチし得る文脈」のときだけ（文中は素通しでよい）。
+    if (doneOpen.consumed < 0 || doneClose.consumed < 0) break;
+    const needMoreForApproval = approvalOpen.consumed < 0 || approvalClose.consumed < 0;
+    if ((inDone || inMarker || lineStart) && needMoreForApproval) break;
     // 案 H / 案 J: 承認ブロックも DONE ブロックも本文は素通しする（落とす分岐はもう無い）。
     trackByte(combined[i]);
     out.push(combined[i]);

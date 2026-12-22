@@ -111,6 +111,7 @@ fn refused(error: AcpSessionError) -> Response {
         AcpSessionError::Unsupported(_) => Response::error(409, "unsupported", &text),
         AcpSessionError::Launch(_) => Response::error(500, "agent_launch_failed", &text),
         AcpSessionError::Agent(_) => Response::error(502, "agent_error", &text),
+        AcpSessionError::Refused(_) => Response::error(403, "refused", &text),
     }
 }
 
@@ -147,10 +148,19 @@ impl AcpHttp {
             );
         };
         match route {
-            Route::Sessions if request.method == "GET" => Response::json(
-                200,
-                &json!({"sessions": self.sessions.list(), "saved": self.sessions.saved()}),
-            ),
+            // `saved=0` leaves out the saved conversations (read from the log
+            // files): the sidebar's count of waiting conversations asks this way.
+            Route::Sessions if request.method == "GET" => {
+                let saved = if request.query("saved") == "0" {
+                    Vec::new()
+                } else {
+                    self.sessions.saved()
+                };
+                Response::json(
+                    200,
+                    &json!({"sessions": self.sessions.list(), "saved": saved}),
+                )
+            }
             Route::Sessions => {
                 let open: OpenBody = match body(request) {
                     Ok(open) => open,

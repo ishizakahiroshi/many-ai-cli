@@ -167,14 +167,115 @@ impl SessionStorage for SqliteSessionStorage {
         } else {
             st.state.trim()
         };
+        // The same launch coming back (its wrapper reattaching, also after a Hub
+        // restart) keeps the conversation id, start settings and continued row
+        // already on its row: the row may follow a later conversation than the
+        // launch named.
+        let resumed_from = st.resumed_from.map(|id| id.0).filter(|id| *id > 0);
         self.with_conn(StorageErrorKind::Write, |c| c.query_row(
-            "INSERT INTO sessions (live_session_id,provider,display_name,cwd,branch,label,model,route,shell,state,started_at,log_path,jsonl_path,parent_session_id,role,auto,depth,orchestration_id,board_path,worktree_branch,subscription_id,updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(jsonl_path) DO UPDATE SET
-             live_session_id=excluded.live_session_id,provider=excluded.provider,display_name=excluded.display_name,cwd=excluded.cwd,branch=excluded.branch,model=excluded.model,route=excluded.route,shell=excluded.shell,state=excluded.state,started_at=excluded.started_at,log_path=excluded.log_path,parent_session_id=excluded.parent_session_id,role=excluded.role,auto=excluded.auto,depth=excluded.depth,orchestration_id=excluded.orchestration_id,board_path=excluded.board_path,worktree_branch=excluded.worktree_branch,subscription_id=excluded.subscription_id,updated_at=excluded.updated_at,ended_at=NULL,end_reason=NULL RETURNING id",
-            params![st.live_session_id.0,st.provider,st.display,st.cwd,st.branch,st.label,st.model,st.route,st.shell,state,st.started_at,st.log_path,st.jsonl_path,st.parent_session_id.0,st.role,st.auto,st.depth,st.orchestration_id.0,st.board_path,st.worktree_branch,st.subscription_id,now()], |r| Ok(DbSessionId(r.get(0)?))))
+            "INSERT INTO sessions (live_session_id,provider,display_name,cwd,branch,label,model,route,shell,state,started_at,log_path,jsonl_path,parent_session_id,role,auto,depth,orchestration_id,board_path,worktree_branch,subscription_id,agent_session_id,launch_spec,resumed_from,updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(jsonl_path) DO UPDATE SET
+             live_session_id=excluded.live_session_id,provider=excluded.provider,display_name=excluded.display_name,cwd=excluded.cwd,branch=excluded.branch,model=excluded.model,route=excluded.route,shell=excluded.shell,state=excluded.state,started_at=excluded.started_at,log_path=excluded.log_path,parent_session_id=excluded.parent_session_id,role=excluded.role,auto=excluded.auto,depth=excluded.depth,orchestration_id=excluded.orchestration_id,board_path=excluded.board_path,worktree_branch=excluded.worktree_branch,subscription_id=excluded.subscription_id,agent_session_id=CASE WHEN COALESCE(sessions.agent_session_id,'')='' THEN excluded.agent_session_id ELSE sessions.agent_session_id END,launch_spec=CASE WHEN COALESCE(sessions.launch_spec,'')='' THEN excluded.launch_spec ELSE sessions.launch_spec END,resumed_from=COALESCE(sessions.resumed_from,excluded.resumed_from),updated_at=excluded.updated_at,ended_at=NULL,end_reason=NULL RETURNING id",
+            params![st.live_session_id.0,st.provider,st.display,st.cwd,st.branch,st.label,st.model,st.route,st.shell,state,st.started_at,st.log_path,st.jsonl_path,st.parent_session_id.0,st.role,st.auto,st.depth,st.orchestration_id.0,st.board_path,st.worktree_branch,st.subscription_id,kept_conversation_id(&st.agent_session_id),st.launch_spec,resumed_from,now()], |r| Ok(DbSessionId(r.get(0)?))))
     }
     fn close_stale_sessions(&self, ended_at: Timestamp, reason: &str) -> StorageResult<i64> {
-        self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET state='disconnected',end_reason=COALESCE(NULLIF(?, ''),end_reason),ended_at=?,updated_at=? WHERE ended_at IS NULL", params![reason,timestamp(ended_at)?,now()]).map(|n| n as i64))
+        // A row marked by ［すべて終了］ keeps that reason: the Hub may have
+        // exited before the session's own end was written.
+        self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET state='disconnected',end_reason=CASE WHEN end_reason=? THEN end_reason ELSE COALESCE(NULLIF(?, ''),end_reason) END,ended_at=?,updated_at=? WHERE ended_at IS NULL", params![END_REASON_USER_EXIT_ALL,reason,timestamp(ended_at)?,now()]).map(|n| n as i64))
+    }
+    fn update_agent_session_id(&self, session: LiveSessionId, id: &str) -> StorageResult<()> {
+        let id = kept_conversation_id(id);
+        if id.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET agent_session_id=?,updated_at=? WHERE live_session_id=? AND ended_at IS NULL", params![id,now(),session.0]).map(|_| ()))
+    }
+    fn mark_session_end_reason(&self, session: LiveSessionId, reason: &str) -> StorageResult<()> {
+        if reason.trim().is_empty() {
+            return Ok(());
+        }
+        self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET end_reason=?,updated_at=? WHERE live_session_id=? AND ended_at IS NULL", params![reason.trim(),now(),session.0]).map(|_| ()))
+    }
+    fn update_session_resumed_from(
+        &self,
+        session: DbSessionId,
+        from: DbSessionId,
+    ) -> StorageResult<()> {
+        if session.0 <= 0 || from.0 <= 0 || session == from {
+            return Err(error(
+                StorageErrorKind::InvalidData,
+                "invalid resumed session",
+            ));
+        }
+        self.with_conn(StorageErrorKind::Write, |c| {
+            c.execute(
+                "UPDATE sessions SET resumed_from=?,updated_at=? WHERE id=?",
+                params![from.0, now(), session.0],
+            )
+            .map(|_| ())
+        })
+    }
+    fn session_resume_meta(&self, session: DbSessionId) -> StorageResult<SessionResumeMeta> {
+        if session.0 <= 0 {
+            return Ok(SessionResumeMeta::default());
+        }
+        self.with_conn(StorageErrorKind::Query, |c| {
+            c.query_row(
+                "SELECT COALESCE(agent_session_id,''),COALESCE(launch_spec,''),resumed_from FROM sessions WHERE id=?",
+                [session.0],
+                |r| {
+                    Ok(SessionResumeMeta {
+                        agent_session_id: r.get(0)?,
+                        launch_spec: r.get(1)?,
+                        resumed_from: r.get::<_, Option<i64>>(2)?.map(DbSessionId),
+                    })
+                },
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+        })
+    }
+    fn session_card_rows(&self, limit: i64) -> StorageResult<Vec<SessionCardRow>> {
+        // A headless run is known by the settings it started with; a row
+        // without readable settings is not one.
+        let sql = format!(
+            "{CARD_SELECT} WHERE se.ended_at IS NOT NULL AND COALESCE(se.state,'')<>'dismissed' AND COALESCE(se.card_dismissed,0)=0
+             AND COALESCE(se.parent_session_id,0)=0 AND COALESCE(se.role,'')='' AND COALESCE(se.auto,0)=0 AND COALESCE(se.orchestration_id,'')=''
+             AND COALESCE(se.provider,'') NOT IN ('','shell')
+             AND COALESCE(CASE WHEN json_valid(se.launch_spec) THEN json_extract(se.launch_spec,'$.execution_mode') END,'')<>'headless'
+             AND se.id NOT IN (SELECT resumed_from FROM sessions WHERE resumed_from IS NOT NULL)
+             ORDER BY {ACTIVITY} DESC,se.id DESC LIMIT ?"
+        );
+        self.with_conn(StorageErrorKind::Query, |c| {
+            c.prepare(&sql)?
+                .query_map([limit.clamp(1, 100)], scan_card)?
+                .collect()
+        })
+    }
+    fn session_card_row(&self, session: DbSessionId) -> StorageResult<Option<SessionCardRow>> {
+        if session.0 <= 0 {
+            return Ok(None);
+        }
+        self.with_conn(StorageErrorKind::Query, |c| {
+            c.query_row(
+                &format!("{CARD_SELECT} WHERE se.id=?"),
+                [session.0],
+                scan_card,
+            )
+            .optional()
+        })
+    }
+    fn dismiss_session_card(&self, session: DbSessionId) -> StorageResult<bool> {
+        if session.0 <= 0 {
+            return Ok(false);
+        }
+        self.with_conn(StorageErrorKind::Write, |c| {
+            c.execute(
+                "UPDATE sessions SET card_dismissed=1,updated_at=? WHERE id=?",
+                params![now(), session.0],
+            )
+            .map(|n| n > 0)
+        })
     }
     fn update_session_messages(&self, _session: LiveSessionId, _first: &str, _last: &str) {
         // Message bodies are not persisted; see `store_event`.
@@ -202,7 +303,8 @@ impl SessionStorage for SqliteSessionStorage {
         self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET label=?,pinned=?,color=?,note=?,auto_title=?,updated_at=? WHERE live_session_id=? AND ended_at IS NULL",params![text::mask_secrets(&meta.label),meta.pinned,meta.color,text::mask_secrets(&meta.note),text::mask_secrets(&meta.auto_title),now(),session.0]).map(|_| ()))
     }
     fn end_session(&self, session: LiveSessionId, state: &str, reason: &str, ended_at: Timestamp) {
-        let result = self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET state=COALESCE(NULLIF(?, ''),state),end_reason=COALESCE(NULLIF(?, ''),end_reason),ended_at=?,updated_at=? WHERE live_session_id=? AND ended_at IS NULL",params![state,reason,timestamp(ended_at)?,now(),session.0]).map(|_| ()));
+        // The end written after ［すべて終了］ keeps the reason marked before the stop.
+        let result = self.with_conn(StorageErrorKind::Write, |c| c.execute("UPDATE sessions SET state=COALESCE(NULLIF(?, ''),state),end_reason=CASE WHEN end_reason=? THEN end_reason ELSE COALESCE(NULLIF(?, ''),end_reason) END,ended_at=?,updated_at=? WHERE live_session_id=? AND ended_at IS NULL",params![state,END_REASON_USER_EXIT_ALL,reason,timestamp(ended_at)?,now(),session.0]).map(|_| ()));
         self.inner.notify(session, result);
     }
     fn clear_session_history(&self, session: LiveSessionId) -> StorageResult<()> {
@@ -584,13 +686,22 @@ pub(super) fn store_event(
         }
         _ => {
             let current = now();
-            tx.execute("UPDATE sessions SET state=COALESCE(NULLIF(?,''),state),end_reason=COALESCE(NULLIF(?,''),end_reason),ended_at=COALESCE(NULLIF(?,''),?),updated_at=? WHERE live_session_id=? AND ended_at IS NULL",params![text::value(event,"state"),text::value(event,"reason"),ts,current,current,live.0])?;
+            tx.execute("UPDATE sessions SET state=COALESCE(NULLIF(?,''),state),end_reason=CASE WHEN end_reason=? THEN end_reason ELSE COALESCE(NULLIF(?,''),end_reason) END,ended_at=COALESCE(NULLIF(?,''),?),updated_at=? WHERE live_session_id=? AND ended_at IS NULL",params![text::value(event,"state"),END_REASON_USER_EXIT_ALL,text::value(event,"reason"),ts,current,current,live.0])?;
         }
     }
     tx.commit()
 }
 fn placeholders(count: usize) -> String {
     vec!["?"; count].join(",")
+}
+/// A conversation id is kept only in the shape a resume argument can carry.
+fn kept_conversation_id(id: &str) -> &str {
+    let id = id.trim();
+    if crate::core_provider_session::conversation_id_shape(id) {
+        id
+    } else {
+        ""
+    }
 }
 
 const APPROVAL_SELECT: &str = r#"SELECT a.id, a.session_id, se.live_session_id,
@@ -617,6 +728,44 @@ const OVERVIEW_SELECT: &str = r#"SELECT
 			(SELECT COUNT(*) FROM approvals a WHERE a.session_id=se.id AND a.state='pending')
 		FROM sessions se"#;
 const ACTIVITY: &str = "COALESCE(NULLIF(se.last_output_at,''),NULLIF(se.ended_at,''),NULLIF(se.started_at,''),se.updated_at)";
+/// The row as the session cards read it (`SessionCardRow`, in field order).
+const CARD_SELECT: &str = r#"SELECT
+			se.id, COALESCE(se.provider, ''), COALESCE(se.display_name, ''), COALESCE(se.cwd, ''),
+			COALESCE(se.label, ''), COALESCE(se.auto_title, ''), COALESCE(se.state, ''), COALESCE(se.end_reason, ''),
+			COALESCE(se.started_at, ''), COALESCE(se.ended_at, ''), COALESCE(se.last_output_at, ''),
+			COALESCE(se.subscription_id, ''), COALESCE(se.route, ''), COALESCE(se.agent_session_id, ''),
+			COALESCE(se.launch_spec, ''), se.resumed_from, COALESCE(se.log_path, ''),
+			(SELECT COUNT(*) FROM messages m WHERE m.session_id=se.id),
+			COALESCE(se.parent_session_id, 0), COALESCE(se.role, ''), COALESCE(se.auto, 0),
+			COALESCE(se.orchestration_id, ''), COALESCE(se.card_dismissed, 0)
+		FROM sessions se"#;
+fn scan_card(r: &Row<'_>) -> rusqlite::Result<SessionCardRow> {
+    Ok(SessionCardRow {
+        id: DbSessionId(r.get(0)?),
+        provider: r.get(1)?,
+        display: r.get(2)?,
+        cwd: r.get(3)?,
+        label: r.get(4)?,
+        auto_title: r.get(5)?,
+        state: r.get(6)?,
+        end_reason: r.get(7)?,
+        started_at: r.get(8)?,
+        ended_at: r.get(9)?,
+        last_output_at: r.get(10)?,
+        subscription_id: r.get(11)?,
+        route: r.get(12)?,
+        agent_session_id: r.get(13)?,
+        launch_spec: r.get(14)?,
+        resumed_from: r.get::<_, Option<i64>>(15)?.map(DbSessionId),
+        log_path: r.get(16)?,
+        message_count: r.get(17)?,
+        parent_session_id: LiveSessionId(r.get(18)?),
+        role: r.get(19)?,
+        auto: r.get::<_, i64>(20)? != 0,
+        orchestration_id: OrchestrationId(r.get(21)?),
+        card_dismissed: r.get::<_, i64>(22)? != 0,
+    })
+}
 fn approvals(
     c: &Connection,
     where_clause: &str,

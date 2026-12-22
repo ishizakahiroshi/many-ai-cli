@@ -405,6 +405,77 @@ async fn parallel_jobs_are_bounded_to_eight_and_serial_preserves_request_order()
         vec!["fixture-02", "fixture-00", "fixture-01"]
     );
 }
+#[tokio::test]
+async fn dashboard_updater_is_opt_in_and_limited_to_standalone_commands() {
+    let mut legacy = updatable("agy");
+    legacy.human_only = true;
+    legacy.update = Some(UpdateDefinition {
+        enabled: Some(false),
+        ..Default::default()
+    });
+    let off = Fixture::with(vec![legacy]);
+    let mut saved = off
+        .updates
+        .registry()
+        .unwrap()
+        .lookup("agy")
+        .unwrap()
+        .definition;
+    assert_eq!(saved.update.as_ref().unwrap().args, ["update"]);
+    let entries = off.updates.eligibility().unwrap();
+    let entry = entries.iter().find(|e| e.provider == "agy").unwrap();
+    assert!(!entry.eligible);
+    assert_eq!(entry.reason, "update_disabled");
+    off.updates
+        .dependencies
+        .versions
+        .check_one("agy", &saved)
+        .await
+        .unwrap();
+    assert!(off.versions.calls.lock().unwrap().is_empty());
+
+    saved.update.as_mut().unwrap().enabled = Some(true);
+    let on = Fixture::with(vec![saved.clone(), updatable("fixture-00")]);
+    let registry = on.updates.registry().unwrap();
+    let (plan, _) = on.updates.plan("agy", &registry).unwrap();
+    assert_eq!(plan.command.process.args, ["update"]);
+    assert_eq!(plan.version_args, ["--version"]);
+    assert_eq!(plan.command.process.executable, plan.launch_path);
+    on.create(vec!["agy".into(), "fixture-00".into()], false);
+    on.executor.gate.add_permits(2);
+    on.owner.drain_effects().await;
+    assert_eq!(on.executor.calls.lock().unwrap().len(), 2);
+    assert_eq!(on.versions.calls.lock().unwrap().values().sum::<usize>(), 4);
+
+    for change in [
+        |d: &mut Definition| d.update.as_mut().unwrap().args.push("--extra".into()),
+        |d: &mut Definition| d.update.as_mut().unwrap().version_args = vec!["run".into()],
+        |d: &mut Definition| d.update.as_mut().unwrap().executable = "other".into(),
+        |d: &mut Definition| {
+            d.launch
+                .as_mut()
+                .unwrap()
+                .executable_candidates
+                .push("other".into())
+        },
+        |d: &mut Definition| d.connection = "acp".into(),
+    ] {
+        let mut altered = saved.clone();
+        change(&mut altered);
+        assert!(matches!(
+            plan_update(&altered, on.paths.root(), |_| panic!("unexpected lookup")),
+            Err(crate::update::plan::Unavailable::HumanOnly)
+        ));
+        off.updates
+            .dependencies
+            .versions
+            .check_one("agy", &altered)
+            .await
+            .unwrap();
+    }
+    assert!(off.versions.calls.lock().unwrap().is_empty());
+}
+
 /// Only a person starts a provider that only a person drives: "update all"
 /// lists it as not updatable with its own reason, and a job that names it
 /// excludes it, so neither its updater nor its version command is run. An
@@ -850,4 +921,18 @@ fn dangling_codex_current_is_reported_only_for_a_broken_link() {
         std::fs::remove_dir(&target).unwrap();
     }
     assert_eq!(dangling_codex_current(&env(dir.path())), Some(link));
+}
+#[test]
+fn failure_excerpt_keeps_error_lines_masks_secrets_and_is_bounded() {
+    assert_eq!(
+        failure_excerpt("checking\r\n\u{1b}[31mError: no channel\u{1b}[0m\r\nbye\n"),
+        "Error: no channel"
+    );
+    assert_eq!(failure_excerpt("a\nb\nc\nd\n"), "b / c / d");
+    assert_eq!(failure_excerpt(""), "");
+    assert!(!failure_excerpt("error: Bearer abcdefgh12345678").contains("abcdefgh"));
+    assert_eq!(
+        failure_excerpt(&"x".repeat(1000)).chars().count(),
+        FAILURE_EXCERPT_CHARS + 1
+    );
 }

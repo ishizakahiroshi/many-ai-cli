@@ -197,6 +197,7 @@ impl Registry {
                     if def.enabled.is_none() {
                         def.enabled = Some(true);
                     }
+                    crate::update::plan::apply_dashboard_defaults(&mut def);
                     let capabilities = super::capability_report::summary(&def);
                     // Only a built-in id may borrow a built-in declaration; a
                     // user definition never inherits another provider's values.

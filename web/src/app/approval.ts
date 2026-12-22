@@ -954,6 +954,9 @@ function batchAllAnswered(sessionId, sections) {
 // 単一質問は横幅に余裕があるので短ラベル圧縮・詳細パネルは使わず、ボタンに全文を表示する
 // （プレビュー不要で 1 クリック・誤クリック防止）。自由入力肢（「N. User specifies」）は
 // 入力欄を開き、Enter で入力テキストをそのまま送る。
+// 単一質問の選択肢（自由入力を含む数）がこれ以上なら縦 1 列にする。
+const SINGLE_OPTS_STACK_THRESHOLD = 4;
+
 function showSingleSectionBar(bar, sessionId, section, ctx) {
   const { shouldStickToBottom, chatTlB, chatWasAtBottomB, forceStickToBottom } = ctx;
   const options = (section.options || []);
@@ -1047,6 +1050,9 @@ function showSingleSectionBar(bar, sessionId, section, ctx) {
   //（詳細パネルでのプレビューが不要になり、見て 1 クリックで送れる）。
   const optsEl = document.createElement('div');
   optsEl.className = 'action-qopts action-qopts-full';
+  // 4 択以上は横に広げず縦 1 列にする（横長の画面でマウスを動かす距離を短くする）。
+  // YES/NO と 2〜3 択は横並びのまま。
+  if (options.length + (allowFree ? 1 : 0) >= SINGLE_OPTS_STACK_THRESHOLD) optsEl.classList.add('qopts-stack');
   for (const opt of options) {
     const btn = document.createElement('button');
     const isPermanent = /don[''']t ask again/i.test(opt.label);

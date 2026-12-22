@@ -558,6 +558,42 @@ pub struct HubConfig {
     pub terminal_color: String,
     #[serde(rename = "ai_launch_shell")]
     pub ai_launch_shell: String,
+    /// How many stopped sessions the session cards keep: 10, 20 or 30
+    /// (`session_card_limit`). Unset (0) is the default 20. A value written by
+    /// hand that is none of these is kept as written (or as -1 when it is not
+    /// a number) so `warnings` can name it, and the default applies. Rust only.
+    #[serde(
+        rename = "session_card_limit",
+        deserialize_with = "deserialize_lenient_int"
+    )]
+    pub session_card_limit: i64,
+}
+/// The numbers of stopped sessions the session cards may keep.
+pub const SESSION_CARD_LIMITS: [i64; 3] = [10, 20, 30];
+pub const SESSION_CARD_LIMIT_DEFAULT: i64 = 20;
+/// The number of session cards in effect for a saved value.
+pub fn session_card_limit(saved: i64) -> i64 {
+    if SESSION_CARD_LIMITS.contains(&saved) {
+        saved
+    } else {
+        SESSION_CARD_LIMIT_DEFAULT
+    }
+}
+/// A whole number a person may write by hand. An integer (or text that reads
+/// as one) is kept; anything else (other text, a fraction, a list) becomes -1,
+/// never a failure of the whole file. Null keeps 0.
+fn deserialize_lenient_int<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i64, D::Error> {
+    Ok(lenient_int(&Value::deserialize(deserializer)?))
+}
+fn lenient_int(value: &Value) -> i64 {
+    match value {
+        Value::Null => 0,
+        Value::Number(n) => n.as_i64().unwrap_or(-1),
+        Value::String(s) => s.trim().parse().unwrap_or(-1),
+        _ => -1,
+    }
 }
 impl Default for HubConfig {
     fn default() -> Self {
@@ -577,6 +613,7 @@ impl Default for HubConfig {
             env_kind: String::new(),
             terminal_color: String::new(),
             ai_launch_shell: "auto".into(),
+            session_card_limit: 0,
         }
     }
 }
@@ -2207,6 +2244,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 yomit: false,
                 jomit: false,
             },
+            Field {
+                yaml: "session_card_limit",
+                json: "session_card_limit",
+                kind: "LenientInt",
+                yomit: true,
+                jomit: true,
+            },
         ],
         "InputConfig" => &[Field {
             yaml: "deferred_enter_ms",
@@ -3116,7 +3160,7 @@ fn zero(kind: &str) -> Value {
     }
     match kind {
         "bool" => Value::Bool(false),
-        "int" => Value::from(0),
+        "int" | "LenientInt" => Value::from(0),
         _ => Value::String(String::new()),
     }
 }
@@ -3138,6 +3182,11 @@ fn normalize_node(
                 .map(Value::from)
                 .collect(),
         ));
+    }
+    // A Rust-only number a person may write by hand: whatever it holds, the
+    // file still loads (see `lenient_int`; `warnings` names a bad value).
+    if kind == "LenientInt" {
+        return Ok(Value::from(lenient_int(&value)));
     }
     if kind == "SubscriptionProfiles" {
         let mut out = Map::new();
@@ -3450,6 +3499,10 @@ impl Config {
             out.push(format!("custom_providers entry {id:?} duplicates another custom provider id and will not appear as a spawn option"));
         }
         out.extend(self.orchestration.launch_warnings());
+        let cards = self.hub.session_card_limit;
+        if cards != 0 && !SESSION_CARD_LIMITS.contains(&cards) {
+            out.push(format!("hub.session_card_limit is not one of 10/20/30; the session cards keep the default ({SESSION_CARD_LIMIT_DEFAULT})."));
+        }
         let raw = self.handoff.note_on_threshold.trim();
         if !matches!(raw, "" | "ask" | "auto" | "off") {
             out.push(format!("handoff.note_on_threshold {raw:?} is not one of ask/auto/off; the handoff memo button keeps the built-in default (ask)."));

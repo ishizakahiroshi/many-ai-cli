@@ -116,6 +116,37 @@ pub struct LaunchDefinition {
         skip_serializing_if = "String::is_empty"
     )]
     pub config_dir_env: String,
+    /// The CLI's own arguments that open one of its earlier conversations
+    /// again, with `{session_id}` for that conversation's id (Claude
+    /// `["--resume", "{session_id}"]`, Codex `["resume", "{session_id}"]`).
+    /// Empty: the Hub cannot open a stopped session of this CLI where it left
+    /// off. Rust-only declarative field.
+    #[serde(
+        rename = "resume_args",
+        deserialize_with = "go_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub resume_args: Vec<String>,
+}
+
+/// The placeholder of `LaunchDefinition::resume_args`.
+pub const RESUME_ID_PLACEHOLDER: &str = "{session_id}";
+
+/// `launch.resume_args` with the conversation id filled in. `None` when the
+/// CLI declares none, when the declaration does not name the id, or when the
+/// id could pass as an option or a path (see
+/// `core_provider_session::conversation_id_shape`).
+pub fn resume_args(launch: Option<&LaunchDefinition>, id: &str) -> Option<Vec<String>> {
+    let template = &launch?.resume_args;
+    if template.is_empty()
+        || !template
+            .iter()
+            .any(|arg| arg.contains(RESUME_ID_PLACEHOLDER))
+        || !crate::core_provider_session::conversation_id_shape(id)
+    {
+        return None;
+    }
+    expand(template, "session_id", id).ok()
 }
 
 /// Source: `internal/provider/schema.go`, `HeadlessDefinition`.

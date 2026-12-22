@@ -86,6 +86,7 @@ pub trait CliVersionExecutor: Send + Sync {
     ) -> CoreFuture<'_, Result<CliVersionProcessOutput, CliVersionFailure>>;
 }
 pub type VersionMtime = dyn Fn(&str) -> Option<Timestamp> + Send + Sync;
+#[derive(Clone)]
 pub struct CliVersionDependencies {
     pub executor: Option<Arc<dyn CliVersionExecutor>>,
     pub cwd: PathBuf,
@@ -183,13 +184,22 @@ struct State {
 pub struct CliVersionHttp {
     state: Mutex<State>,
     dependencies: CliVersionDependencies,
+    compatibility: Option<Arc<crate::application::cli_compatibility::CliCompatibilityService>>,
 }
 impl CliVersionHttp {
     pub fn new(dependencies: CliVersionDependencies) -> Self {
         Self {
             state: Mutex::new(State::default()),
             dependencies,
+            compatibility: None,
         }
+    }
+    pub fn with_compatibility(
+        mut self,
+        compatibility: Arc<crate::application::cli_compatibility::CliCompatibilityService>,
+    ) -> Self {
+        self.compatibility = Some(compatibility);
+        self
     }
     pub fn last_result(&self) -> Option<CliVersionResponse> {
         self.state
@@ -217,6 +227,18 @@ impl CliVersionHttp {
             *entry = result;
         } else {
             last.results.push(result);
+        }
+    }
+    /// Forces a non-interactive `--help` compatibility check after an actual
+    /// CLI update finishes (even if a wrapper shim's mtime did not change).
+    pub async fn force_observe_compatibility(
+        &self,
+        id: &str,
+        definition: &Definition,
+        result: &CliVersionResult,
+    ) {
+        if let Some(compat) = &self.compatibility {
+            let _ = compat.observe_version(id, definition, result, true).await;
         }
     }
     #[cfg(test)]
@@ -339,13 +361,12 @@ impl CliVersionHttp {
         id: &str,
         definition: &Definition,
     ) -> Result<CliVersionResult, CliVersionFailure> {
-        // Only a person starts a provider that only a person drives (ACP, or
-        // declared `human_only`): the Hub never runs it to read a version. A
-        // built-in reads as it shipped (an override cannot change that).
+        // Dashboard maintenance is opt-in and limited to a fixed version command.
         if crate::profile::declared::resolved_for(id, Some(definition))
             .as_ref()
             .and_then(crate::profile::declared::human_only_reason)
             .is_some()
+            && !crate::update::plan::dashboard_maintenance_enabled(definition)
         {
             return Ok(CliVersionResult {
                 provider: id.into(),
@@ -398,7 +419,11 @@ impl CliVersionHttp {
                 output_cap: OUTPUT_CAP,
             })
             .await?;
-        Ok(classify(id, executable, modified, output))
+        let result = classify(id, executable, modified, output);
+        if let Some(compat) = &self.compatibility {
+            let _ = compat.observe_version(id, definition, &result, false).await;
+        }
+        Ok(result)
     }
 }
 struct Completion<'a> {

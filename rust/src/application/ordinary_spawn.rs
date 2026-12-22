@@ -22,9 +22,20 @@ use std::{
 };
 mod chrome;
 mod request;
-pub use request::OrdinarySpawnRequest;
+pub mod resume;
+pub use request::{LaunchSpec, OrdinarySpawnRequest};
+#[cfg(test)]
+mod resume_tests;
 #[cfg(test)]
 mod tests;
+
+/// What a start opens again; checked against the policy the start resolved.
+enum Reopen {
+    /// A waiting Claude conversation, opened again with Chrome.
+    Chrome(chrome::Resume),
+    /// A stopped session's conversation (a session card's ［続ける］).
+    Stopped(resume::Continue),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnError {
@@ -136,6 +147,8 @@ pub struct OrdinarySpawnService {
     environment: Vec<String>,
     tasks: HubTaskHandle,
     orchestration: Option<Arc<OrchestrationProgram>>,
+    /// Stopped rows whose ［続ける］ is being handled (see `resume`).
+    resuming: std::sync::Mutex<std::collections::BTreeSet<DbSessionId>>,
 }
 pub struct OrdinarySpawnDependencies {
     pub core: Arc<SessionEngine>,
@@ -211,6 +224,7 @@ impl OrdinarySpawnService {
             environment: deps.environment,
             tasks: deps.tasks,
             orchestration: deps.orchestration,
+            resuming: Default::default(),
         })
     }
     pub async fn spawn(
@@ -230,7 +244,7 @@ impl OrdinarySpawnService {
         waiter: &HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
-        resume: Option<chrome::Resume>,
+        resume: Option<Reopen>,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
         if verified.auth_epoch() != self.core.auth_epoch() {
             return Err(SpawnError {
@@ -272,7 +286,7 @@ impl OrdinarySpawnService {
         waiter: HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
-        resume: Option<chrome::Resume>,
+        resume: Option<Reopen>,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
         // Only the signed-in dashboard confirms a risk, by asking the person
         // first. A caller holding just the Hub token (a session's AI has one)
@@ -351,7 +365,7 @@ impl OrdinarySpawnService {
                 definition.as_ref(),
             )
             .await;
-        let (spec, policy, kind) = match prepared {
+        let (mut spec, policy, kind) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 if let Some(tree) = ownership.tree.take()
@@ -363,7 +377,12 @@ impl OrdinarySpawnService {
             }
         };
         let kind = match resume {
-            Some(source) => source.checked_kind(&self.core, &policy)?,
+            Some(Reopen::Chrome(source)) => source.checked_kind(&self.core, &policy)?,
+            Some(Reopen::Stopped(source)) => {
+                // The new row names the stopped one from its registration on.
+                source.mark(&mut spec.registration_metadata);
+                source.kind(kind)?
+            }
             None => kind,
         };
         let metadata = spec.registration_metadata.clone();
@@ -626,13 +645,15 @@ impl OrdinarySpawnService {
             spec.registration_metadata.prompt_at_launch = launch;
             spec.registration_metadata.spawned_at = Some(now);
         }
+        let delegation = body.delegation.unwrap_or(prefs.delegation_auto);
         let kind = if body.provider == "shell" {
             WrappedStartKind::Bare
         } else {
-            WrappedStartKind::OrdinaryAi {
-                delegation: body.delegation.unwrap_or(prefs.delegation_auto),
-            }
+            WrappedStartKind::OrdinaryAi { delegation }
         };
+        // Saved on the session's row, for starting the same conversation again
+        // with the same settings (the values resolved above, not the raw body).
+        spec.registration_metadata.launch_spec = LaunchSpec::of(body, delegation).to_json();
         Ok((spec, policy, kind))
     }
     pub async fn registered(

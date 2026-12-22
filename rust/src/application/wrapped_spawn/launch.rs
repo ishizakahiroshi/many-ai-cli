@@ -527,6 +527,15 @@ fn prepare_resolved(
             provider_tail
                 .extend(["--chrome", "--resume", id, "--fork-session"].map(OsString::from));
         }
+        // A stopped session continued from its card: the provider's own
+        // arguments for opening that conversation (`launch.resume_args`) come
+        // last, after every flag the wrapper or the provider takes first.
+        if let Some(WrappedStartKind::Resume { conversation, .. }) = kind {
+            let resume =
+                crate::profile::declared::resume_args(&spec.provider, conversation.as_str())
+                    .ok_or(InvalidRequest)?;
+            provider_tail.extend(resume.into_iter().map(OsString::from));
+        }
         if !provider_tail.is_empty() {
             args.push("--".into());
             args.append(&mut provider_tail);
@@ -600,7 +609,10 @@ fn prepare_resolved(
             ),
         );
     }
-    if let Some(WrappedStartKind::OrdinaryAi { delegation }) = kind {
+    if let Some(
+        WrappedStartKind::OrdinaryAi { delegation } | WrappedStartKind::Resume { delegation, .. },
+    ) = kind
+    {
         add_environment(
             &mut environment,
             &[format!("MANY_AI_CLI_DELEGATION={}", u8::from(delegation))],

@@ -140,6 +140,13 @@ export function providerErrorMessage(failure: ProviderRequestFailureLike): { key
       vars: { fields: failure.fields.join(', ') },
     };
   }
+  if (failure.kind === 'http' && failure.code === 'builtin_field_locked' && Array.isArray(failure.fields) && failure.fields.length > 0) {
+    return {
+      key: 'settings_ai_providers_locked_fields',
+      fallback: "These built-in AI CLI fields are fixed and can't be overridden: {fields}.",
+      vars: { fields: failure.fields.join(', ') },
+    };
+  }
   // The Hub wants the dashboard's proof to change a built-in, and renewing it
   // once did not help (provider-store already retried). Over plain http on an
   // address other than this PC the browser leaves out a header the proof

@@ -45,6 +45,9 @@ impl SubscriptionHttp {
         if r.path == "/api/subscriptions" && r.method == "GET" {
             return Some(result(self.service.list()));
         }
+        if r.path == "/api/subscriptions/capabilities" && r.method == "GET" {
+            return Some(result(self.service.capabilities()));
+        }
         if r.path == "/api/subscription-usage" {
             return Some(result(
                 self.service
@@ -150,16 +153,11 @@ pub fn methods(path: &str) -> Option<&'static [&'static str]> {
         "/api/subscription-usage" => Some(&["GET"]),
         "/api/subscription-usage/refresh" => Some(&["POST"]),
         "/api/subscription-usage/probe" => Some(&["POST", "DELETE"]),
-        _ if path.starts_with("/api/subscriptions/") => Some(
-            if matches!(
-                action(path),
-                "update" | "remove" | "test" | "login" | "policy"
-            ) {
-                &["POST"]
-            } else {
-                &["GET", "POST"]
-            },
-        ),
+        _ if path.starts_with("/api/subscriptions/") => Some(match action(path) {
+            "capabilities" => &["GET"],
+            "update" | "remove" | "test" | "login" | "policy" => &["POST"],
+            _ => &["GET", "POST"],
+        }),
         _ => None,
     }
 }

@@ -91,6 +91,7 @@ pub enum Resource {
     Delegation,
     NotifySound,
     Avatar,
+    CliCompatibility,
 }
 #[derive(Clone, Debug)]
 pub struct RuntimePaths {
@@ -219,6 +220,10 @@ impl RuntimePaths {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    /// The root as it was chosen, before links were resolved (a trial root).
+    pub fn selected_root(&self) -> &Path {
+        &self.selected_root
+    }
     /// Only spellings of the root selected at construction are accepted. The
     /// target itself is never canonicalized: callers must walk this relative
     /// suffix through their held root capability and reject descendant aliases.
@@ -338,6 +343,7 @@ impl RuntimePaths {
             Resource::Delegation => "delegation.md",
             Resource::NotifySound => "notify_sound_custom.bin",
             Resource::Avatar => "user_avatar.bin",
+            Resource::CliCompatibility => "cli-compatibility.json",
         };
         self.root.join(name)
     }

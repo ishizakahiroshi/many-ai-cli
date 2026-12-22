@@ -25,6 +25,7 @@ pub struct ServiceRouter {
     approvals: Option<ApprovalRoutes>,
     routines: Option<Arc<super::routines::RoutineHttp>>,
     board_handoffs: Option<Arc<super::board_handoff_routes::BoardHandoffHttp>>,
+    board_runs: Option<Arc<super::board_run_routes::BoardRunHttp>>,
     confirmations: Option<Arc<super::confirmations::ConfirmationHttp>>,
     children: Option<Arc<super::child_routes::ChildHttp>>,
     iris_execution: Option<Arc<super::iris_execution::IrisExecutionHttp>>,
@@ -36,6 +37,7 @@ pub struct ServiceRouter {
     sessions: Option<SessionRoutes>,
     providers: Option<ProviderRoutes>,
     cli_versions: Option<Arc<super::cli_version::CliVersionHttp>>,
+    cli_compatibility: Option<Arc<crate::application::cli_compatibility::CliCompatibilityService>>,
     models: Option<Arc<crate::application::main_program::model_catalog::ModelsCatalog>>,
     host: Option<Arc<super::host_routes::HostHttp>>,
     servers: Option<Arc<super::server_routes::ServerHttp>>,
@@ -56,6 +58,7 @@ pub struct ServiceRouter {
     patterns: Option<Arc<super::approval_pattern_routes::ApprovalPatternHttp>>,
     instruction_rules: Option<Arc<super::approval_status_routes::ApprovalStatusHttp>>,
     spawn: Option<(Arc<super::spawn_routes::SpawnHttp>, Arc<SpawnOffset>)>,
+    session_cards: Option<Arc<super::session_card_routes::SessionCardHttp>>,
     settings_published: Option<Arc<SettingsPublished>>,
     notifications: Option<Arc<crate::notify::Manager>>,
     assets: Option<Arc<dyn assets::AssetSource>>,
@@ -128,6 +131,19 @@ impl ServiceRouter {
         request: &Request,
         now: i64,
     ) -> Result<Option<crate::proto::core::SessionBinding>, Response> {
+        // The picker's own credential, checked before any other: no Hub token,
+        // child credential or trusted network stands in for it.
+        if super::board_run_routes::is_route(&request.path) {
+            return match &self.board_runs {
+                Some(owner) => owner.preflight(request).map(|()| None),
+                None => Err(Response::error(
+                    503,
+                    "board_runs_unavailable",
+                    "board runs are not initialized",
+                )
+                .no_store()),
+            };
+        }
         if !auth::presents_child_token(request) {
             self.preflight_inner(request, now)?;
             return Ok(None);
@@ -300,6 +316,7 @@ impl ServiceRouter {
             approvals: None,
             routines: None,
             board_handoffs: None,
+            board_runs: None,
             confirmations: None,
             children: None,
             iris_execution: None,
@@ -311,6 +328,7 @@ impl ServiceRouter {
             sessions: None,
             providers: None,
             cli_versions: None,
+            cli_compatibility: None,
             models: None,
             host: None,
             servers: None,
@@ -331,6 +349,7 @@ impl ServiceRouter {
             patterns: None,
             instruction_rules: None,
             spawn: None,
+            session_cards: None,
             settings_published: None,
             notifications: None,
             assets: None,
@@ -384,6 +403,15 @@ impl ServiceRouter {
         offset: Arc<dyn Fn() -> i32 + Send + Sync>,
     ) -> Self {
         self.spawn = Some((spawn, offset));
+        self
+    }
+    /// The stopped sessions' cards and their ［続ける］ / ×. Starts use the
+    /// offset of `with_spawn`.
+    pub fn with_session_cards(
+        mut self,
+        cards: Arc<super::session_card_routes::SessionCardHttp>,
+    ) -> Self {
+        self.session_cards = Some(cards);
         self
     }
     pub fn with_settings_published(mut self, published: Arc<SettingsPublished>) -> Self {
@@ -519,6 +547,13 @@ impl ServiceRouter {
         self.updates = Some(owner);
         self
     }
+    pub fn with_cli_compatibility(
+        mut self,
+        owner: Arc<crate::application::cli_compatibility::CliCompatibilityService>,
+    ) -> Self {
+        self.cli_compatibility = Some(owner);
+        self
+    }
     pub fn with_runtime_observations(
         mut self,
         hints: Arc<super::runtime_routes::NetHints>,
@@ -611,6 +646,12 @@ impl ServiceRouter {
         self.board_handoffs = Some(owner);
         self
     }
+    /// Board runs (`/api/board-runs`): the picker's writer key, never the
+    /// Hub's token (`board_run_routes`).
+    pub fn with_board_runs(mut self, owner: Arc<super::board_run_routes::BoardRunHttp>) -> Self {
+        self.board_runs = Some(owner);
+        self
+    }
     /// The dashboard's proof: the Hub token itself, the signed UI cookie this
     /// Hub handed out, plus same-origin Fetch Metadata and an allowed Origin (a
     /// same-origin read carries no Origin; see `auth::dashboard_fetch`).
@@ -669,6 +710,15 @@ impl ServiceRouter {
                     .as_ref()
                     .expect("preflight checked owner")
                     .handle_authenticated_async(request, now)
+                    .await,
+            );
+        }
+        if super::board_run_routes::is_route(&request.path) {
+            return Dispatch::response(
+                self.board_runs
+                    .as_ref()
+                    .expect("preflight checked owner")
+                    .handle_authenticated(request)
                     .await,
             );
         }
@@ -813,6 +863,12 @@ impl ServiceRouter {
             }
             for id in ids {
                 if core.details(id).is_some_and(|details| details.connected) {
+                    // The row is marked `user_exit_all` before the stop, so the
+                    // session's later end and the next Hub start keep it. The
+                    // mark is a record only: it never holds back the stop.
+                    if let Ok(mark) = core.mark_exit_all(id) {
+                        let _ = sessions.effects.apply(mark).await;
+                    }
                     let failed = match core.stop(id, crate::proto::core::StopReason::KillAll, at) {
                         Ok(effects) => sessions.effects.apply(effects).await.is_err(),
                         Err(_) => true,
@@ -922,6 +978,30 @@ impl ServiceRouter {
                     offset(),
                 ).await,
                 _ => Response::error(503, "spawn_unavailable", "spawn service is not initialized"),
+            });
+        }
+        if super::session_card_routes::is_route(&request.path) {
+            // ［続ける］ starts an AI with the dashboard's proof, like `/api/spawn`:
+            // the signed-in screen on this machine or a phone (allowed host).
+            let ui = self.ui_proof(request, now, epoch);
+            return Dispatch::response(match (&self.session_cards, &self.spawn, epoch) {
+                (Some(cards), Some((_, offset)), Some(epoch)) => {
+                    cards
+                        .handle_authenticated(
+                            request,
+                            &crate::proto::core::VerifiedConfirmationRequest::after_server_authentication(epoch)
+                                .with_ui_origin(ui),
+                            waiter,
+                            at,
+                            offset(),
+                        )
+                        .await
+                }
+                _ => Response::error(
+                    503,
+                    "session_cards_unavailable",
+                    "session card service is not initialized",
+                ),
             });
         }
         if super::acp_routes::is_route(&request.path) {
@@ -1054,6 +1134,29 @@ impl ServiceRouter {
                     "tray migration requires a non-trial Windows Hub",
                 ),
             });
+        }
+        if request.path == crate::application::cli_compatibility::PATH {
+            let (Some(compat), Some(versions)) = (&self.cli_compatibility, &self.cli_versions)
+            else {
+                return Dispatch::response(Response::error(
+                    503,
+                    "cli_compatibility_unavailable",
+                    "CLI compatibility service is not initialized",
+                ));
+            };
+            let registry = self
+                .providers
+                .as_ref()
+                .and_then(|providers| providers.store.snapshot().ok());
+            return Dispatch::response(
+                compat
+                    .handle_authenticated(
+                        request,
+                        registry.as_ref().map(|snapshot| snapshot.registry.as_ref()),
+                        versions,
+                    )
+                    .await,
+            );
         }
         if request.path == super::cli_version::PATH {
             // A version check runs each provider's own command. Only the
@@ -1315,6 +1418,7 @@ impl ServiceRouter {
             approvals: None,
             routines: None,
             board_handoffs: None,
+            board_runs: None,
             confirmations: None,
             children: None,
             iris_execution: None,
@@ -1326,6 +1430,7 @@ impl ServiceRouter {
             sessions: None,
             providers: None,
             cli_versions: None,
+            cli_compatibility: None,
             models: None,
             host: None,
             servers: None,
@@ -1346,6 +1451,7 @@ impl ServiceRouter {
             patterns: None,
             instruction_rules: None,
             spawn: None,
+            session_cards: None,
             settings_published: None,
             notifications: None,
             shutdown: None,
@@ -1577,6 +1683,17 @@ impl ServiceRouter {
                     .as_ref()
                     .expect("preflight checked owner")
                     .handle_authenticated(request, now),
+            );
+        }
+        if super::board_run_routes::is_route(&request.path) {
+            // Served only by the owned dispatcher, after the picker's key.
+            return Dispatch::response(
+                Response::error(
+                    503,
+                    "board_runs_unavailable",
+                    "board runs are served by the owned dispatcher only",
+                )
+                .no_store(),
             );
         }
         if let Some(response) = provider_early_response(request) {
@@ -1972,6 +2089,7 @@ fn validate_bound_port(paths: &RuntimePaths, port: u16) -> std::io::Result<()> {
 }
 pub(crate) fn needs_owned_request(path: &str) -> bool {
     path == super::iris_execution::PATH
+        || super::board_run_routes::is_route(path)
         || super::diagnostic_routes::DiagnosticHttp::methods(path).is_some()
         || super::agent_history_routes::methods(path).is_some()
         || super::acp_routes::is_route(path)
@@ -1980,6 +2098,7 @@ pub(crate) fn needs_owned_request(path: &str) -> bool {
         || super::mobile_routes::methods(path).is_some()
         || path == "/api/kill-all"
         || path == super::cli_version::PATH
+        || path == crate::application::cli_compatibility::PATH
         || path == "/api/models"
         || super::host_routes::methods(path).is_some()
         || super::server_routes::methods(path).is_some()
@@ -1995,6 +2114,7 @@ pub(crate) fn needs_owned_request(path: &str) -> bool {
         )
         || path == "/api/spawn"
         || path == "/api/spawn/chrome"
+        || super::session_card_routes::is_route(path)
         || path == "/api/spawn-grid"
         || path == "/api/notify-test"
         || path == "/api/shutdown"
@@ -2114,8 +2234,10 @@ fn guard_methods(path: &str) -> &'static [&'static str] {
             super::handoff_routes::methods(p)
         }
         super::cli_version::PATH => &["GET", "POST"],
+        crate::application::cli_compatibility::PATH => &["GET", "POST"],
         "/api/models" => &["GET", "POST"],
         "/api/spawn" | "/api/spawn/chrome" => &["POST"],
+        p if super::session_card_routes::is_route(p) => super::session_card_routes::methods(p),
         "/api/spawn-grid" => &["POST"],
         "/api/idle-timeout" => &["GET", "POST"],
         "/api/notify-config" => &["GET", "POST"],

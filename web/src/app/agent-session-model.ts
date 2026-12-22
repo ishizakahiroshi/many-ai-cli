@@ -314,3 +314,21 @@ export function diffLines(oldText: string, newText: string, context = 3): DiffLi
   if (tail > tailShown) lines.push({ op: '…', text: '' });
   return lines;
 }
+
+// 開いている会話の一覧の並び: 許可の確認を待つ会話、看板の仕事、そのほかの順。
+// 同じ組の中は開いた順（id の小さい順）。並べ替えるだけで、何も答えない。
+export type ListedSession = { id: number; waiting_permissions?: number; board?: unknown | null };
+
+function listGroup(session: ListedSession): number {
+  if ((session.waiting_permissions ?? 0) > 0) return 0;
+  return session.board ? 1 : 2;
+}
+
+export function liveOrder<T extends ListedSession>(sessions: T[]): T[] {
+  return [...sessions].sort((a, b) => listGroup(a) - listGroup(b) || a.id - b.id);
+}
+
+// サイドバーのボタンに出す、許可の確認を待っている会話の数（要求の数ではなく会話の数）。
+export function waitingSessions(sessions: ListedSession[]): number {
+  return sessions.filter((session) => (session.waiting_permissions ?? 0) > 0).length;
+}

@@ -10,8 +10,8 @@
       "check": "rust/src/hub/tests.rs::current_route_ledger_matches_router probes every route-shaped string literal in rust/src against the router: a path the router answers must be listed here, and every row must still be answered, keep its owner file and keep its main binding in serve.rs."
     },
     "counts": {
-      "http_registrations": 163,
-      "http_source_bound": 163,
+      "http_registrations": 171,
+      "http_source_bound": 171,
       "http_source_binding_missing": 0,
       "dynamic_operation_rows": 45,
       "dynamic_source_bound": 45,
@@ -162,6 +162,23 @@
         "probe": "/api/acp/sessions/1/events"
       },
       {
+        "path": "/api/board-runs",
+        "rust_owner": "rust/src/hub/board_run_routes.rs",
+        "main_binding": "with_board_runs",
+        "state": "source_implemented_bound_unaccepted",
+        "source_index_json_pointer": null,
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/board-runs/",
+        "rust_owner": "rust/src/hub/board_run_routes.rs",
+        "main_binding": "with_board_runs",
+        "state": "source_implemented_bound_unaccepted",
+        "source_index_json_pointer": null,
+        "origin": "rust_only",
+        "probe": "/api/board-runs/REQ-20260102-0a0b0c0d"
+      },
+      {
         "path": "/api/providers",
         "rust_owner": "rust/src/hub/provider_routes.rs",
         "main_binding": "with_provider_routes",
@@ -284,6 +301,34 @@
         "path": "/api/spawn/chrome",
         "rust_owner": "rust/src/hub/spawn_routes.rs",
         "main_binding": "with_spawn",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/session-cards",
+        "rust_owner": "rust/src/hub/session_card_routes.rs",
+        "main_binding": "with_session_cards",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/session-cards/resume",
+        "rust_owner": "rust/src/hub/session_card_routes.rs",
+        "main_binding": "with_session_cards",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/session-cards/dismiss",
+        "rust_owner": "rust/src/hub/session_card_routes.rs",
+        "main_binding": "with_session_cards",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/session-cards/transcript",
+        "rust_owner": "rust/src/hub/session_card_routes.rs",
+        "main_binding": "with_session_cards",
         "state": "source_implemented_bound_unaccepted",
         "origin": "rust_only"
       },
@@ -547,6 +592,13 @@
         "source_index_json_pointer": "/http/73"
       },
       {
+        "path": "/api/session-card-limit",
+        "rust_owner": "rust/src/hub/settings.rs",
+        "main_binding": "with_settings_published",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
         "path": "/api/subscriptions",
         "rust_owner": "rust/src/hub/subscription_routes.rs",
         "main_binding": "with_subscriptions",
@@ -692,6 +744,14 @@
         "main_binding": "with_cli_versions",
         "state": "source_implemented_bound_unaccepted",
         "source_index_json_pointer": "/http/97"
+      },
+      {
+        "path": "/api/cli-compatibility",
+        "rust_owner": "rust/src/application/cli_compatibility.rs",
+        "main_binding": "with_cli_compatibility",
+        "state": "source_implemented_bound_unaccepted",
+        "source_index_json_pointer": null,
+        "origin": "rust_only"
       },
       {
         "path": "/api/cli-updates",

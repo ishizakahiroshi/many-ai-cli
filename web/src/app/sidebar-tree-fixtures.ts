@@ -11,11 +11,13 @@ import type { SessionSnapshot } from '../types/proto.js';
 import {
   NO_PROJECT_KEY,
   buildSidebarTree,
+  buildStoppedCardList,
   deriveProjectKeyFromCwd,
   flattenSidebarTree,
   moveToSiblingFront,
   projectBoxKeyAfterSessionCardSelection,
 } from './sidebar-tree.js';
+import type { SessionCard } from './session-cards-model.js';
 
 // 合成データ。実在のパスは書かない（公開ファイルの層 1 防御）。
 const MAIN = '/repos/main-app';
@@ -295,4 +297,52 @@ test('先頭へ: 元の配列を破壊しない', () => {
   const original = [7, 9];
   moveToSiblingFront(original, sessions, 9);
   assert.deepEqual(original, [7, 9]);
+});
+
+// ---- 止まった会話のカード（「最近の会話」） -----------------------------------
+// ops の plan_session-cards-resume-many-ai-cli.md の C3（A1・A2・A6）。
+
+function stoppedCard(id: number, extra: Partial<SessionCard> = {}): SessionCard {
+  return {
+    session_db_id: id, provider: 'example-ai', cwd: MAIN, name: '', label: '', auto_title: '', display_name: '',
+    started_at: '2026-01-01T00:00:00Z', ended_at: '', last_output_at: '', state: 'disconnected', end_reason: 'hub_restart',
+    subscription_id: '', resumable: true, resume_blocker: '', cwd_exists: true, skips_confirmation: false,
+    message_count: 0, log_available: false, resumed_from: null, live_session_id: null, ...extra,
+  };
+}
+const ids = (cards: SessionCard[]) => cards.map(card => card.session_db_id);
+
+test('最近の会話: 新しい順（最後の出力 → 終わった時刻 → 始めた時刻）。同じなら番号の大きい方が先', () => {
+  const cards = [
+    stoppedCard(1, { last_output_at: '2026-01-01T10:00:00Z' }),
+    stoppedCard(2, { ended_at: '2026-01-01T12:00:00Z' }),
+    stoppedCard(3, { started_at: '2026-01-01T11:00:00Z' }),
+    stoppedCard(4, { last_output_at: '2026-01-01T10:00:00Z' }),
+  ];
+  assert.deepEqual(ids(buildStoppedCardList({ cards, liveSessionIds: [], limit: 20 })), [2, 3, 4, 1]);
+});
+
+test('最近の会話: 今の一覧に居る止まったセッション（× のカード）と同じ物は入れない。2 枚にしない', () => {
+  const cards = [stoppedCard(1, { live_session_id: 5 }), stoppedCard(2, { live_session_id: 6 }), stoppedCard(3)];
+  // 5 は今の一覧に居る（そちらに × のカードとして出ている）。6 は Hub が持っているが今の一覧には無い。
+  assert.deepEqual(ids(buildStoppedCardList({ cards, liveSessionIds: [5, 9], limit: 20 })).sort(), [2, 3]);
+});
+
+test('最近の会話: 同じ行は 1 枚だけ', () => {
+  const cards = [stoppedCard(1), stoppedCard(1), stoppedCard(2)];
+  assert.deepEqual(ids(buildStoppedCardList({ cards, liveSessionIds: [], limit: 20 })).sort(), [1, 2]);
+});
+
+test('最近の会話: 本数は設定の本数まで。動いている物の数では減らさない', () => {
+  const cards = Array.from({ length: 12 }, (_, index) => stoppedCard(index + 1, { last_output_at: `2026-01-01T${String(index).padStart(2, '0')}:00:00Z` }));
+  // 動いているセッションが 8 本あっても、止まった物は 10 本まで出る。
+  const live = [101, 102, 103, 104, 105, 106, 107, 108];
+  const list = buildStoppedCardList({ cards, liveSessionIds: live, limit: 10 });
+  assert.equal(list.length, 10);
+  assert.deepEqual(ids(list), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3], '古い物から外れる');
+});
+
+test('最近の会話: 行の番号と今の一覧の番号が同じでも、重なりは live_session_id だけで決める', () => {
+  // 行 7 は Hub を開き直したあとの物（live_session_id が無い）。今の一覧の #7 は別のセッション。
+  assert.deepEqual(ids(buildStoppedCardList({ cards: [stoppedCard(7)], liveSessionIds: [7], limit: 20 })), [7]);
 });

@@ -624,6 +624,11 @@
    ラベルが長い場合はボタン内で折り返す（詳細パネル不要・1クリックで送信）。 */
 .action-qopts-full { gap: var(--space-2); }
 .action-qopts-full .action-btn { flex: 0 1 auto; max-width: 100%; }
+/* 4 択以上の縦 1 列。狭い画面とタッチ操作は下の @media の並びのまま。 */
+@media (min-width: 721px) and (pointer: fine) {
+  .action-qopts-full.qopts-stack { flex-direction: column; align-items: stretch; max-width: 640px; }
+  .action-qopts-full.qopts-stack .action-btn { flex: 0 0 auto; width: 100%; }
+}
 .action-qopt .n { color: var(--accent); font-weight: 700; flex: 0 0 auto; }
 .action-qopt.selected .n { color: var(--text); }
 .action-qopt .opt-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

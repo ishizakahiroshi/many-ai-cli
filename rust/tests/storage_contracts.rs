@@ -1072,3 +1072,307 @@ fn pending_reset_marker_stays_with_opened_directory_after_root_replacement() {
     // DB/WAL/SHM path reopening still requires the separately tracked VFS fix.
     store.close().unwrap();
 }
+
+// Session cards (resume), C1: what a stopped row keeps for opening it again.
+const CONVERSATION: &str = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e";
+const RESUMED_CONVERSATION: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+fn launched(id: i64) -> SessionStart {
+    SessionStart {
+        jsonl_path: format!("synthetic-launch-{id}.jsonl"),
+        agent_session_id: CONVERSATION.into(),
+        launch_spec: r#"{"permission_mode":"acceptEdits","model":"synthetic-model"}"#.into(),
+        ..start(id, "copilot")
+    }
+}
+fn end_reason(c: &Connection, live: i64) -> Option<String> {
+    c.query_row(
+        "SELECT end_reason FROM sessions WHERE live_session_id=? ORDER BY id DESC LIMIT 1",
+        [live],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+#[test]
+fn an_old_database_without_the_resume_columns_opens_and_gains_them() {
+    let fixture = Fixture::new();
+    let c = fixture.sql();
+    c.execute_batch(include_str!("fixtures/core/storage/old-schema.sql"))
+        .unwrap();
+    drop(c);
+    let store = fixture.open();
+    assert_eq!(
+        scalar(
+            &fixture.sql(),
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name IN ('agent_session_id','launch_spec','resumed_from','card_dismissed')"
+        ),
+        4
+    );
+    // An old row is on no card list yet and can be taken off it.
+    assert!(
+        !store
+            .session_card_row(DbSessionId(1))
+            .unwrap()
+            .unwrap()
+            .card_dismissed
+    );
+    assert!(store.dismiss_session_card(DbSessionId(1)).unwrap());
+    // The old row reads as "not known" in every new column.
+    assert_eq!(
+        store.session_resume_meta(DbSessionId(1)).unwrap(),
+        SessionResumeMeta::default()
+    );
+    let id = store.start_session(launched(2)).unwrap();
+    assert_eq!(
+        store.session_resume_meta(id).unwrap().agent_session_id,
+        CONVERSATION
+    );
+    // Opening it once more changes nothing.
+    store.close().unwrap();
+    drop(store);
+    let reopened = fixture.open();
+    assert_eq!(
+        reopened.session_resume_meta(id).unwrap().agent_session_id,
+        CONVERSATION
+    );
+}
+#[test]
+fn conversation_id_and_launch_settings_are_saved_read_and_replaced_on_the_open_row() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let id = store.start_session(launched(1)).unwrap();
+    let meta = store.session_resume_meta(id).unwrap();
+    assert_eq!(meta.agent_session_id, CONVERSATION);
+    assert_eq!(
+        meta.launch_spec,
+        r#"{"permission_mode":"acceptEdits","model":"synthetic-model"}"#
+    );
+    assert_eq!(meta.resumed_from, None);
+    // Claude `/resume`: the open row follows the new conversation.
+    store
+        .update_agent_session_id(LiveSessionId(1), RESUMED_CONVERSATION)
+        .unwrap();
+    assert_eq!(
+        store.session_resume_meta(id).unwrap().agent_session_id,
+        RESUMED_CONVERSATION
+    );
+    // An id that could pass as an option or a path is not kept.
+    for bad in ["", "-r", "../escape", "a b"] {
+        store
+            .update_agent_session_id(LiveSessionId(1), bad)
+            .unwrap();
+    }
+    assert_eq!(
+        store.session_resume_meta(id).unwrap().agent_session_id,
+        RESUMED_CONVERSATION
+    );
+    // The same launch coming back (reattach, also after a Hub restart) names
+    // its launch id and no settings: the row keeps what it already holds.
+    let again = store
+        .start_session(SessionStart {
+            launch_spec: String::new(),
+            ..launched(1)
+        })
+        .unwrap();
+    assert_eq!(again, id);
+    let meta = store.session_resume_meta(id).unwrap();
+    assert_eq!(meta.agent_session_id, RESUMED_CONVERSATION);
+    assert!(meta.launch_spec.contains("acceptEdits"));
+    // An ended row is not changed any more.
+    store.end_session(LiveSessionId(1), "disconnected", "", Timestamp::now());
+    store
+        .update_agent_session_id(LiveSessionId(1), CONVERSATION)
+        .unwrap();
+    assert_eq!(
+        store.session_resume_meta(id).unwrap().agent_session_id,
+        RESUMED_CONVERSATION
+    );
+    // A row of a launch whose settings are not known (a terminal outside the
+    // Hub) reads as empty.
+    let unknown = store.start_session(start(2, "copilot")).unwrap();
+    assert_eq!(
+        store.session_resume_meta(unknown).unwrap(),
+        SessionResumeMeta::default()
+    );
+    assert_eq!(
+        store.session_resume_meta(DbSessionId(999)).unwrap(),
+        SessionResumeMeta::default()
+    );
+}
+#[test]
+fn exit_all_mark_is_kept_through_the_sessions_end_and_the_next_hub_start() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    for live in 1..=4 {
+        store.start_session(launched(live)).unwrap();
+    }
+    // ［すべて終了］ marks rows 1 and 2 before stopping them.
+    for live in [1, 2] {
+        store
+            .mark_session_end_reason(LiveSessionId(live), END_REASON_USER_EXIT_ALL)
+            .unwrap();
+    }
+    let c = fixture.sql();
+    assert_eq!(end_reason(&c, 1).as_deref(), Some(END_REASON_USER_EXIT_ALL));
+    assert_eq!(
+        scalar(&c, "SELECT COUNT(*) FROM sessions WHERE ended_at IS NULL"),
+        4
+    );
+    // Row 1 ends after the stop, once without a reason and once with another.
+    store.end_session(LiveSessionId(1), "disconnected", "", Timestamp::now());
+    assert_eq!(end_reason(&c, 1).as_deref(), Some(END_REASON_USER_EXIT_ALL));
+    store.start_session(launched(5)).unwrap();
+    store
+        .mark_session_end_reason(LiveSessionId(5), END_REASON_USER_EXIT_ALL)
+        .unwrap();
+    store.end_session(
+        LiveSessionId(5),
+        "error",
+        "exec_not_found",
+        Timestamp::now(),
+    );
+    assert_eq!(end_reason(&c, 5).as_deref(), Some(END_REASON_USER_EXIT_ALL));
+    // Row 4 is closed with × as before: its state says so, no reason is added.
+    store.end_session(LiveSessionId(4), "dismissed", "", Timestamp::now());
+    // The Hub exits before row 2's end is written; the next start closes it.
+    assert_eq!(
+        store
+            .close_stale_sessions(Timestamp::now(), "hub_restart")
+            .unwrap(),
+        2
+    );
+    assert_eq!(end_reason(&c, 2).as_deref(), Some(END_REASON_USER_EXIT_ALL));
+    assert_eq!(end_reason(&c, 3).as_deref(), Some("hub_restart"));
+    assert_eq!(end_reason(&c, 4), None);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT COUNT(*) FROM sessions WHERE live_session_id=4 AND state='dismissed'"
+        ),
+        1
+    );
+    // A wrapper coming back (reattach) reopens its row without the mark.
+    store.start_session(launched(2)).unwrap();
+    assert_eq!(end_reason(&c, 2), None);
+}
+#[test]
+fn a_row_opened_again_points_at_the_row_it_came_from() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let old = store.start_session(launched(1)).unwrap();
+    store.end_session(
+        LiveSessionId(1),
+        "disconnected",
+        "hub_restart",
+        Timestamp::now(),
+    );
+    let new = store.start_session(launched(2)).unwrap();
+    store.update_session_resumed_from(new, old).unwrap();
+    assert_eq!(
+        store.session_resume_meta(new).unwrap().resumed_from,
+        Some(old)
+    );
+    assert_eq!(store.session_resume_meta(old).unwrap().resumed_from, None);
+    for (session, from) in [(new, new), (new, DbSessionId(0)), (DbSessionId(0), old)] {
+        assert!(store.update_session_resumed_from(session, from).is_err());
+    }
+    // A history reset may delete the row pointed at; the link is no constraint.
+    assert_eq!(
+        store.reset_history(&[LiveSessionId(2)]).unwrap().preserved,
+        1
+    );
+    assert_eq!(
+        store.session_resume_meta(new).unwrap().resumed_from,
+        Some(old)
+    );
+}
+// Session cards (resume), C2: which stopped rows are cards.
+#[test]
+fn the_cards_are_stopped_rows_a_person_started_and_one_per_continued_conversation() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let ended = |live: i64, state: &str, reason: &str| {
+        store.end_session(
+            LiveSessionId(live),
+            state,
+            reason,
+            UNIX_EPOCH + std::time::Duration::from_secs(1767323045 + live as u64),
+        )
+    };
+    let first = store.start_session(launched(1)).unwrap();
+    ended(1, "disconnected", "hub_restart");
+    // Continued from its card: the new row names the old one from its start,
+    // and the same launch coming back keeps the link.
+    let continued = store
+        .start_session(SessionStart {
+            resumed_from: Some(first),
+            ..launched(2)
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .start_session(SessionStart {
+                resumed_from: None,
+                ..launched(2)
+            })
+            .unwrap(),
+        continued
+    );
+    assert_eq!(
+        store.session_resume_meta(continued).unwrap().resumed_from,
+        Some(first)
+    );
+    let ids = |store: &SqliteSessionStorage| -> Vec<DbSessionId> {
+        store
+            .session_card_rows(30)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    };
+    assert!(ids(&store).is_empty(), "the continuing row still runs");
+    ended(2, "error", "");
+    let closed = store.start_session(launched(3)).unwrap();
+    ended(3, "dismissed", "");
+    let shell = store.start_session(SessionStart {
+        provider: "shell".into(),
+        ..launched(4)
+    });
+    ended(4, "disconnected", "");
+    let child = store.start_session(SessionStart {
+        parent_session_id: LiveSessionId(1),
+        ..launched(5)
+    });
+    ended(5, "completed", "");
+    let headless = store.start_session(SessionStart {
+        launch_spec: r#"{"execution_mode":"headless"}"#.into(),
+        ..launched(6)
+    });
+    ended(6, "completed", "");
+    let exit_all = store.start_session(launched(7)).unwrap();
+    store
+        .mark_session_end_reason(LiveSessionId(7), END_REASON_USER_EXIT_ALL)
+        .unwrap();
+    ended(7, "disconnected", "");
+    for row in [shell, child, headless] {
+        row.unwrap();
+    }
+    assert_ne!(closed, exit_all);
+    assert_eq!(ids(&store), [exit_all, continued], "newest first");
+    let card = store.session_card_row(exit_all).unwrap().unwrap();
+    assert_eq!(card.end_reason, END_REASON_USER_EXIT_ALL);
+    assert_eq!(card.agent_session_id, CONVERSATION);
+    assert_ne!(card.ended_at, "");
+    assert_eq!(store.session_card_rows(1).unwrap().len(), 1);
+    // ×: never a card again; the history still lists it.
+    assert!(store.dismiss_session_card(exit_all).unwrap());
+    assert!(!store.dismiss_session_card(DbSessionId(999)).unwrap());
+    assert_eq!(ids(&store), [continued]);
+    assert!(
+        store
+            .list_sessions(100, true)
+            .unwrap()
+            .unwrap_or_default()
+            .iter()
+            .any(|row| row.id == exit_all)
+    );
+}

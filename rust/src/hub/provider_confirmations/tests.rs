@@ -83,6 +83,62 @@ fn without_the_proof_an_add_waits_and_nothing_is_written() {
     assert!(!listed.to_string().contains("synthetic-secret-token"));
 }
 
+/// A token alone cannot let the Hub open an AI for board work on its own:
+/// adding a marked definition waits for the person and its dialog names the
+/// mark, and a change that would give an existing definition the mark needs
+/// the dashboard's proof.
+#[test]
+fn the_board_run_mark_is_set_only_with_the_persons_proof() {
+    let (_t, paths, store) = setup();
+    let c = ProviderConfirmations::default();
+    let marked = Definition {
+        connection: "acp".into(),
+        unattended_board_runs: true,
+        ..definition("board-agent")
+    };
+    let outcome = run(&post(&marked), &c, &store, &paths, None);
+    assert_eq!(outcome.response.status, 202);
+    assert!(!registered(&store, "board-agent"));
+    let listed = body(&run(&call("GET", PREFIX), &c, &store, &paths, None).response);
+    assert_eq!(
+        listed["pending"][0]["summary"]["unattended_board_runs"],
+        true
+    );
+    let plain = Definition {
+        connection: "acp".into(),
+        ..definition("plain-agent")
+    };
+    let added = run(&post(&plain), &c, &store, &paths, Some(&proof()));
+    assert_eq!(added.response.status, 201);
+    let revision = store.snapshot().unwrap().registry.revision().to_string();
+    let patch = Request {
+        method: "PATCH".into(),
+        path: "/api/providers/plain-agent".into(),
+        query: "token=synthetic-secret-token".into(),
+        body: serde_json::to_vec(&json!({
+            "definition": Definition {
+                unattended_board_runs: true,
+                ..plain.clone()
+            },
+            "expected_revision": revision,
+        }))
+        .unwrap(),
+        ..Default::default()
+    };
+    let refused = run(&patch, &c, &store, &paths, None);
+    assert_eq!(refused.response.status, 403);
+    assert_eq!(body(&refused.response)["error"], "ui_required");
+    let stored = store.snapshot().unwrap();
+    assert!(
+        !stored
+            .registry
+            .lookup("plain-agent")
+            .unwrap()
+            .definition
+            .unattended_board_runs
+    );
+}
+
 #[test]
 fn an_approval_with_the_proof_applies_the_stored_request() {
     let (_t, paths, store) = setup();

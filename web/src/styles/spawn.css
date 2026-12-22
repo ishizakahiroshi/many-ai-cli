@@ -890,3 +890,26 @@ body.spawn-provider-list-open #hub-tooltip { display: none !important; }
   padding: 10px 14px 12px;
   border-top: 1px solid var(--line);
 }
+
+/* A4: 名前付き起動プリセットバー */
+.spawn-presets-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.spawn-presets-bar > .spawn-preset-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.spawn-preset-save-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.spawn-preset-save-row[hidden] {
+  display: none;
+}
+.spawn-preset-save-row > .spawn-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}

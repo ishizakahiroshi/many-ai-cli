@@ -4,6 +4,7 @@
   "display_name": "Antigravity",
   "description": "Google Antigravity's official agy CLI in a terminal session. A person starts it from the dashboard and types into it; it is never a child, relay, routine, board or handoff target, and the Hub never runs it on its own.",
   "human_only": true,
+  "update": { "enabled": false, "args": ["update"] },
   "launch": {
     "executable": "agy",
     "model_args": ["--model", "{model}"],

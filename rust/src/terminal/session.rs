@@ -233,6 +233,9 @@ struct Session {
     git_root: Option<PathBuf>,
     branch_refresh: branch::RefreshState,
     transcript: TranscriptSessionIdentity,
+    /// The conversation id this incarnation last wrote to its row (see the
+    /// transcript observation). A stale id read again is not written back.
+    saved_conversation_id: String,
     transcript_offset: i64,
     approval: ApprovalState,
     marker_source: TranscriptSource,
@@ -259,6 +262,10 @@ struct Session {
     last_output: Option<Timestamp>,
     /// High-water mark of the provider's sub-agent log folder; reset by a new turn.
     subagent_activity_at: Option<Timestamp>,
+    /// Hub wall-clock time when sub-agent log growth was last observed during a running turn (A2).
+    subagent_activity_observed_at: Option<Timestamp>,
+    /// Hub wall-clock time when live post-prime transcript offset grew during a running turn (A2).
+    live_transcript_grew_at: Option<Timestamp>,
     /// When `transcript_grew_at` last went to the UI, and whether a newer value waits.
     transcript_grew_sent_at: Option<Timestamp>,
     transcript_grew_pending: bool,
@@ -755,6 +762,7 @@ impl State {
                         let scope = if matches!(
                             effect,
                             PersistenceEffect::EndSession { .. }
+                                | PersistenceEffect::EndReasonMark { .. }
                                 | PersistenceEffect::OrchestrationMeta { .. }
                                 | PersistenceEffect::SessionState { .. }
                         ) {
@@ -1055,6 +1063,9 @@ impl SessionCore for SessionEngine {
         now: Timestamp,
     ) -> Result<CoreEffects, SessionError> {
         SessionEngine::stop(self, id, reason, now)
+    }
+    fn mark_exit_all(&self, id: LiveSessionId) -> Result<CoreEffects, SessionError> {
+        SessionEngine::mark_exit_all(self, id)
     }
     fn registered_session_count(&self) -> usize {
         SessionEngine::registered_session_count(self)

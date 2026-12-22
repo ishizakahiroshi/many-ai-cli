@@ -1,6 +1,10 @@
 // --- ESM late-bound i18n wrappers (generated; window.t is set by the IIFE below at runtime) ---
 export type I18nVars = Record<string, unknown>;
 
+export function isI18nReady(): boolean {
+  return document.documentElement.hasAttribute('data-i18n-ready');
+}
+
 export function t(key: string, vars?: I18nVars | string): string {
   return (typeof window.t === 'function') ? window.t(key, vars as I18nVars) : key;
 }
@@ -61,6 +65,7 @@ export function setLang(v: string): void | undefined {
 
   const ready = () => {
     applyI18n();
+    document.documentElement.setAttribute('data-i18n-ready', '');
     document.dispatchEvent(new Event('i18n-ready'));
   };
   if (document.readyState === 'loading') {

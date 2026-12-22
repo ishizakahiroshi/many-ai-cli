@@ -333,6 +333,24 @@ pub fn with_declared<R>(id: &str, read: impl FnOnce(&Definition) -> R) -> Option
     builtin_cached().get(id).map(read)
 }
 
+/// The arguments that open conversation `id` of `provider` again
+/// (`launch.resume_args` with the id filled in). `None` when the provider
+/// declares none or the id could pass as an option or a path.
+pub fn resume_args(provider: &str, id: &str) -> Option<Vec<String>> {
+    with_declared(provider, |d| {
+        crate::core_provider_launch::resume_args(d.launch.as_ref(), id)
+    })
+    .flatten()
+}
+
+/// Whether `provider` declares how to open one of its earlier conversations.
+pub fn declares_resume(provider: &str) -> bool {
+    with_declared(provider, |d| {
+        d.launch.as_ref().is_some_and(|l| !l.resume_args.is_empty())
+    })
+    .unwrap_or(false)
+}
+
 /// Whether the CLI drops a quickly pasted body, so the Enter waits longer
 /// (`input.slow_paste`).
 pub fn slow_paste(id: &str) -> bool {
@@ -465,6 +483,8 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     // same holds for `human_only`.
     out.connection = b.connection.clone();
     out.human_only = b.human_only;
+    // Nor may an override let the Hub open a built-in for board work on its own.
+    out.unattended_board_runs = b.unattended_board_runs;
     out.slash_commands = pick(&def.slash_commands, &b.slash_commands);
     out.login = pick(&def.login, &b.login);
     out.links = pick(&def.links, &b.links);
@@ -485,10 +505,13 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     // Which arguments, environment, model list and login a version of the CLI
     // gets decides what reaches it on a person's behalf too.
     out.version_variants = b.version_variants.clone();
-    if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref())
-        && launch.config_dir_env.is_empty()
-    {
-        launch.config_dir_env = bl.config_dir_env.clone();
+    if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref()) {
+        if launch.config_dir_env.is_empty() {
+            launch.config_dir_env = bl.config_dir_env.clone();
+        }
+        // How a built-in opens an earlier conversation is what shipped: the
+        // arguments reach the CLI when a person continues a stopped session.
+        launch.resume_args = bl.resume_args.clone();
     }
     // The command the Hub runs on its own to read the model list (the built-in
     // executable with `models.list` args, no session and no person in the loop)
@@ -550,6 +573,113 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     out
 }
 
+/// Lists built-in provider fields that `desired` attempts to change away from
+/// both the distributed `baseline` and the shipped resolved declaration.
+/// Built-ins keep these fields fixed in `resolve()`, so saving overrides for
+/// them would otherwise silently have no effect (A1 / #6).
+pub fn builtin_locked_override_fields(
+    desired: &Definition,
+    baseline: &Definition,
+) -> Vec<&'static str> {
+    let resolved_shipped = resolve(baseline, builtin_declarations().get(&baseline.id));
+    let mut locked = Vec::new();
+
+    if desired.connection != baseline.connection
+        && desired.connection != resolved_shipped.connection
+    {
+        locked.push("connection");
+    }
+    if desired.human_only != baseline.human_only
+        && desired.human_only != resolved_shipped.human_only
+    {
+        locked.push("human_only");
+    }
+    if desired.permissions != baseline.permissions
+        && desired.permissions != resolved_shipped.permissions
+    {
+        locked.push("permissions");
+    }
+    let desired_perm_args = desired
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    let base_perm_args = baseline
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    let shipped_perm_args = resolved_shipped
+        .launch
+        .as_ref()
+        .map(|l| &l.permission_args)
+        .filter(|m| !m.is_empty());
+    if desired_perm_args != base_perm_args && desired_perm_args != shipped_perm_args {
+        locked.push("launch.permission_args");
+    }
+    if desired.approval != baseline.approval && desired.approval != resolved_shipped.approval {
+        locked.push("approval");
+    }
+    if desired.instructions != baseline.instructions
+        && desired.instructions != resolved_shipped.instructions
+    {
+        locked.push("instructions");
+    }
+    if desired.version_variants != baseline.version_variants
+        && desired.version_variants != resolved_shipped.version_variants
+    {
+        locked.push("version_variants");
+    }
+    let d_models = desired.models.as_ref();
+    let b_models = baseline.models.as_ref();
+    let s_models = resolved_shipped.models.as_ref();
+    if d_models.and_then(|m| m.list.as_ref()) != b_models.and_then(|m| m.list.as_ref())
+        && d_models.and_then(|m| m.list.as_ref()) != s_models.and_then(|m| m.list.as_ref())
+    {
+        locked.push("models.list");
+    }
+    let d_items = d_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    let b_items = b_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    let s_items = s_models.map(|m| m.items.as_slice()).unwrap_or(&[]);
+    if d_items != b_items && d_items != s_items {
+        locked.push("models.items");
+    }
+    let d_allow = d_models.is_some_and(|m| m.allow_custom);
+    let b_allow = b_models.is_some_and(|m| m.allow_custom);
+    let s_allow = s_models.is_some_and(|m| m.allow_custom);
+    if d_allow != b_allow && d_allow != s_allow {
+        locked.push("models.allow_custom");
+    }
+    let d_cfg_env = desired
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    let b_cfg_env = baseline
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    let s_cfg_env = resolved_shipped
+        .launch
+        .as_ref()
+        .map(|l| l.config_dir_env.as_str())
+        .unwrap_or("");
+    if !d_cfg_env.is_empty() && d_cfg_env != b_cfg_env && d_cfg_env != s_cfg_env {
+        locked.push("launch.config_dir_env");
+    }
+    let d_headless = desired.launch.as_ref().and_then(|l| l.headless.as_ref());
+    let b_headless = baseline.launch.as_ref().and_then(|l| l.headless.as_ref());
+    let s_headless = resolved_shipped
+        .launch
+        .as_ref()
+        .and_then(|l| l.headless.as_ref());
+    if d_headless != b_headless && d_headless != s_headless {
+        locked.push("launch.headless");
+    }
+    locked
+}
+
 /// Whether a definition is reached over ACP (`connection: acp`). Such a
 /// provider is never started as a terminal session.
 pub fn connects_over_acp(def: &Definition) -> bool {
@@ -574,6 +704,40 @@ pub fn human_only_reason(def: &Definition) -> Option<&'static str> {
 /// Hub). Only a PTY provider that is not declared `human_only` may.
 pub fn automation_allowed(def: &Definition) -> bool {
     human_only_reason(def).is_none()
+}
+
+/// Why the Hub may not open a conversation of this provider for board work
+/// with no person at the screen (`AcpSessions::open_for_board`).
+pub const BOARD_RUN_NOT_MARKED: &str = "the Hub opens a conversation for board work with no person at the screen only for an AI reached over ACP that the person marked unattended_board_runs on the dashboard";
+
+/// Why a marked provider is not opened for board work right now.
+pub const BOARD_RUN_OFF: &str = "this AI is turned off or has no launch command";
+
+/// `None` when the Hub may open a conversation of this provider for work the
+/// board's owner handed over, with no person at the screen: an ACP provider
+/// the person added and marked `unattended_board_runs`, not `human_only`,
+/// enabled and with a launch command. This is the one exception to
+/// [`ACP_HUMAN_ONLY`], and it covers only that opening and its first prompt:
+/// [`human_only_reason`] and [`automation_refusal`] do not change, so every
+/// other automated path keeps refusing the provider.
+pub fn board_run_refusal(def: &Definition) -> Option<&'static str> {
+    if !connects_over_acp(def)
+        || !def.unattended_board_runs
+        || def.human_only
+        || BUILTIN_PROVIDER_IDS.contains(&def.id.as_str())
+    {
+        return Some(BOARD_RUN_NOT_MARKED);
+    }
+    if !def.enabled.unwrap_or(true) || def.launch.is_none() {
+        return Some(BOARD_RUN_OFF);
+    }
+    None
+}
+
+/// [`board_run_refusal`] for `id` in the running registry; an id nobody
+/// declares is refused.
+pub fn board_run_refusal_for(id: &str) -> Option<&'static str> {
+    with_declared(id, board_run_refusal).unwrap_or(Some(BOARD_RUN_NOT_MARKED))
 }
 
 /// The providers a session can be handed to: enabled PTY providers with a
@@ -867,6 +1031,94 @@ mod tests {
         assert!(!candidates.contains(&"synthetic-acp".to_string()));
     }
 
+    /// `unattended_board_runs` opens one door only: the Hub may open the marked
+    /// ACP provider for board work. Every other automated path still refuses it
+    /// with the same reason as before, and nothing else can pass the door.
+    #[test]
+    fn the_board_run_mark_opens_only_the_board_door_of_a_marked_acp_provider() {
+        let definition = |id: &str| Definition {
+            schema_version: 1,
+            id: id.into(),
+            display_name: "Synthetic".into(),
+            launch: Some(LaunchDefinition {
+                executable: format!("{id}-bin"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let marked = Definition {
+            connection: "acp".into(),
+            unattended_board_runs: true,
+            ..definition("synthetic-board")
+        };
+        let unmarked = Definition {
+            connection: "acp".into(),
+            ..definition("synthetic-acp")
+        };
+        let terminal = Definition {
+            unattended_board_runs: true,
+            ..definition("synthetic-terminal")
+        };
+        let off = Definition {
+            enabled: Some(false),
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&marked), None);
+        assert_eq!(board_run_refusal(&unmarked), Some(BOARD_RUN_NOT_MARKED));
+        assert_eq!(board_run_refusal(&terminal), Some(BOARD_RUN_NOT_MARKED));
+        assert_eq!(board_run_refusal(&off), Some(BOARD_RUN_OFF));
+        let person = Definition {
+            human_only: true,
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&person), Some(BOARD_RUN_NOT_MARKED));
+        let no_launch = Definition {
+            launch: None,
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&no_launch), Some(BOARD_RUN_OFF));
+        // The mark changes nothing for the other automated paths.
+        assert_eq!(human_only_reason(&marked), Some(ACP_HUMAN_ONLY));
+        assert!(!automation_allowed(&marked));
+        assert!(!handoff_candidates_of(std::slice::from_ref(&marked)).contains(&marked.id));
+        // A built-in id never carries it, even through an override.
+        for id in BUILTIN_PROVIDER_IDS.iter().copied() {
+            let builtin = builtin(id).unwrap();
+            let own = Definition {
+                connection: "acp".into(),
+                unattended_board_runs: true,
+                ..definition(id)
+            };
+            let merged = resolve(&own, Some(&builtin));
+            assert!(!merged.unattended_board_runs, "{id}");
+            assert_eq!(
+                board_run_refusal(&merged),
+                Some(BOARD_RUN_NOT_MARKED),
+                "{id}"
+            );
+            assert_eq!(board_run_refusal(&own), Some(BOARD_RUN_NOT_MARKED), "{id}");
+        }
+        let _guard = install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(embedded_definitions().unwrap()),
+                user: Some(vec![marked, unmarked]),
+                ..Default::default()
+            },
+            &default_adapters(),
+        ));
+        assert_eq!(board_run_refusal_for("synthetic-board"), None);
+        assert_eq!(automation_refusal("synthetic-board"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(acp_refusal("synthetic-board"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(
+            board_run_refusal_for("synthetic-acp"),
+            Some(BOARD_RUN_NOT_MARKED)
+        );
+        assert_eq!(
+            board_run_refusal_for("no-such-provider"),
+            Some(BOARD_RUN_NOT_MARKED)
+        );
+    }
+
     /// Subscription profiles: an added AI CLI has them once its definition
     /// names the variable for its config directory (the person's choice); one
     /// that names none has none, and a built-in keeps its shipped variable even
@@ -1006,6 +1258,7 @@ mod tests {
             for key in [
                 "connection",
                 "human_only",
+                "unattended_board_runs",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -1098,6 +1351,86 @@ mod tests {
         assert!(!automation_allowed(&def));
     }
 
+    /// How a stopped session's conversation is opened again is declared, not
+    /// written in code: Claude and Codex ship theirs, the other built-ins none,
+    /// an override cannot change a built-in's, and an AI CLI the person added
+    /// may declare its own (naming the conversation, never auto-approving).
+    #[test]
+    fn opening_an_earlier_conversation_is_declared_per_provider() {
+        const ID: &str = "0a0b0c0d-0e0f-4a0b-8c0d-0e0f0a0b0c0d";
+        let builtins = builtin_declarations();
+        let args = |id: &str| {
+            crate::core_provider_launch::resume_args(
+                resolve(
+                    &crate::profile::registry::embedded_definitions()
+                        .unwrap()
+                        .into_iter()
+                        .find(|d| d.id == id)
+                        .unwrap(),
+                    builtins.get(id),
+                )
+                .launch
+                .as_ref(),
+                ID,
+            )
+        };
+        assert_eq!(args("claude"), Some(vec!["--resume".into(), ID.into()]));
+        assert_eq!(args("codex"), Some(vec!["resume".into(), ID.into()]));
+        for id in BUILTIN_PROVIDER_IDS
+            .iter()
+            .filter(|id| !matches!(**id, "claude" | "codex"))
+        {
+            assert_eq!(args(id), None, "{id}");
+            assert!(!declares_resume(id), "{id}");
+        }
+        assert!(declares_resume("claude") && declares_resume("codex"));
+        assert_eq!(
+            resume_args("claude", ID),
+            Some(vec!["--resume".into(), ID.into()])
+        );
+        for bad in ["", "--continue", "../x", "a b"] {
+            assert_eq!(resume_args("claude", bad), None, "{bad}");
+        }
+        // An override of a built-in keeps what shipped.
+        let mut claude = builtins.get("claude").unwrap().clone();
+        claude.launch.as_mut().unwrap().resume_args = vec!["--other".into()];
+        let merged = resolve(&claude, builtins.get("claude"));
+        assert_eq!(
+            merged.launch.unwrap().resume_args,
+            vec!["--resume".to_owned(), "{session_id}".into()]
+        );
+        // An added AI CLI declares its own; a bad declaration is refused.
+        let adapters = default_adapters();
+        let base = r#"{"schema_version":1,"id":"synthetic-resume","display_name":"Synthetic","launch":{"executable":"synthetic-bin""#;
+        let (def, diagnostics) = validate_definition(
+            format!(r#"{base},"resume_args":["--resume","{{session_id}}"]}}}}"#).as_bytes(),
+            &adapters,
+        )
+        .unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            crate::core_provider_launch::resume_args(def.launch.as_ref(), ID),
+            Some(vec!["--resume".into(), ID.into()])
+        );
+        for bad in [
+            r#"["--resume"]"#,
+            r#"["--resume","{model}"]"#,
+            r#"["--resume","{session_id}","--yolo"]"#,
+            r#"["--resume","{session_id};x"]"#,
+        ] {
+            let raw = format!(r#"{base},"resume_args":{bad}}}}}"#);
+            let (_, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
+            assert!(
+                diagnostics.iter().any(|d| d.severity.as_str() == "error"),
+                "accepted: {bad}"
+            );
+        }
+    }
+
     /// The sample ACP definition users add with `provider add --definition`.
     /// It goes through the same validation as a user-supplied file, is an ACP
     /// provider, and is never reachable from an automated path.
@@ -1120,6 +1453,45 @@ mod tests {
         );
         assert!(!automation_allowed(&def));
         assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+    }
+
+    /// The sample of an ACP agent marked for board work. It goes through the
+    /// same validation as a user-supplied file, may be opened for board work,
+    /// and stays out of every other automated path.
+    #[test]
+    fn the_board_agent_sample_validates_and_opens_only_the_board_door() {
+        let raw = include_str!("../../../docs/samples/board-agent-acp-sample.json");
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert!(connects_over_acp(&def) && def.unattended_board_runs);
+        assert_eq!(board_run_refusal(&def), None);
+        assert_eq!(human_only_reason(&def), Some(ACP_HUMAN_ONLY));
+        assert!(!automation_allowed(&def));
+        assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+        // The mark on anything but an ACP definition the person added is refused.
+        for (raw, field) in [
+            (
+                r#"{"schema_version":1,"id":"board-terminal","display_name":"T","unattended_board_runs":true,"launch":{"executable":"t"}}"#,
+                "unattended_board_runs",
+            ),
+            (
+                r#"{"schema_version":1,"id":"board-person","display_name":"P","connection":"acp","human_only":true,"unattended_board_runs":true,"launch":{"executable":"p"}}"#,
+                "unattended_board_runs",
+            ),
+        ] {
+            let (_, diagnostics) =
+                validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.severity.as_str() == "error" && d.field == field),
+                "{raw}"
+            );
+        }
     }
 
     /// The sample terminal definition of the same CLI (`agy` in a terminal
@@ -1175,7 +1547,17 @@ mod tests {
             ["--dangerously-skip-permissions"]
         );
         assert!(def.routines.is_none());
-        assert!(def.version_variants.is_empty() && def.update.is_none());
+        assert!(def.version_variants.is_empty());
+        let update = def.update.as_ref().expect("opt-in dashboard update");
+        assert_eq!(update.enabled, Some(false));
+        assert_eq!(update.args, ["update"]);
+        assert!(!crate::update::plan::dashboard_maintenance_enabled(&def));
+        let mut opted_in = def.clone();
+        opted_in.update.as_mut().unwrap().enabled = Some(true);
+        assert!(crate::update::plan::dashboard_maintenance_enabled(
+            &opted_in
+        ));
+        assert_eq!(human_only_reason(&opted_in), Some(HUMAN_ONLY));
         assert_eq!(
             def.instructions.as_ref().map(|i| i.rules_file.as_str()),
             Some("AGENTS.md")

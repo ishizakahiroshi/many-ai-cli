@@ -865,3 +865,56 @@ user_prefs:
         "synthetic-legacy-token"
     );
 }
+
+/// The number of session cards is written by hand at times: whatever it holds,
+/// the file loads (no `.bak`, the token stays), a value other than 10/20/30 is
+/// a warning, and 20 applies. A chosen value survives a save; unset writes
+/// nothing.
+#[test]
+fn a_hand_written_session_card_limit_never_stops_the_hub() {
+    for (value, saved, warned) in [
+        ("10", 10, false),
+        ("30", 30, false),
+        ("25", 25, true),
+        ("many", -1, true),
+        ("[1, 2]", -1, true),
+        ("{a: 1}", -1, true),
+        // A fraction reads the way every whole-number setting reads it.
+        ("2.5", 2, true),
+        ("null", 0, false),
+    ] {
+        let yaml = format!("token: synthetic-token\nhub: {{session_card_limit: {value}}}\n");
+        let config = Config::from_yaml(&yaml, &paths()).unwrap_or_else(|e| panic!("{value}: {e}"));
+        assert_eq!(config.hub.session_card_limit, saved, "{value}");
+        assert_eq!(
+            session_card_limit(config.hub.session_card_limit),
+            if warned || saved == 0 {
+                SESSION_CARD_LIMIT_DEFAULT
+            } else {
+                saved
+            },
+            "{value}"
+        );
+        assert_eq!(
+            config
+                .warnings()
+                .iter()
+                .any(|w| w.contains("session_card_limit")),
+            warned,
+            "{value}"
+        );
+        assert!(config.validate().is_ok(), "{value}");
+    }
+    let defaults = Config::defaults(&paths());
+    assert_eq!(session_card_limit(defaults.hub.session_card_limit), 20);
+    assert!(
+        !defaults
+            .to_private_yaml()
+            .unwrap()
+            .contains("session_card_limit")
+    );
+    let mut chosen = defaults;
+    chosen.hub.session_card_limit = 30;
+    let restored = Config::from_yaml(&chosen.to_private_yaml().unwrap(), &paths()).unwrap();
+    assert_eq!(restored.hub.session_card_limit, 30);
+}

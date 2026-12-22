@@ -245,7 +245,7 @@
       "reason": "pending: 画面の各社専用の表示・入力欄（利用量・設定・起動パネル）。宣言への移行は pending_provider-vendor-specific-features.md で扱う"
     },
     "web/src/app/history-lite.ts": {
-      "count": 2,
+      "count": 1,
       "reason": "pending: 画面の各社専用の表示・入力欄（利用量・設定・起動パネル）。宣言への移行は pending_provider-vendor-specific-features.md で扱う"
     },
     "web/src/app/multi-pane.ts": {

@@ -7,12 +7,30 @@ use super::*;
 pub enum BoardEventWrite {
     Written,
     Blocked,
+    BlockedByApproval,
     Failed {
         remainder: Vec<u8>,
         error: SessionError,
     },
 }
 impl SessionEngine {
+    /// Routes a non-blocking session notice to attached UI clients so held or
+    /// dropped automated input never disappears into stderr logs alone (A1).
+    pub fn broadcast_session_notice(
+        &self,
+        session: LiveSessionId,
+        reason: &str,
+        text: String,
+    ) -> CoreEffects {
+        let mut state = lock(&self.state);
+        state.route(CoreEffects(vec![CoreEffect::Broadcast(proto::Message {
+            r#type: "session_notice".into(),
+            session_id: session.0,
+            reason: reason.into(),
+            text,
+            ..Default::default()
+        })]))
+    }
     pub fn board_notice_output_idle(&self, binding: SessionBinding) -> Result<bool, SessionError> {
         let mut state = lock(&self.state);
         let session = state.session(binding)?;
@@ -86,10 +104,17 @@ impl SessionEngine {
                 self.read_unsettled_screen(session);
                 if session.snapshot.parent_session_id.0 != 0
                     || session.snapshot.orchestration_id != *orchestration
-                    || session.guarded_input_block().is_some()
-                    || session.input.gated(Timestamp::now())
-                    || !session.snapshot.activity.is_idle()
                 {
+                    return BoardEventWrite::Blocked;
+                }
+                if let Some(block_reason) = session.guarded_input_block() {
+                    return if block_reason == INPUT_BLOCKED_BY_APPROVAL {
+                        BoardEventWrite::BlockedByApproval
+                    } else {
+                        BoardEventWrite::Blocked
+                    };
+                }
+                if session.input.gated(Timestamp::now()) || !session.snapshot.activity.is_idle() {
                     return BoardEventWrite::Blocked;
                 }
                 if session.snapshot.provider == "codex" {
@@ -126,7 +151,11 @@ impl SessionEngine {
             {
                 Ok(_) => BoardEventWrite::Written,
                 Err(SessionError::InvalidRequest(detail)) if guarded_input_held(&detail) => {
-                    BoardEventWrite::Blocked
+                    if detail == INPUT_BLOCKED_BY_APPROVAL {
+                        BoardEventWrite::BlockedByApproval
+                    } else {
+                        BoardEventWrite::Blocked
+                    }
                 }
                 Err(error) => BoardEventWrite::Failed {
                     remainder: bytes,

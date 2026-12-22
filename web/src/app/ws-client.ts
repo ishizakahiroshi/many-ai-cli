@@ -32,6 +32,7 @@ import { receiveSubagentTree, receiveWorkflowProgress, removeWorkflowSnapshot } 
 import { removeSubagentTree, setSubagentTree } from './workflow-store.js';
 import { dropDoneSummary, setDoneSummary } from './done-summary.js';
 import { clearAllSpawnConfirmationsForHubRestart, closeSpawnConfirmation, noteSpawnConfirmationRequested, openNextSpawnConfirmationFor } from './spawn-confirm.js';
+import { forgetLiveSessionIdsForHubRestart, refreshSessionCards, sessionCardForLive } from './session-cards.js';
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.
 
@@ -131,6 +132,11 @@ function purgeLocalStateForHubRestart() {
   // 子 plan (plan_ux-notify-palette-review_c1_notify.md): 作業終了通知のベル
   // （セッションごとの OFF 一覧）も旧 ID を前提にしているため丸ごと消す。
   clearAllTurnEndBellMutes();
+  // 止まった会話のカード（plan_session-cards-resume-many-ai-cli.md の C3）: 画面の記録は上で
+  // 消したが、止まった物は Hub のデータベースに残っている。旧 ID の重なりを捨ててから
+  // /api/session-cards で取り直し、一覧の「最近の会話」へ戻す。
+  forgetLiveSessionIdsForHubRestart();
+  refreshSessionCards();
 }
 
 export function syncElapsedTimer() {
@@ -248,10 +254,16 @@ export function sessionLayoutSnapshot(s) {
 // (docs/local/bugfix_session-silent-auto-dismiss_2026-07-21.md) を受け、
 // 元の 5s から 24h へ延長。実質「席を戻したときはまだ残っている」を確保しつつ、
 // 何日も放置した死セッションは翌日には自動で片付く。
+//
+// 止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の A2）: Hub が動いている間に
+// 止まった物のうち、続きから開けるカードがある物（session-cards.ts の sessionCardForLive）は、
+// 24 時間でも片付けない。止まった物は人が × を押すまでカードとして残す。カードにならない物
+// （子・relay・shell・画面なしの実行）は今までどおり翌日に片付ける。
 function scheduleDeadSessionDismiss(sessionId: number): void {
   if (autoDismissTimers.has(sessionId)) return;
   const timer = setTimeout(() => {
     autoDismissTimers.delete(sessionId);
+    if (sessionCardForLive(sessionId)) return;
     dismissSession(sessionId);
   }, 24 * 60 * 60 * 1000);
   autoDismissTimers.set(sessionId, timer);
@@ -396,6 +408,9 @@ function _openWs() {
     if (terminals.size > 0 || chatHistory.size > 0) {
       resetAllLocalSessionHistory();
     }
+    // 止まった会話のカードは画面の記録ではなく Hub のデータベースから戻る（/api/session-cards）。
+    // 上で画面の記録を消しても、つながるたびに取り直せば一覧の「最近の会話」に残る。
+    refreshSessionCards();
     _sendRegister();
     // 止まった git が残したロックは Hub が覚えている。つながるたびに一覧を取り直す。
     void refreshGitLockNotice();
@@ -624,6 +639,23 @@ function _openWs() {
     return;
   }
 
+  if (m.type === 'session_notice') {
+    const sid = Number(m.session_id || 0);
+    const reasonKey = m.reason ? `session_notice_${String(m.reason)}` : '';
+    const translated = reasonKey ? t(reasonKey) : '';
+    const detail = String(m.text || '').trim();
+    const label = (translated && translated !== reasonKey) ? translated : (detail || t('card_notice_held_badge'));
+    const full = sid > 0 ? `#${sid} ${label}` : label;
+    if (sid > 0 && sessions.has(sid)) {
+      const entry = sessions.get(sid);
+      entry.last_notice = detail ? `${label}: ${detail}` : label;
+      entry.last_notice_reason = String(m.reason || '');
+      renderSessionList();
+    }
+    showToast(full);
+    return;
+  }
+
   if (m.type === 'auto_approval_applied') {
     const command = String(m.approval_summary?.command || '').trim();
     if (m.text === APPROVE_ALL_RULE_ID) {
@@ -643,6 +675,8 @@ function _openWs() {
   if (m.type === 'session_history_reset') {
     if (m.session_id) resetLocalSessionHistory(m.session_id);
     else resetAllLocalSessionHistory();
+    // 画面の記録を消しても、止まった会話のカードは Hub から取り直して残す。
+    refreshSessionCards();
     showToast(t('session_history_reset_done'));
     return;
   }
@@ -753,6 +787,8 @@ function _openWs() {
     // 旧ピン留めの 1 回きりの変換。snapshot が入った直後（＝全セッションが揃った時点）に走らせる。
     migratePinnedSessionsOnce();
     renderSessionList();
+    // 今の一覧が揃ったので、止まった会話のカードを取り直して重なり（live_session_id）を合わせる。
+    refreshSessionCards();
     if (_pendingOpenSessionId && sessions.has(_pendingOpenSessionId)) {
       const id = _pendingOpenSessionId;
       _pendingOpenSessionId = 0;
@@ -805,6 +841,8 @@ function _openWs() {
 	  }
 	}
     if (m.shell)           cur.shell           = m.shell;
+    const prevState = cur.state;
+    const prevAwaiting = !!cur.awaiting_approval;
     if (m.state) {
       // 子 plan (plan_ux-notify-palette-review_c1_notify.md): running → standby
       // （作業終了）を検知して通知する。isNew（新規登録）のセッションは直前の状態を
@@ -867,7 +905,22 @@ function _openWs() {
     if (m.orchestration_id !== undefined) cur.orchestration_id = m.orchestration_id;
 	if (m.board_path !== undefined) cur.board_path = m.board_path;
 	if (m.worktree_branch !== undefined) cur.worktree_branch = m.worktree_branch;
-	if (m.board_notify_pending !== undefined) cur.board_notify_pending = m.board_notify_pending;
+	if (m.board_notify_pending !== undefined) {
+		cur.board_notify_pending = m.board_notify_pending;
+	}
+	if (cur.last_notice) {
+		const terminal = cur.state === 'completed' || cur.state === 'error' || cur.state === 'disconnected' || cur.state === 'done' || cur.state === 'timeout' || cur.state === 'dismissed';
+		const isStartFailure = cur.last_notice_reason === 'child_start_input_failed';
+		const clearStartFailure = isStartFailure && prevState === 'running' && cur.state === 'standby';
+		const clearHeldNotice = !isStartFailure
+			&& !cur.awaiting_approval
+			&& !cur.board_notify_pending
+			&& (prevAwaiting || m.board_notify_pending === false || cur.state === 'standby');
+		if (terminal || clearStartFailure || clearHeldNotice) {
+			cur.last_notice = '';
+			cur.last_notice_reason = '';
+		}
+	}
 	if (m.relays !== undefined) cur.relays = m.relays;
 	if (m.cross_session_messages !== undefined) cur.cross_session_messages = m.cross_session_messages;
     // subscription profile は Go 側 proto の短い名前（subscription_id / _name）で届き、
@@ -919,6 +972,9 @@ function _openWs() {
     // C5: 新規セッションは非★グループ末尾（forceToFront=false）
     // 既存セッションの再登録（isNew=false）は位置を変えない
     addToSessionOrder(m.session_id, false);
+    // 新しく登録されたセッションが止まったカードの続き（［続ける］）なら、そのカードは Hub の一覧から
+    // 外れる。取り直して、続きの新しいカードと 2 枚にならないようにする。
+    if (isNew) refreshSessionCards();
     if (isNew && pendingAutoSwitch) {
       set_pendingAutoSwitch(false);
       activateSession(m.session_id);
@@ -945,13 +1001,19 @@ function _openWs() {
     removeApprovalAutoSwitchTarget(m.session_id);
     maybeAutoSwitchToNextApproval();
     // 画面なしで完了した実行も、ほかの終わったセッションと同じく翌日には片付ける。
+    // 続きから開けるカードがある物は、scheduleDeadSessionDismiss の中で片付けずに残す。
     const deadStates = headless ? ['completed', 'error', 'disconnected'] : ['error', 'disconnected'];
     if (deadStates.includes(m.state)) scheduleDeadSessionDismiss(m.session_id);
+    // 止まった物は Hub のデータベースではカードになる。取り直して、× のカードと結ぶ
+    // （live_session_id）。
+    refreshSessionCards();
   } else if (m.type === 'session_removed') {
     removeLocalSession(m.session_id);
     removeUsageCacheEntry(m.session_id);
     removeWorkflowSnapshot(m.session_id);
     dropDoneSummary(m.session_id);
+    // Hub の手元から外れた止まった物は、カードとして「最近の会話」へ移る（× で外した物は戻らない）。
+    refreshSessionCards();
   }
 
   if (fastRenderSessionId !== null && renderSessionStateUpdate(fastRenderSessionId)) return;

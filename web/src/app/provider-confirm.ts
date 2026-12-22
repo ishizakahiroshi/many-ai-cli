@@ -64,6 +64,11 @@ export function summaryHtml(summary: ConfirmSummary): string {
     // 実行されうるものは全部出す（コマンド・実行ファイルの候補・引数・環境変数。モードごと・版ごとも）。
     for (const field of summary.fields) parts.push(fieldHtml(field));
     if (summary.humanOnly) parts.push(row('', escapeHtml(t('provider_confirm_human_only'))));
+    if (summary.unattendedBoardRuns) {
+      parts.push(
+        row('', `<span class="provider-confirm-danger">${escapeHtml(t('provider_confirm_unattended_board_runs'))}</span>`),
+      );
+    }
   }
   return parts.join('');
 }

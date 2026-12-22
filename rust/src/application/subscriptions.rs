@@ -162,6 +162,54 @@ impl SubscriptionService {
             json!({"providers":self.provider_list(&cfg),"root":self.paths.resource(Resource::Subscriptions)}),
         )
     }
+    /// Read-only capability matrix (Browser / Skills / MCP server count /
+    /// settings sync drift) across configured subscription profiles. Never
+    /// returns credentials or MCP secret values.
+    pub fn capabilities(&self) -> Result<Value, ServiceError> {
+        let cfg = self.config.snapshot().map_err(save_error)?.config;
+        let mut providers: Vec<String> = cli::PROVIDERS.iter().map(|v| (*v).into()).collect();
+        for definition in crate::profile::declared::declared_all() {
+            if !providers.contains(&definition.id)
+                && crate::profile::declared::registered_config_dir_env(&definition.id).is_some()
+            {
+                providers.push(definition.id);
+            }
+        }
+        let extra: Vec<String> = cfg
+            .subscriptions
+            .keys()
+            .filter(|v| !providers.contains(v))
+            .cloned()
+            .collect();
+        providers.extend(extra);
+        let sections: Vec<Value> = providers
+            .into_iter()
+            .map(|provider| {
+                let mut seen = BTreeSet::new();
+                let mut profiles = Vec::new();
+                if cli::env_key(&provider).is_some()
+                    && config::validate_subscription_provider(&provider).is_ok()
+                {
+                    for profile in cfg.subscriptions.get(&provider).into_iter().flatten() {
+                        let id = config::normalize_subscription_id(&profile.id);
+                        if config::validate_subscription_id(&id).is_err() || !seen.insert(id) {
+                            continue;
+                        }
+                        if let Ok(cap) = self.launcher.profile_capabilities(
+                            &provider,
+                            profile,
+                            &self.environment,
+                        ) && let Ok(value) = serde_json::to_value(cap)
+                        {
+                            profiles.push(value);
+                        }
+                    }
+                }
+                json!({"provider": provider, "profiles": profiles})
+            })
+            .collect();
+        Ok(json!({"providers": sections}))
+    }
     fn provider_list(&self, cfg: &Config) -> Vec<Value> {
         let mut providers: Vec<String> = cli::PROVIDERS.iter().map(|v| (*v).into()).collect();
         // An AI CLI the person added appears once its definition names the

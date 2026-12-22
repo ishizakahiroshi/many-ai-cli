@@ -1,7 +1,11 @@
 //! Provider-neutral approval facts/risk, ported from internal/approval/summary.go.
-use crate::proto::ApprovalSummary;
+use crate::{config::paths::RuntimePaths, files::scope::secret_denied, proto::ApprovalSummary};
 use regex::Regex;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{LazyLock, RwLock},
+};
 static PREFIX: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"(?i)^(?-u:\s)*(?:run|command|bash command|shell command)(?-u:\s)*:(?-u:\s)*(.+)$",
@@ -124,6 +128,105 @@ pub(crate) fn text_is_high(text: &str) -> bool {
 pub fn has_external_command_option(command: &str) -> bool {
     EXTERNAL.is_match(command)
 }
+/// Plan C2 (approval and isolation redesign): the runtime folders of this
+/// program, registered once its paths are known, so a trial root or a home
+/// chosen at start is matched too. Before that, the user's own home is used.
+static HUB_PATHS: RwLock<Option<RuntimePaths>> = RwLock::new(None);
+static DEFAULT_HUB_PATHS: LazyLock<Option<RuntimePaths>> = LazyLock::new(|| {
+    crate::application::runtime_context::user_home()
+        .ok()
+        .and_then(|home| RuntimePaths::production(&home).ok())
+});
+/// The folder name of this program's state in a home (spelled in two parts so
+/// that this source does not carry a literal home-folder path).
+const HUB_DIR: &str = concat!(".many", "-ai-cli");
+pub fn register_hub_paths(paths: &RuntimePaths) {
+    if let Ok(mut slot) = HUB_PATHS.write() {
+        *slot = Some(paths.clone());
+    }
+}
+/// Plan C2: whether a word of `command` points at this program's folder or at
+/// a file the file reader refuses as secret (`files::scope::secret_denied`, the
+/// one list). Such a command is high: "approve all" and rules leave it to a
+/// person. Only words written as a path count (a separator, or a leading `.`,
+/// `~`, `$` or `%`): a bare word is a search pattern as often as a file, and a
+/// bare file name is in the session's own folder.
+fn names_secret_path(command: &str) -> bool {
+    let registered = HUB_PATHS.read().ok().and_then(|slot| slot.clone());
+    names_secret_path_in(command, registered.as_ref().or(DEFAULT_HUB_PATHS.as_ref()))
+}
+pub(crate) fn names_secret_path_in(command: &str, paths: Option<&RuntimePaths>) -> bool {
+    let home = paths.and_then(|p| {
+        if p.is_trial() {
+            None
+        } else {
+            p.root().parent().map(Path::to_path_buf)
+        }
+    });
+    let home = home
+        .or_else(|| crate::application::runtime_context::user_home().ok())
+        .map(|h| h.to_string_lossy().into_owned());
+    let roots: Vec<String> = paths
+        .map(|p| {
+            [p.root(), p.selected_root()]
+                .into_iter()
+                .map(|r| slash_key(&r.to_string_lossy()))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Quotes do not change which file a word names; `$HOME` inside double
+    // quotes is still the home.
+    let text: String = command
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"'))
+        .collect();
+    text.split(|c: char| {
+        c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '(' | ')' | '=' | ',' | '`')
+    })
+    .filter(|word| !word.is_empty() && !word.starts_with('-'))
+    .any(|word| {
+        let (expanded, was_home) = expand_home(word, home.as_deref());
+        if !(was_home || word.contains(['/', '\\']) || word.starts_with(['.', '~', '$', '%'])) {
+            return false;
+        }
+        let key = slash_key(&expanded);
+        key.split('/').any(|part| part == HUB_DIR)
+            || roots.iter().any(|root| {
+                !root.is_empty()
+                    && key
+                        .strip_prefix(root.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            || paths.is_some_and(|p| secret_denied(Path::new(&expanded), p))
+    })
+}
+/// `~`, `$HOME`, `${HOME}`, `$env:USERPROFILE`, `$env:HOME` and `%USERPROFILE%`
+/// at the start of a word, replaced by the home (left as written when unknown).
+fn expand_home(word: &str, home: Option<&str>) -> (String, bool) {
+    let lower = word.to_ascii_lowercase();
+    for prefix in [
+        "~",
+        "${home}",
+        "$home",
+        "$env:userprofile",
+        "$env:home",
+        "%userprofile%",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        {
+            let Some(home) = home else {
+                return (word.to_owned(), true);
+            };
+            return (format!("{home}{}", &word[prefix.len()..]), true);
+        }
+    }
+    (word.to_owned(), false)
+}
+/// A path compared without case and with `/` between its parts.
+fn slash_key(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
 pub fn classify_risk(command: &str) -> &'static str {
     let value = command.trim().to_lowercase();
     if value.is_empty() {
@@ -160,6 +263,11 @@ pub fn classify_risk(command: &str) -> &'static str {
         || signals.iter().any(|s| words.text.contains(s))
         || argv_is_high(&high_argv(command.trim()), 0)
     {
+        return "high";
+    }
+    // Plan C2: a command that names this program's folder or a known secret
+    // file is high, whatever program reads it (`cat` is low otherwise).
+    if names_secret_path(command) || names_secret_path(&words.text) {
         return "high";
     }
     if has_write_redirect(&value)
@@ -1580,5 +1688,78 @@ mod audit_c4_tests {
         let command = format!("ls {}; ls", "a;".repeat(5_000));
         let _ = classify_risk(&command);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+}
+#[cfg(test)]
+mod plan_c2_secret_path_tests {
+    use super::{classify_risk, names_secret_path_in};
+    use crate::config::paths::RuntimePaths;
+
+    #[test]
+    fn the_hub_folder_and_its_settings_file_are_high_in_every_spelling() {
+        for command in [
+            "cat ~/.many-ai-cli/config.yaml",
+            "cat '~/.many-ai-cli/config.yaml'",
+            "cat \"$HOME/.many-ai-cli/config.yaml\"",
+            "cat ${HOME}/.many-ai-cli/config.yaml",
+            "type %USERPROFILE%\\.many-ai-cli\\config.yaml",
+            "Get-Content $env:USERPROFILE\\.many-ai-cli\\config.yaml",
+            "cat ../.many-ai-cli/config.yaml",
+            "cat ./.many-ai-cli/config.yaml",
+            "ls ~/.many-ai-cli",
+            "grep token ~/.many-ai-cli/config.yaml",
+            "cat ~/.MANY-AI-CLI/config.yaml",
+            "ls -la; cat ~/.many-ai-cli/config.yaml",
+        ] {
+            assert_eq!(classify_risk(command), "high", "{command:?}");
+        }
+    }
+
+    #[test]
+    fn known_secret_files_are_high_when_written_as_a_path() {
+        for command in [
+            "cat ~/.ssh/id_ed25519",
+            "head ~/.aws/credentials",
+            "cat ./.env",
+            "cat .env",
+            "cat ~/.codex/auth.json",
+            "tail ~/.config/gh/hosts.yml",
+            "cat /srv/app/server.key",
+        ] {
+            assert_eq!(classify_risk(command), "high", "{command:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_reads_stay_low() {
+        for command in [
+            "cat README.md",
+            "cat ./src/main.rs",
+            "grep -rn credentials src",
+            "ls -la",
+            "git status",
+            "git diff HEAD~1",
+            "cat docs/reference_cli.md",
+        ] {
+            assert_eq!(classify_risk(command), "low", "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_chosen_at_start_is_matched_too() {
+        // A trial root has any name; it is matched by where it is.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("trial-root");
+        std::fs::create_dir(&root).unwrap();
+        let paths = RuntimePaths::trial(&root, 49_901, &temp.path().join("installed")).unwrap();
+        let inside = root.join("notes.txt");
+        let command = format!("cat {}", inside.display());
+        assert!(names_secret_path_in(&command, Some(&paths)), "{command:?}");
+        let quoted = format!("cat \"{}\"", inside.display());
+        assert!(names_secret_path_in(&quoted, Some(&paths)), "{quoted:?}");
+        // A folder beside it is not.
+        let beside = temp.path().join("trial-root-2").join("notes.txt");
+        let command = format!("cat {}", beside.display());
+        assert!(!names_secret_path_in(&command, Some(&paths)), "{command:?}");
     }
 }

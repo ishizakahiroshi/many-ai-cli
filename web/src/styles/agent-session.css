@@ -139,6 +139,26 @@
   border-color: var(--warn);
   background: var(--warn-bg);
 }
+/* 許可の確認を待つ会話の印（一覧）と、待っている間は下に貼り付く許可の欄（狭い画面でも押せるように）。 */
+.agent-session-badge-waiting {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--text);
+}
+.agent-session-permissions:not(:empty) {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 8px 0;
+  background: var(--ui-modal-bg);
+}
+.agent-session-permissions-head {
+  margin: 0;
+  font-weight: 700;
+}
 .agent-session-tool-head {
   font-weight: 700;
 }

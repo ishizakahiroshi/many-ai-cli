@@ -31,6 +31,12 @@ pub struct MockConfig {
     pub bare_capabilities: bool,
     /// Advertise `session/load` but not `session/resume`.
     pub no_resume: bool,
+    /// Answer a prompt that names no script with these words in one chunk,
+    /// then `end_turn` (a prompt the Hub writes itself, such as board work).
+    pub reply: Option<String>,
+    /// Fail a prompt that names no script with this error message (an API
+    /// error such as a used-up allowance). Checked before `reply`.
+    pub fail_with: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -225,7 +231,24 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                     .await;
                                 return;
                             }
-                            _ => say(err(id, -32602, "unknown mock prompt")).await,
+                            _ if config.fail_with.is_some() => {
+                                let message = config.fail_with.clone().unwrap_or_default();
+                                say(err(id, -32000, &message)).await;
+                            }
+                            _ => match &config.reply {
+                                Some(reply) => {
+                                    say(update(
+                                        &session,
+                                        json!({
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": reply},
+                                        }),
+                                    ))
+                                    .await;
+                                    say(ok(id, json!({"stopReason": "end_turn"}))).await;
+                                }
+                                None => say(err(id, -32602, "unknown mock prompt")).await,
+                            },
                         }
                     }
                     (Some("session/list"), Some(id)) => {

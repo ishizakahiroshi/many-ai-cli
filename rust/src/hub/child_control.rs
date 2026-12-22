@@ -466,6 +466,7 @@ impl ChildControl {
         now: Timestamp,
     ) {
         let core = self.core.clone();
+        let program = self.program.clone();
         let warning = self.warning.clone();
         let shell = provider == "shell";
         let cancellation = permit.cancellation();
@@ -512,10 +513,19 @@ impl ChildControl {
                     receipt.disposition,
                     InputDisposition::TransportWritten { .. } | InputDisposition::Deferred { .. }
                 ) {
+                    let detail = match &receipt.disposition {
+                        InputDisposition::Failed { detail, .. } if !detail.is_empty() => {
+                            format!("internal input delivery failed: {detail}")
+                        }
+                        _ => "internal input delivery failed".into(),
+                    };
                     (warning)(
                         "session inject delivery",
-                        &SessionError::Transport("internal input delivery failed".into()),
+                        &SessionError::Transport(detail.clone()),
                     );
+                    program
+                        .emit_session_notice(binding.session, "inject_delivery_failed", detail)
+                        .await;
                     // The text never follows an ESC that was not written.
                     break;
                 }

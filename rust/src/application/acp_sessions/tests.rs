@@ -971,3 +971,367 @@ async fn an_update_for_another_conversation_is_not_recorded() {
         live.agent_session_id.as_str()
     );
 }
+
+// ---- Board work (`open_for_board`) ----------------------------------------
+
+pub(crate) fn board_registry(marked: bool) -> Registry {
+    let definition = Definition {
+        schema_version: 1,
+        id: "synthetic-board".into(),
+        display_name: "Synthetic board agent".into(),
+        connection: "acp".into(),
+        unattended_board_runs: marked,
+        launch: Some(LaunchDefinition {
+            executable: "synthetic-board-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Registry::build(
+        Layers {
+            embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+            user: Some(vec![definition]),
+            ..Default::default()
+        },
+        &crate::profile::registry::default_adapters(),
+    )
+}
+
+fn board_run() -> BoardRun {
+    BoardRun::after_board_checks("synthetic-project", "backlog/1", "REQ-20260102-0a0b0c0d")
+}
+
+impl Fixture {
+    async fn open_for_board(&self, prompt: &str) -> Result<SessionView, AcpSessionError> {
+        self.sessions
+            .open_for_board(
+                &board_run(),
+                self.provider,
+                self.folder.path().to_str().unwrap(),
+                prompt,
+            )
+            .await
+    }
+}
+
+/// The Hub opens a marked ACP provider for board work and sends the work as
+/// the first prompt, once. The record says who opened it and for which item.
+#[tokio::test]
+async fn the_board_opens_a_marked_provider_and_sends_its_work_once() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let session = f
+        .open_for_board("plain")
+        .await
+        .expect("opened for the board");
+    assert!(!session.bypass_permissions);
+    let board = session.board.clone().expect("the board work is shown");
+    assert_eq!(board.item_id, "backlog/1");
+    assert_eq!(board.request_id, "REQ-20260102-0a0b0c0d");
+    let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    assert_eq!(
+        f.mock(0).methods(),
+        ["initialize", "session/new", "session/prompt"]
+    );
+    let meta = view.events.iter().find(|e| e.kind == "meta").unwrap();
+    assert_eq!(meta.data["opened_by"], "board");
+    assert_eq!(meta.data["board"]["item_id"], "backlog/1");
+    assert_eq!(meta.data["bypass_permissions"], false);
+    let prompts: Vec<_> = view
+        .events
+        .iter()
+        .filter(|e| e.kind == "user_prompt")
+        .collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].data["by"], "board");
+    assert_eq!(prompts[0].data["text"], "plain");
+}
+
+/// Without the person's mark the door stays shut, and no agent is started.
+#[tokio::test]
+async fn the_board_cannot_open_an_unmarked_or_unknown_provider() {
+    let f = fixture_for(
+        board_registry(false),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let error = f.open_for_board("plain").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AcpSessionError::Refused(declared::BOARD_RUN_NOT_MARKED)
+        ),
+        "{error}"
+    );
+    let error = f
+        .sessions
+        .open_for_board(
+            &board_run(),
+            "no-such-provider",
+            f.folder.path().to_str().unwrap(),
+            "plain",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::Refused(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+    assert!(f.sessions.list().is_empty());
+}
+
+/// Empty work is not sent, and nothing is opened for it.
+#[tokio::test]
+async fn the_board_does_not_open_a_conversation_for_empty_work() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let error = f.open_for_board("  ").await.unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A conversation the board opened is still the person's to answer: its
+/// permission requests wait for them, never for the Hub.
+#[tokio::test]
+async fn a_permission_request_of_board_work_waits_for_the_person() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let session = f.open_for_board("permission").await.unwrap();
+    let view = f
+        .until(session.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    assert_eq!(view.pending_permissions.len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        f.mock(0).find(|m| m["id"] == 900).is_none(),
+        "the Hub must not answer a permission request of board work"
+    );
+    // The next prompt is the person's: the turn is still running, so even the
+    // person waits, and there is no other way to send one.
+    let busy = f
+        .sessions
+        .prompt(&human(), session.id, "plain")
+        .await
+        .unwrap_err();
+    assert!(matches!(busy, AcpSessionError::Busy), "{busy}");
+}
+
+/// The picker reads how its work went: the agent's words of the turn and how
+/// the turn ended. A conversation the person opened is not readable this way.
+#[tokio::test]
+async fn a_board_run_reports_the_turns_words_and_end_but_a_persons_session_does_not() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            reply: Some("finished the work".into()),
+            ..Default::default()
+        },
+    );
+    let session = f
+        .open_for_board("the board's own words for the work")
+        .await
+        .unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    let state = f.sessions.board_run_state(session.id).expect("a board run");
+    assert_eq!(state.turn_text, "finished the work");
+    assert_eq!(
+        state.last_turn,
+        Some(TurnOutcome::Ended {
+            stop_reason: "end_turn".into()
+        })
+    );
+    assert_eq!(state.phase, Phase::Idle);
+    assert_eq!(state.pending_permissions, 0);
+    assert_eq!(state.board.item_id, "backlog/1");
+    let person = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-board",
+            f.folder.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(f.sessions.board_run_state(person.id).is_none());
+}
+
+#[test]
+fn the_turns_words_keep_their_tail_within_the_limit() {
+    let mut buffer = String::new();
+    append_tail(&mut buffer, &"あ".repeat(TURN_TEXT_MAX));
+    append_tail(&mut buffer, "end");
+    assert!(buffer.len() <= TURN_TEXT_MAX);
+    assert!(buffer.ends_with("end"));
+    assert!(buffer.is_char_boundary(0));
+}
+
+/// Only the board-run check builds a `BoardRun`, after the board confirmed the
+/// work. Its constructor is called from no other file, so no other path can
+/// open a conversation for board work.
+#[test]
+fn only_the_board_run_check_builds_a_board_run() {
+    const ALLOWED: &[&str] = &[
+        "application/acp_sessions/tests.rs",
+        "application/board_runs.rs",
+        "application/board_runs/tests.rs",
+    ];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    let callers: Vec<String> = files
+        .iter()
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .contains("BoardRun::after_board_checks(")
+        })
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert!(!callers.is_empty());
+    for caller in &callers {
+        assert!(
+            ALLOWED.contains(&caller.as_str()),
+            "{caller} builds a BoardRun"
+        );
+    }
+}
+
+/// A board run tells its notices (a permission request waits, a turn ended)
+/// without its words; a conversation the person opened tells none.
+#[tokio::test]
+async fn a_board_run_tells_its_notices_and_a_persons_session_does_not() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            reply: Some("finished".into()),
+            ..Default::default()
+        },
+    );
+    let seen: Arc<Mutex<Vec<BoardNotice>>> = Arc::default();
+    let sink = seen.clone();
+    f.sessions
+        .set_board_notices(Arc::new(move |notice| sink.lock().unwrap().push(notice)));
+    let waiting = f.open_for_board("permission").await.unwrap();
+    f.until(waiting.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    let ended = f.open_for_board("the board's own words").await.unwrap();
+    f.until(ended.id, |v| has_kind(v, "turn_end")).await;
+    let person = f.open().await;
+    f.sessions
+        .prompt(&human(), person.id, "permission")
+        .await
+        .unwrap();
+    f.until(person.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    let notices = seen.lock().unwrap().clone();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.iter().any(|notice| matches!(
+        notice,
+        BoardNotice::PermissionWaiting { session, board, .. }
+            if *session == waiting.id && board.item_id == "backlog/1"
+    )));
+    assert!(notices.iter().any(|notice| matches!(
+        notice,
+        BoardNotice::TurnEnded { session, failed: false, .. } if *session == ended.id
+    )));
+}
+
+/// A turn that fails because the paid allowance ran out says so, once.
+#[tokio::test]
+async fn a_used_up_allowance_is_told_apart_from_another_error() {
+    assert!(credit_exhausted(
+        "Your credit balance is too low to access the Anthropic API."
+    ));
+    assert!(!credit_exhausted("unknown mock prompt"));
+    assert!(!credit_exhausted("rate limited, try again"));
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            fail_with: Some("Your credit balance is too low to access the Anthropic API.".into()),
+            ..Default::default()
+        },
+    );
+    let seen: Arc<Mutex<Vec<BoardNotice>>> = Arc::default();
+    let sink = seen.clone();
+    f.sessions
+        .set_board_notices(Arc::new(move |notice| sink.lock().unwrap().push(notice)));
+    let session = f.open_for_board("the board's own words").await.unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_error")).await;
+    let notices = seen.lock().unwrap().clone();
+    assert!(
+        matches!(
+            notices.as_slice(),
+            [BoardNotice::AllowanceUsedUp { provider, .. }] if provider == "synthetic-board"
+        ),
+        "{notices:?}"
+    );
+}
+
+/// A stopping Hub waits for a running turn of board work, but not for one
+/// that waits for a person's answer, nor for a conversation the person opened.
+#[tokio::test]
+async fn a_stopping_hub_waits_only_for_board_turns_that_wait_for_no_one() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    assert_eq!(
+        f.sessions.wait_board_turns(Duration::from_millis(50)).await,
+        0
+    );
+    let person = f.open().await;
+    f.sessions
+        .prompt(&human(), person.id, "hang")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sessions.wait_board_turns(Duration::from_millis(50)).await,
+        0
+    );
+    let hang = f.open_for_board("hang").await.unwrap();
+    assert_eq!(
+        f.sessions
+            .wait_board_turns(Duration::from_millis(300))
+            .await,
+        1
+    );
+    let waiting = f.open_for_board("permission").await.unwrap();
+    f.until(waiting.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    assert_eq!(
+        f.sessions
+            .wait_board_turns(Duration::from_millis(300))
+            .await,
+        1
+    );
+    f.sessions.cancel(&human(), hang.id).await.unwrap();
+    assert_eq!(f.sessions.wait_board_turns(WAIT).await, 0);
+}

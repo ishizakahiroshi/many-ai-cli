@@ -13,6 +13,8 @@ mod iris_confirmation;
 mod marker_suppression;
 #[path = "session_engine/reattach_transaction.rs"]
 mod reattach_transaction;
+#[path = "session_engine/session_resume_records.rs"]
+mod session_resume_records;
 #[path = "session_engine/startup_registration.rs"]
 mod startup_registration;
 #[path = "session_engine/ui_authorization.rs"]

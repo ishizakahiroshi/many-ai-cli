@@ -1,6 +1,7 @@
 # many-ai-cli Windows 開発環境
 
-> 最終更新: 2026-10-19(月) 23:29:43 — 本線を Rust 版へ移したことを冒頭に注記（本文の Go 前提の記述は未改訂）
+> 最終更新: 2026-12-20(日) 19:12:20 — 稼働中 exe ロック回避の CARGO_TARGET_DIR 手順を CLAUDE/development.md と統一（CARGO_INCREMENTAL=0・D: 回避・完了後削除）
+> 2026-10-19(月) 23:29:43 — 本線を Rust 版へ移したことを冒頭に注記（本文の Go 前提の記述は未改訂）
 >
 > **2026-10-19 から本線は Rust 版（develop）で、Go 版のソースは `go/` に凍結した。** 本書の Go 固有の記述（gofmt・go build・goreleaser・`internal/` のパス等）は凍結した Go 版の記録として読む。Rust 版のビルド・構文確認は `CLAUDE.md` の「AI 作業共通ルール」と `rust/README.md` を正とする。本書の Rust 版への書き換えは `docs/local/pending_rust-design-index-remap.md`。
 > 2026-09-30(水) 10:00:04 — Go の版と改行コードの記述を実物に合わせ、設計書を正本とする行を直した
@@ -77,7 +78,13 @@ $d = Get-Date; "{0}({1}) {2}" -f $d.ToString("yyyy-MM-dd"), "日月火水木金�
 
 ### 稼働中の exe ロック（`cargo test` が失敗するとき）
 
-`many-ai-cli` を実機で動かしたまま `cargo test` すると、`target\debug\many-ai-cli.exe` がロックされて `failed to remove file` で止まる。`--lib` は bin を作らず回避できるが、`--test <名>` は `CARGO_BIN_EXE_*` 用に全 bin をビルドするので同じく止まる。回避は `CARGO_TARGET_DIR` を書き込み可能な一時ディレクトリに向ける（例: `CARGO_TARGET_DIR='%TEMP%\many-ai-cli-target' cargo test`）。使い終わったらそのディレクトリごと消す。
+`many-ai-cli` を実機で動かしたまま `cargo test` すると、`target\debug\many-ai-cli.exe` がロックされて `failed to remove file`（os error 5）で止まる。`--lib` は bin を作らず回避できるが、`--test <名>` や `--all-targets` は `CARGO_BIN_EXE_*` 用に全 bin をビルドするため同じく止まる。
+
+回避手順は [`CLAUDE/development.md`（検証のために別の置き場でビルドするとき）](development.md#検証のために別の置き場でビルドするとき) と統一する:
+
+- `$env:CARGO_INCREMENTAL = '0'` を付ける（途中データを作らず容量を約半分に抑える）
+- `CARGO_TARGET_DIR` は `F:\build\cargo-target\<作業名>`（無い環境では `%TEMP%\many-ai-cli-target` など `D:` 以外の書き込み可能な一時フォルダ）へ向ける
+- テストが終わったら、その一時ターゲットフォルダごと消す
 
 ### Windows Defender / SmartScreen
 

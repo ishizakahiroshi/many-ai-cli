@@ -19,6 +19,7 @@ pub use router::{Dispatch, ServiceRouter};
 mod tests;
 
 pub mod board_handoff_routes;
+pub mod board_run_routes;
 pub mod routines;
 
 pub mod approval_actions;
@@ -50,6 +51,7 @@ pub mod provider_confirmations;
 pub mod provider_routes;
 #[cfg(test)]
 mod provider_transport_tests;
+pub mod session_card_routes;
 pub mod session_routes;
 
 #[cfg(test)]

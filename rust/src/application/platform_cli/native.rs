@@ -207,6 +207,22 @@ impl PlatformIo for NativePlatformIo {
                 .and_then(|(parent, name)| parent.open_file(&name, false))
                 .is_ok()
     }
+    fn has_zone_identifier(&self, path: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            if self.actor.paths.is_trial() {
+                return false;
+            }
+            let mut ads = path.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            std::fs::metadata(PathBuf::from(ads)).is_ok()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            false
+        }
+    }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         let (parent, name) = self.file_parent(path)?;
         parent.remove_file(&name)

@@ -350,6 +350,21 @@ impl SessionEngine {
         } else {
             (self.options.subscription_dir)(&m.provider, &subscription_id).unwrap_or_default()
         };
+        // The conversation id the wrapper launched with (Claude's
+        // `--session-id`) is the row's first one, kept only in a shape a later
+        // resume argument can carry. Providers that name none get theirs from
+        // the transcript file (see the transcript observation).
+        // A start that continues a stopped session opens that conversation
+        // again; when the wrapper names none (Claude's `--resume`, Codex), the
+        // row starts with it.
+        let launched_conversation = [
+            m.agent_session_id.trim(),
+            metadata.resumed_conversation.trim(),
+        ]
+        .into_iter()
+        .find(|id| crate::core_provider_session::conversation_id_shape(id))
+        .unwrap_or_default()
+        .to_owned();
         let start = SessionStart {
             live_session_id: binding.session,
             provider: m.provider.clone(),
@@ -374,6 +389,9 @@ impl SessionEngine {
             orchestration_id: metadata.orchestration.clone(),
             board_path: metadata.board_path.clone(),
             worktree_branch: metadata.worktree_branch.clone(),
+            agent_session_id: launched_conversation.clone(),
+            launch_spec: metadata.launch_spec.clone(),
+            resumed_from: metadata.resumed_from,
         };
         let (paths, db_id, card) = self.journal.attach_session(
             binding,
@@ -465,6 +483,7 @@ impl SessionEngine {
                 profile_dir,
                 ..Default::default()
             },
+            saved_conversation_id: launched_conversation,
             transcript_offset: 0,
             approval: ApprovalState::new(binding.session, m.provider.clone()),
             marker_source: TranscriptSource::default(),
@@ -490,6 +509,8 @@ impl SessionEngine {
             awaiting_submit_enter: false,
             last_output: None,
             subagent_activity_at: None,
+            subagent_activity_observed_at: None,
+            live_transcript_grew_at: None,
             transcript_grew_sent_at: None,
             transcript_grew_pending: false,
             output_generation: 0,
@@ -822,6 +843,8 @@ impl SessionEngine {
             session.last_output = old.last_output;
             // A socket replacement is not a new turn: keep the "no response" clock whole.
             session.subagent_activity_at = old.subagent_activity_at;
+            session.subagent_activity_observed_at = old.subagent_activity_observed_at;
+            session.live_transcript_grew_at = old.live_transcript_grew_at;
             session.transcript_grew_sent_at = old.transcript_grew_sent_at;
             session.transcript_grew_pending = old.transcript_grew_pending;
             preserve_warm_conversation(&mut session.snapshot, &old.snapshot);
@@ -1169,6 +1192,24 @@ impl SessionEngine {
             let _ = index.end_launch(key.day().unwrap_or_default(), key.number());
         }
         Ok(routed)
+    }
+    /// ［すべて終了］ (`/api/kill-all`) writes `END_REASON_USER_EXIT_ALL` on the
+    /// session's open row before it is stopped with `StopReason::KillAll`. The
+    /// row stays open until the session ends; that end (with no reason of its
+    /// own) and the next Hub start (`hub_restart`) keep the mark. A session
+    /// that already ended, or a usage probe (no row), gets none.
+    pub fn mark_exit_all(&self, id: LiveSessionId) -> Result<CoreEffects, SessionError> {
+        let mut state = lock(&self.state);
+        let s = state.sessions.get(&id).ok_or(SessionError::NotFound(id))?;
+        if s.usage_probe || s.ended.is_some() || terminal(&s.snapshot.state) {
+            return Ok(CoreEffects::default());
+        }
+        Ok(state.route(CoreEffects(vec![CoreEffect::Persist(
+            PersistenceEffect::EndReasonMark {
+                session: id,
+                reason: END_REASON_USER_EXIT_ALL.into(),
+            },
+        )])))
     }
     pub fn stop(
         &self,

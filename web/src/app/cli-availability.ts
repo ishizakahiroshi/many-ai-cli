@@ -126,6 +126,8 @@ export type CliUpdateProviderStatus = {
   version_before?: string;
   version_after?: string;
   exit_code?: number;
+  // 失敗したときに更新コマンド自身が出した行（Hub が抜き出して秘密を伏せたもの）。
+  error_message?: string;
   started_at?: string;
   finished_at?: string;
   log_available?: boolean;
@@ -362,4 +364,58 @@ export function cliUpdateFailureDetail(status: CliUpdateProviderStatus, displayN
     default:
       return null;
   }
+}
+
+// cliUpdateFailureOutput は更新コマンド自身が出した理由の行。成功系や出力が無いときは null。
+export function cliUpdateFailureOutput(status: CliUpdateProviderStatus, displayName: string): I18nMessage | null {
+  if (!status.error_message) return null;
+  return { key: 'cli_maintenance_failure_output', fallback: '{name} のメッセージ: {message}', vars: { name: displayName, message: status.error_message } };
+}
+
+// ---- A3: AI CLI 更新時の非対話・無課金互換性チェック結果 ----
+
+export interface CliMissingFlag {
+  flag: string;
+  source: string;
+  subcommand?: string;
+}
+
+export interface CliCompatibilityRecord {
+  provider: string;
+  executable?: string;
+  version_line?: string;
+  previous_version_line?: string;
+  version_changed?: boolean;
+  executable_modified_at?: string;
+  checked_at?: string;
+  status: string;
+  missing_flags?: CliMissingFlag[];
+  missing_paths?: string[];
+  help_error?: string;
+}
+
+export function cliCompatibilityWarning(
+  record: CliCompatibilityRecord | null | undefined,
+  displayName: string,
+): I18nMessage | null {
+  if (!record || record.status !== 'incompatible') return null;
+  const parts: string[] = [];
+  const flags = Array.isArray(record.missing_flags) ? record.missing_flags : [];
+  if (flags.length > 0) {
+    const names = flags.map((f) => (f.subcommand ? `${f.subcommand} ${f.flag}` : f.flag));
+    parts.push(names.join(', '));
+  }
+  const paths = Array.isArray(record.missing_paths) ? record.missing_paths : [];
+  if (paths.length > 0) {
+    parts.push(paths.join('; '));
+  }
+  if (parts.length === 0) return null;
+  const version = (record.version_changed && record.previous_version_line && record.version_line)
+    ? `${record.previous_version_line} → ${record.version_line}`
+    : (record.version_line || '');
+  return {
+    key: 'cli_compatibility_incompatible_detail',
+    fallback: '{name} ({version}) の更新で引数またはパスが合わなくなっています: {detail}',
+    vars: { name: displayName, version: version || '—', detail: parts.join(' / ') },
+  };
 }

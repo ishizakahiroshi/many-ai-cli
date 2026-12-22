@@ -115,6 +115,10 @@ fn initialize(conn: &mut Connection, init_timeout: Duration) -> StorageResult<bo
             ("orchestration_id", "TEXT"), ("board_path", "TEXT"), ("worktree_branch", "TEXT"),
             ("pinned", "INTEGER NOT NULL DEFAULT 0"), ("color", "TEXT"), ("note", "TEXT"),
             ("auto_title", "TEXT"), ("archived", "INTEGER NOT NULL DEFAULT 0"), ("subscription_id", "TEXT"),
+            // Rust only (see schema.sql). No foreign key on resumed_from: a
+            // history reset deletes rows a later row may point at.
+            ("agent_session_id", "TEXT NOT NULL DEFAULT ''"), ("launch_spec", "TEXT NOT NULL DEFAULT ''"),
+            ("resumed_from", "INTEGER"), ("card_dismissed", "INTEGER NOT NULL DEFAULT 0"),
         ];
         ensure_columns(conn, "sessions", &session_columns)?;
         ensure_columns(conn, "approvals", &[("provider", "TEXT"), ("candidate_key", "TEXT"), ("source_epoch", "INTEGER NOT NULL DEFAULT 0"), ("block", "TEXT")])?;

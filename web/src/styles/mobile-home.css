@@ -985,4 +985,49 @@
     cursor: pointer;
   }
 
+  /* A4: スマホホーム / ドロワーの 1 タップ起動プリセット */
+  .mh-presets-section {
+    gap: var(--space-1, 4px);
+  }
+  .mh-presets-title {
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--text-soft);
+  }
+  .mh-presets-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2, 6px);
+  }
+  .mh-preset-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2, 6px);
+    max-width: 100%;
+    text-align: left;
+    justify-content: flex-start;
+  }
+  .mh-preset-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .mh-preset-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.25;
+  }
+  .mh-preset-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mh-preset-sub {
+    font-size: var(--fs-2xs);
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
 }

@@ -439,6 +439,12 @@ impl Decoder<'_> {
                 .map(Value::Bool)
                 .unwrap_or_else(|| self.incompatible(kind)),
             "any-session-id" => scalar.session_id_value(),
+            // A Rust-only number written by hand never fails the file: what is
+            // not an integer reads as -1 (see `model::lenient_int`).
+            "LenientInt" => scalar
+                .integer_value()
+                .map(Value::from)
+                .unwrap_or_else(|| Value::from(-1)),
             _ => scalar
                 .string_value()?
                 .map(Value::String)

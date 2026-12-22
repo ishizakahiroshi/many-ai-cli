@@ -752,7 +752,27 @@ impl RelayProgram {
                         });
                     if due && !timer.approval_wait_notified {
                         timer.approval_wait_notified = true;
-                        self.board(&run,&format!("reminder not typed: {role} #{child} is waiting on an approval; the user answers it on the prompt"),now);
+                        let msg = format!(
+                            "reminder not typed: {role} #{child} is waiting on an approval; the user answers it on the prompt"
+                        );
+                        self.board(&run, &msg, now);
+                        run.file
+                            .event("approval_wait", format!("{role} #{child}"), now);
+                        self.save(&run).await;
+                        self.emit_session_notice(
+                            LiveSessionId(child),
+                            "relay_blocked_approval",
+                            msg.clone(),
+                        )
+                        .await;
+                        if run.file.parent_session_id > 0 {
+                            self.emit_session_notice(
+                                LiveSessionId(run.file.parent_session_id),
+                                "relay_blocked_approval",
+                                msg,
+                            )
+                            .await;
+                        }
                     }
                     continue;
                 }
@@ -808,7 +828,15 @@ impl RelayProgram {
                         // or a reconnect): the idle check runs again later.
                         Ok(Some(rest)) if rest.len() == whole => continue,
                         // Pasted but not entered: only the rest is typed later.
-                        Ok(Some(rest)) => self.hold(&mut run, role, child, rest, now),
+                        Ok(Some(rest)) => {
+                            self.hold(&mut run, role, child, rest, now);
+                            self.emit_session_notice(
+                                LiveSessionId(child),
+                                "relay_instruction_held",
+                                format!("relay reminder for {role} #{child} is held until the open approval or startup screen clears"),
+                            )
+                            .await;
+                        }
                         Err(error) => self.warn("relay reminder delivery", error),
                     }
                     run.nudged.insert(child);

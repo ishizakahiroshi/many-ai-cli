@@ -340,12 +340,23 @@ The sample sets `"human_only": true`. A terminal provider declared that way is h
 
 - It starts only from the signed-in dashboard. A request that carries only the Hub token (for example `many-ai-cli orchestrate spawn`) and a terminal that runs `many-ai-cli wrap` directly are refused. It is never a child, relay, routine, board or handoff target, never a headless run, and it is left out of those pickers.
 - The session takes input only from the dashboard (your typing and your answers to approvals) and the first instruction you gave when you started it. Input the Hub writes on its own (orchestration, relay, scheduled work, git turns, the board) is refused.
-- The Hub never runs `agy` on its own: the version check shows it as not checked, the CLI update skips it (`agy` updates itself), `many-ai-cli doctor` only looks for it on PATH, and `provider test` does not run it. This holds for an ACP provider too.
+- For the terminal sample, updates are off by default. Turn on the update checkbox to use `agy --version` and `agy update` from the dashboard, including Update All. Turning it on does not start an update or a conversation. ACP stays excluded. `many-ai-cli doctor` only checks PATH and `provider test` does not start the CLI.
 - A `human_only` definition cannot declare a headless mode or scheduled runs; validation stops it. Interactive permission modes (`permissions.modes` / `permissions.choices`) are allowed so you can pick `agy`'s own mode (`--mode` or `--dangerously-skip-permissions`) when starting from the dashboard.
 
 In the new-session form you type the model name (`agy models` lists the names; the sample lists none, so any name is taken), pick the effort, and choose a permission mode; the sample passes them as `--model {model}`, `--effort {effort}` (`low` to `max`), and `--mode` (`plan` / `accept-edits` / `auto`) or `--dangerously-skip-permissions` (`bypassPermissions`), and names `AGENTS.md` as the rules file, which `agy` reads from the working folder (see [the shared rules guide](docs/manual_shared-skills-and-rules.md)). It declares no approval prompts yet, so only the generic approval wording is detected; buttons for `agy`'s own prompts and the chat view come after its screens have been checked on a real `agy`. The **Raw log** button opens the folder where `agy` keeps its conversations (`~/.gemini/antigravity-cli/brain`, one folder per conversation with the log at `.system_generated/logs/transcript.jsonl`); `agy` does not say which conversation belongs to which session, so it opens the folder rather than one file.
 
 The terms were checked on 2026-12-11. Antigravity's current terms allow running the unmodified harness through its supported interfaces, naming "wrapping it with a third-party user interface" with ACP as the example; a terminal is not named. A Google forum answer of 2026-09-16 read running the unmodified `agy` as a terminal child for a single user, without extracting its token, as acceptable, but a later answer (2026-11-02) reads as asking an integration that does not use the ACP runtime to use an Enterprise plan or an API key. The terminal form therefore rests on weaker ground than ACP. This is **not** a certification: check Antigravity's current terms yourself before you use it. **Not verified yet:** a session against a real `agy`, including whether `--model` and `--effort` take effect in its interactive mode (Antigravity documents them for headless runs).
+
+### Board work opened with no one at the screen: one ACP exception you turn on yourself
+
+One exception to the rule that the Hub refuses an ACP CLI on every automated path can be turned on, for an ACP definition you added yourself: mark it `"unattended_board_runs": true`. Then the Hub may open a conversation of that CLI with no one at the screen, for work the owner of your board handed to one assignee and that assignee's picker (Many Iris) took. A sample ships in [`docs/samples/board-agent-acp-sample.json`](docs/samples/board-agent-acp-sample.json).
+
+- The mark is refused on a built-in, a terminal CLI and a `human_only` definition, and adding or changing it waits for your confirmation on the dashboard, shown with a danger mark.
+- It covers opening the conversation and its first prompt only. The Hub writes that prompt from the board's own words for the work (the request's title and the item's reference); the picker cannot add to it. Permission requests wait for you on the dashboard, where the conversation is listed, and every later prompt, cancel and end is yours. Every other automated path (child, relay, routine, automatic approval or retry) keeps refusing the CLI.
+- The picker asks through `POST /api/board-runs` and reads how the work went through `GET /api/board-runs/<request_id>`, with its own writer key named in `board-runs.json`, a settings file of its own: a Hub that only opens board work needs no `board.json`, so it writes nothing to the board. The Hub's token does not open these routes, and they answer only a program on the same machine. Each request opens once, in a git worktree of its own. Setup and details: [docs/manual_board-sync.md](docs/manual_board-sync.md) (Japanese).
+- A board run tells you, without its words: a permission request goes to ntfy and Web Push, the end of a turn and a used-up paid allowance go to ntfy (the ntfy events `approval` and `done` must be on). When the AI's paid allowance runs out (Anthropic's "credit balance is too low"), its board work stays closed for 24 hours, then one run is tried again. A stopping Hub waits up to 2 minutes for a running turn of board work, but not for one that waits for your answer.
+- While a conversation waits for your answer, the **Agent sessions** button in the sidebar shows how many conversations wait; the list puts them first and board work next, and in a conversation the permission requests stay in view at the bottom, also on a phone.
+- Use it only for an agent whose terms allow unattended use the way you run it (for example one billed to an API key). **Do not mark Antigravity:** the table above excludes unattended runs for it.
 
 ---
 
@@ -394,7 +405,7 @@ npm install -g many-ai-cli
 
 Once installed → next: [Getting started (right after install)](#getting-started-right-after-install). If your shell has not picked up the global bin yet, `pnpm exec many-ai-cli setup` still creates the shortcuts.
 
-> Published to the npm registry since v0.3.0. The package installs your platform's native executable as an optional dependency; the small Node launcher resolves and starts it. Package-manager installation avoids the browser download step, but it does **not** guarantee that Windows will allow the executable: SmartScreen reputation, Smart App Control, WDAC, AppLocker, EDR and antivirus policies are separate. If the global command is not found after install, run `pnpm setup` (or reopen your shell) so the global bin directory is on your `PATH`.
+> Published to the npm registry since v0.3.0. The package installs your platform's native executable as an optional dependency; the small Node launcher resolves and starts it. Package-manager installation avoids the browser download step (Mark-of-the-Web), though Windows security policies still apply separately (see [Windows first-run & security warnings](#windows-first-run--security-warnings-smartscreen--mark-of-the-web--defender)). If the global command is not found after install, run `pnpm setup` (or reopen your shell) so the global bin directory is on your `PATH`.
 
 **Windows (winget) — one-line paste:**
 
@@ -406,7 +417,7 @@ Once installed → [Getting started](#getting-started-right-after-install).
 
 > Immediately after `winget install`, the current window does not have the new `PATH`, so `setup` is invoked through the winget shim directory with its full path (opening a fresh terminal and running `many-ai-cli setup` works too).
 > A new version appears in winget only after its manifest PR is merged into `microsoft/winget-pkgs`, which happens some time after the GitHub Release. If `winget` still shows an older version, use the zip download below.
-> On Windows, the package-manager path is preferred when available because it avoids the browser-downloaded zip/exe flow that commonly carries Mark-of-the-Web. It is still not a substitute for Authenticode code signing or organization allowlisting.
+> On Windows, the package-manager path is preferred when available because it avoids browser-downloaded Mark-of-the-Web. See [Windows first-run & security warnings](#windows-first-run--security-warnings-smartscreen--mark-of-the-web--defender) for signing and policy details.
 
 **macOS (Homebrew) — one-line paste:**
 
@@ -452,52 +463,7 @@ Before extracting, verify the zip against the signed checksums ([Verify Release 
 > Settings and logs are stored in `~/.many-ai-cli/` (created on first run).
 > Session logs contain user input and AI output. Treat them as sensitive data.
 
-### Windows Security Warnings
-
-The Windows release binaries are not currently Authenticode-signed.
-`SHA256SUMS.txt` verifies release integrity, but it is not code signing for the
-`.exe` files. Windows blocks can come from several different systems:
-
-- **Mark-of-the-Web**: downloaded zip/exe files can carry an internet-zone mark.
-  After extracting the Windows zip, run `unblock-windows.cmd` from the extracted
-  folder. It uses PowerShell `Unblock-File` only on `many-ai-cli*.exe` in that
-  same folder, does not require administrator rights, does not change system
-  policy permanently, and does not launch the app.
-- **SmartScreen**: Windows may warn that the app is uncommon or from an unknown
-  publisher. Only continue if you intentionally downloaded the release and, when
-  needed, verified the checksum/signature.
-- **Smart App Control**: on some Windows 11 PCs this can fully block unsigned
-  apps. `unblock-windows.cmd` cannot bypass that; unsigned `.exe` distribution
-  has no supported workaround for this case.
-- **Organization policy**: AppLocker, WDAC, EDR, antivirus, or other managed-PC
-  policies can block local tools independently. Follow your organization's
-  allowlisting process rather than disabling those controls.
-
-When winget is available, prefer it over manual zip download on Windows. The
-manual zip remains supported for users who need direct release artifacts.
-The Hub itself binds to `127.0.0.1` only, so normal local use does not require
-opening the server to the LAN or adding a public Windows Firewall exception.
-
-Recommended Windows zip flow:
-
-1. Download `many-ai-cli-<version>-windows-x64.zip` from GitHub Releases
-2. Verify the zip with `SHA256SUMS.txt` and its cosign signature ([Verify Release Artifacts](#verify-release-artifacts-checksum--signature))
-3. Extract the zip
-4. Run `unblock-windows.cmd`
-5. Start `many-ai-cli.exe` or `many-ai-cli-launcher.exe` manually
-
-#### Double-clicking `many-ai-cli.exe` directly (not recommended)
-
-> **Not recommended:** browser-downloaded zip / exe files are the main trigger for Mark-of-the-Web and SmartScreen warnings. When possible, use a package manager install plus `many-ai-cli setup` (see [Getting started](#getting-started-right-after-install)) instead.
-
-If you still want to use the exe straight from the extracted zip, the previous flow is:
-
-1. Extract the zip and, if needed, run `unblock-windows.cmd`
-2. **Double-click `many-ai-cli.exe`** (or run `many-ai-cli` with no arguments)
-   - The Hub starts and your browser opens automatically at `http://127.0.0.1:47777/?token=<token>`
-   - If a Hub is already running, your browser is reopened against the existing instance
-3. In the Hub UI, click **"+ New Session"** to launch a wrapped AI CLI session
-4. On Windows, use **Exit** or **×** on the small taskbar window to end all AI sessions and close the app. To stop only the Hub for maintenance on any platform, run `many-ai-cli stop` from another terminal
+> **Windows zip users:** After verifying and extracting the zip, run `unblock-windows.cmd` from the extracted folder to clear Mark-of-the-Web (`Zone.Identifier`), then run `many-ai-cli.exe setup` in a terminal (see [Getting started](#getting-started-right-after-install)). For SmartScreen, Defender quarantine, Smart App Control, organization policy, or direct `.exe` launch details, see [Windows first-run & security warnings](#windows-first-run--security-warnings-smartscreen--mark-of-the-web--defender).
 
 ### Verify Release Artifacts (Checksum + Signature)
 
@@ -576,7 +542,7 @@ Whichever install path you used, the next steps are the same.
 2. From now on, just **double-click the desktop shortcut**. On Windows it starts the Hub if needed and opens the browser directly, including the first launch; an existing Hub is reused. **Open browser** on the small taskbar window opens the dashboard again. Use **Minimize (−)** to keep the Hub and AI sessions running. **Exit** or **×** ends all connected AI sessions and closes the app; running sessions require confirmation. On macOS and Linux, "Many AI Hub Start" opens a console window alongside the browser.
 3. In the Hub UI, click **"+ New Session"** in the lower left to launch one of the wrapped AI CLIs (claude / codex / copilot / cursor-agent / opencode / grok / command-code). When an approval prompt appears, an action bar shows up under the input — click a button or use the keyboard.
 
-To finish on Windows, use **Exit** or **×** on the small taskbar window. If AI sessions are connected, a confirmation shows their count; choosing **Exit all** ends those sessions, stops the Hub and closes the app. With no connected sessions it exits directly. Closing a browser tab keeps work running until the configured idle timeout. On macOS / Linux, use **"Many AI Hub Stop"** on your desktop. The maintenance command `many-ai-cli stop` stops only the Hub. If you prefer a terminal, `many-ai-cli serve --open` still works — and a Hub that was started in a console window can later be switched to the small taskbar window from **Settings → Hub → Switch to the taskbar window** (Windows), which runs the setup, restarts the Hub and lets active sessions reconnect automatically.
+To finish on Windows, use **Exit** or **×** on the small taskbar window. If AI sessions are connected, a confirmation shows their count; choosing **Exit all** ends those sessions, stops the Hub and closes the app. Their conversations stay under **Recent conversations**, so you can continue them the next time you open it. With no connected sessions it exits directly. Closing a browser tab keeps work running until the configured idle timeout. On macOS / Linux, use **"Many AI Hub Stop"** on your desktop. The maintenance command `many-ai-cli stop` stops only the Hub. If you prefer a terminal, `many-ai-cli serve --open` still works — and a Hub that was started in a console window can later be switched to the small taskbar window from **Settings → Hub → Switch to the taskbar window** (Windows), which runs the setup, restarts the Hub and lets active sessions reconnect automatically.
 
 Windows shortcuts retain the executable, home and selected Hub port from setup. If the intended port is not currently running and differs from the saved configuration, use `many-ai-cli setup --port <port>` explicitly. Setup does not copy or migrate existing settings, data or credentials. Minimizing the small window leaves the Hub and sessions running. Its **Exit** button and **×** end all connected AI sessions, stop the Hub and close the app. To replace the executable without stopping the Hub, end that window's process in Task Manager.
 
@@ -788,14 +754,11 @@ If Windows SmartScreen or company policy prevents `many-ai-cli-launcher.exe` fro
 
 The tradeoff is that setup is more manual: the user keeps one SSH tunnel window open, then opens the Hub URL in the browser.
 
-**Simpler routes that avoid the SmartScreen dialog**
+**Simpler routes to try first**
 
-Launching from a terminal (via `CreateProcess`) does not go through Explorer's reputation check, so the SmartScreen "Windows protected your PC" dialog generally does not appear. Two terminal-launched routes use the main `many-ai-cli` binary and never require double-clicking `many-ai-cli-launcher.exe`:
-
-- **Hub 🖥 Server button** — run `many-ai-cli serve` (or just start the Hub), open the dashboard, and click **🖥 Server** in the header. Manage connection profiles and connect/disconnect there; a successful connection opens the target Hub in a new tab. The SSH/WSL child process is held by the Hub itself, so no extra console window stays open.
-- **`many-ai-cli connect`** — `many-ai-cli connect --profile <name>` (or `--last`) runs the same connection flow as the launcher straight from the terminal.
-
-If you still hit a SmartScreen *dialog* (not an actual virus detection), clear the Mark-of-the-Web first: run `unblock-windows.cmd` from the extracted folder, or `Unblock-File` the binaries in PowerShell. Note this only dismisses the reputation prompt — if Microsoft Defender actually quarantines the binary (unsigned executables are sometimes flagged falsely), code signing / an exclusion / a false-positive report is needed instead. Installing via a package manager avoids the browser-download step that normally adds the Mark-of-the-Web.
+1. **Avoid Explorer's SmartScreen dialog via terminal launch (`CreateProcess`)**: use the **Hub 🖥 Server** button (`many-ai-cli serve` → click **🖥 Server** in the header; the Hub holds the SSH/WSL child process so no extra console stays open) or run `many-ai-cli connect --profile <name>` (or `--last`) straight from a terminal.
+2. **Clear Mark-of-the-Web or identify the block layer**: run `unblock-windows.cmd` from the extracted folder — see [Windows first-run & security warnings](#windows-first-run--security-warnings-smartscreen--mark-of-the-web--defender) for the difference between Mark-of-the-Web, SmartScreen, Defender quarantine, and Smart App Control.
+3. **If no local `.exe` can run at all**, use the manual SSH-only steps below.
 
 **What is saved where**
 
@@ -1208,6 +1171,7 @@ Open `http://127.0.0.1:47777/?token=<token>` in your browser.
   - Each session card: `×` (close) / provider-colored dot + ID + state badge (Running / Standby / Pending / Error / Disconnected) / branch badge when Git is available / one-line preview of recent output.
   - Right-click a card to open the Git view, open the Files tab, activate the session, or copy the session ID.
   - Errored sessions stay in the list until you click `×`.
+  - **Recent conversations**: conversations that were closed or stopped — when you closed many-ai-cli, when the Hub stopped unexpectedly, or when a session ended on its own — stay below the session list as cards, newest first. Clicking a card shows its earlier conversation without starting anything; **Continue** starts that one conversation again in the same folder, where it left off, and waits for your input without sending anything. Only Claude Code and Codex CLI can continue a conversation this way; for other AI CLIs the card offers **Start from a summary**, which copies the earlier conversation to the clipboard and opens a new session for the same AI and folder. A card started with approvals skipped shows an **Approvals skipped** badge and asks again before it starts. `×` removes a card from the list (the history keeps it). Choose how many cards to keep (10, 20 or 30; 20 by default) in **Settings → Conversations kept on the list**. Older ones can be continued from the history.
   - Fixed footer at the bottom: `Settings`. It opens the existing General settings each time. Choose `Usage` or `Hub` in the settings navigation for provider usage or Hub actions (external access, mobile QR and bug report). Other settings remain in the same navigation (General / Connections & plans / Input / Approvals & notifications / Maintenance). A search box at the top left narrows the items; close it with the `Close` button or Esc.
 - **Right pane (terminal + input)**
   - Top bar: active session's provider and cwd, plus `↑ to top` to scroll the PTY buffer back to the start.
@@ -1540,6 +1504,40 @@ Session-log attachment is **off by default**. It runs only after you explicitly 
 
 ## Troubleshooting
 
+### Windows first-run & security warnings (SmartScreen / Mark-of-the-Web / Defender)
+
+Windows release binaries are not currently Authenticode-signed (`SHA256SUMS.txt` + cosign verifies release integrity, not Windows code signing). When available, prefer `winget` or `pnpm` over a browser zip download to avoid Mark-of-the-Web.
+
+**Recommended Windows zip first-run flow (1 pass):**
+
+1. Download `many-ai-cli-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/ishizakahiroshi/many-ai-cli/releases/latest)
+2. Verify the zip against `SHA256SUMS.txt` and its cosign signature ([Verify Release Artifacts](#verify-release-artifacts-checksum--signature))
+3. Extract the zip to a normal folder (do not run from inside the zip preview)
+4. Run `unblock-windows.cmd` in the extracted folder — it checks and clears `Zone.Identifier` only on `many-ai-cli*.exe` (and any `*.dll`) in that same folder, verifies removal, requires no admin rights, changes no persistent system policy, and does not auto-launch the app
+5. Open a terminal in that folder and run `.\many-ai-cli.exe setup` (terminal launch uses `CreateProcess` and avoids Explorer's SmartScreen dialog), or start `.\many-ai-cli.exe` / `.\many-ai-cli-launcher.exe` manually
+
+**Which Windows block are you hitting?**
+
+| Layer | Symptom | What works |
+|---|---|---|
+| **Mark-of-the-Web (`Zone.Identifier`)** | Warning on browser-downloaded zip/exe | Run `unblock-windows.cmd` (or `Unblock-File`), or install via `winget` / `pnpm` |
+| **SmartScreen reputation** | "Windows protected your PC" on Explorer double-click | Launch from a terminal (`many-ai-cli.exe setup`, `Hub 🖥 Server`, `many-ai-cli connect`), or proceed only after verifying checksum + cosign |
+| **Microsoft Defender quarantine** | `.exe` disappears or fails to start | `Unblock-File` cannot restore quarantined files; check Windows Security → Protection history / exclusion / false-positive report |
+| **Smart App Control (Windows 11)** | Strict block on unsigned `.exe` | `unblock-windows.cmd` cannot bypass it; use a remote Linux Hub without local `.exe` ([remote-server access](#if-windows-blocks-the-launcher-remote-server-access-without-local-exe)) |
+| **Organization policy (AppLocker / WDAC / EDR)** | Blocked on a managed PC | Follow your organization's allowlisting process; do not disable security controls |
+
+The Hub binds to `127.0.0.1` only, so normal local use needs no LAN or public Windows Firewall exception. The UI runs in your normal browser (WebView2 is not required).
+
+<details>
+<summary>Direct double-click of <code>many-ai-cli.exe</code> from the extracted zip (not recommended)</summary>
+
+1. Extract the zip and run `unblock-windows.cmd`
+2. Double-click `many-ai-cli.exe` (or run `many-ai-cli` with no arguments) — starts the Hub and opens `http://127.0.0.1:47777/?token=<token>` (or reopens the browser if a Hub is already running)
+3. Click **"+ New Session"** in the dashboard to start a wrapped AI CLI session
+4. Use **Exit** or **×** on the small taskbar window to end all AI sessions and close the app (`many-ai-cli stop` stops only the Hub for maintenance)
+
+</details>
+
 ### Session card shows `Disconnected` immediately after spawn (Windows + pnpm-installed CLI)
 
 If you installed Claude Code, Codex CLI, or another wrapped CLI via a package manager, the Hub may fail to spawn it with the session card flipping to `Disconnected` within a second and a 0-byte raw log. The card now also shows a short reason such as `reason: codex not found in PATH`.
@@ -1558,11 +1556,9 @@ The output of each spawned wrapper process is appended to `~/.many-ai-cli/logs/s
 
 ### Session shows `Standby` while a workflow (ultracode, etc.) is running
 
-While a session is running a long task that mostly works through background subagents — such as a Claude Code workflow (ultracode) — the session card may show `Standby` instead of `Running`. **This is not a malfunction; the work is still in progress.**
+For Claude Code and Codex CLI, the Hub combines PTY output with provider activity signals — unanswered tool calls in the transcript, active workflow progress, Codex turn activity, and live subagent log growth — so long quiet stretches normally stay `Running`.
 
-The Hub decides a session's liveness solely from **whether the terminal (PTY) produced output within the last few seconds** (if output is idle and no approval UI is visible, it is treated as `Standby`). During a workflow there are frequent quiet periods with no output to the main terminal, so the state momentarily falls back to `Standby`; it returns to `Running` automatically once output resumes. Unlike `Waiting` (an approval prompt), this state is not asking you for input — the terminal is simply quiet.
-
-> The session-level `Running` / `Standby` state does not use provider-internal state, so this remains a known limitation of the output-based heuristic. Claude workflow progress is tracked separately from local journal metadata as described below. Even when the card reads `Standby`, you can open the terminal itself to confirm the task is still running.
+For CLIs without structured transcript/workflow signals (or during brief pauses between subagents), the Hub falls back to **whether the terminal (PTY) produced output within the last few seconds** (if output is idle and no approval UI is visible, it shows `Standby`). **This is not a malfunction; the work is still in progress**, and it returns to `Running` automatically once output resumes. Unlike `Waiting` (an approval prompt), `Standby` is not asking you for input.
 
 ### A list of uncommitted files appears in the right half of the terminal (Claude Code diff panel)
 

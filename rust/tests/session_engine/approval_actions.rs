@@ -1183,7 +1183,7 @@ async fn audit_n03_board_notice_is_held_by_a_prompt_on_the_screen_that_has_no_re
     assert!(f.engine.details(session.session).unwrap().prompt_visible);
     assert!(matches!(
         deliver_board(&f, session, &orchestration).await,
-        BoardEventWrite::Blocked
+        BoardEventWrite::BlockedByApproval
     ));
     assert_eq!(sent(&f), vec![b"\r".to_vec()], "only the user's answer");
     // Positive control: with the prompt gone the notice is typed.
@@ -1229,7 +1229,10 @@ async fn board_notice_is_not_written_when_a_prompt_appears_before_the_write() {
     )
     .await;
     f.transport.resume.notify_one();
-    assert!(matches!(task.await.unwrap(), BoardEventWrite::Blocked));
+    assert!(matches!(
+        task.await.unwrap(),
+        BoardEventWrite::BlockedByApproval
+    ));
     assert!(sent(&f).is_empty(), "nothing may reach the prompt");
 }
 

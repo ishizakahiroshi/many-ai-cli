@@ -28,6 +28,9 @@ export interface ConfirmSummary {
   command: string;
   fields: ConfirmField[];
   humanOnly: boolean;
+  // 認めると、本人が画面の前にいなくても、看板で任された仕事でこの AI の会話を Hub が開き、
+  // 最初の頼みを送る（unattended_board_runs）。
+  unattendedBoardRuns: boolean;
   dangerous: boolean;
 }
 export interface PendingConfirmation {
@@ -76,6 +79,7 @@ export function parseSummary(value: unknown): ConfirmSummary | null {
     command: text(raw.command),
     fields,
     humanOnly: raw.human_only === true,
+    unattendedBoardRuns: raw.unattended_board_runs === true,
     dangerous: raw.dangerous === true,
   };
 }

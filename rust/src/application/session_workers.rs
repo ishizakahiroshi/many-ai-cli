@@ -663,6 +663,10 @@ impl SessionWorkers {
                 self.apply(core.observe_codex_turn_activity(details.binding, active, now)?)
                     .await?;
             }
+            if let Some(active) = cursor.parse.claude_open_tools_active() {
+                self.apply(core.observe_provider_open_tools(details.binding, active, now)?)
+                    .await?;
+            }
             let safe = cursor.parse.read_state.safe_offset;
             if cursor.published_path.as_ref() != Some(&path) || safe != cursor.published_offset {
                 let effects = core.apply_observation(

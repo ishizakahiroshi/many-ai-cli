@@ -1,0 +1,102 @@
+/* 止まった会話のカード（「最近の会話」）と、押したときの前の画面。
+   plan_session-cards-resume-many-ai-cli.md の C3。
+   見た目はサイドバーの .card・.project-group と共通の ui-modal / ui-button を使い、ここでは配置と
+   この画面だけの意味（確認スキップの札・終わり方の札）だけを持つ（docs/ui-components.md）。
+   止まった物には状態の記号を付けない（動いている物にだけ印を付ける）。 */
+
+/* ---- サイドバー「最近の会話」 ---- */
+/* .project-group-header（styles.css の本体。@import より後に読まれる）の cursor: grab に勝つよう 2 段で書く。
+   この器は並べ替えない（掴めない）。 */
+.project-group-header.stopped-cards-header { cursor: pointer; }
+.stopped-cards-count { font-size: var(--fs-xs); color: var(--muted-2); }
+.stopped-card .card-title-row { align-items: center; gap: var(--space-1); }
+.stopped-card .card-provider-model { flex-shrink: 0; display: inline-flex; align-items: center; }
+.stopped-card .card-meta-row { display: flex; align-items: center; min-width: 0; }
+.stopped-card .card-meta-content { display: flex; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; }
+.stopped-card-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
+#sessions.density-compact .stopped-card .card-meta-row { display: none; }
+#sessions.density-compact .stopped-card .card-title-row { height: var(--ui-control-compact); }
+
+/* 確認スキップ（承認の確認を飛ばす設定で立てた物）の札。全許可のチップと同じ警告色。 */
+.stopped-card-skip {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ---- スマホ（ホーム・ドロワー） ---- */
+.stopped-card-row { display: flex; align-items: stretch; gap: var(--space-1); margin-bottom: var(--space-1); min-width: 0; }
+.stopped-card-row-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  text-align: left;
+}
+.stopped-card-row-title { display: flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.stopped-card-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stopped-card-row-meta { display: flex; align-items: center; gap: var(--space-1); max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-xs); color: var(--muted); }
+.stopped-card-row-dismiss { flex-shrink: 0; }
+
+/* ---- 前の画面（ui-modal lg を載せる全画面の枠） ----
+   確認スキップの確認（#model-picker-overlay・z-index 9100）より下に置く。上に出す確認を押せるように。 */
+.card-resume-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg-deep) 72%, transparent);
+}
+.card-resume-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow: hidden;
+  height: min(46rem, calc(100dvh - var(--space-8)));
+}
+.card-resume-head { display: flex; flex-direction: column; gap: var(--space-1); flex-shrink: 0; min-width: 0; }
+.card-resume-title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.card-resume-title > span:not(.stopped-card-skip) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-resume-meta,
+.card-resume-path { font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.card-resume-note { margin: 0; font-size: var(--fs-sm); color: var(--text); }
+.card-resume-body {
+  flex: 1 1 auto;
+  min-height: 8rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.card-resume-older { display: block; margin: 0 auto var(--space-2); }
+.card-resume-tools { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--muted-2); }
+.card-resume-line--user { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.card-resume-log { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-xs); }
+.card-resume-status { margin: 0; flex-shrink: 0; font-size: var(--fs-sm); color: var(--warn); }
+.card-resume-status[hidden] { display: none; }
+.card-resume-actions { flex-shrink: 0; }
+@media (max-width: 720px) {
+  .card-resume-overlay { padding: var(--space-2); }
+  .card-resume-panel {
+    width: calc(100vw - var(--space-4));
+    max-width: calc(100vw - var(--space-4));
+    height: calc(100dvh - var(--space-4));
+    max-height: calc(100dvh - var(--space-4));
+  }
+}
+
+/* ---- 履歴の終わり方の札 ---- */
+.history-end-kind--error { color: var(--danger); }

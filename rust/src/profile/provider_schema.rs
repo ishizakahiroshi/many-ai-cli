@@ -68,6 +68,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 kind: "bool",
             },
             Field {
+                name: "unattended_board_runs",
+                kind: "bool",
+            },
+            Field {
                 name: "slash_commands",
                 kind: "*SlashCommandsDefinition",
             },
@@ -755,6 +759,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
             Field {
                 name: "config_dir_env",
                 kind: "string",
+            },
+            Field {
+                name: "resume_args",
+                kind: "[]string",
             },
         ],
     },

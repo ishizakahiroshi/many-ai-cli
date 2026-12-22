@@ -71,6 +71,8 @@ use std::{
 };
 
 pub const FILE_NAME: &str = "board.json";
+/// The settings of board runs (`BoardRunsConfig`), apart from board.json.
+pub const RUNS_FILE_NAME: &str = "board-runs.json";
 const TITLE_MAX: usize = 200;
 const TEXT_MAX: usize = 2000;
 const PROJECT_MAX: usize = 80;
@@ -116,6 +118,72 @@ struct FileConfig {
     /// nothing by itself; it keeps this section readable (see `LocalTaker`).
     #[serde(default)]
     local_taker: Option<LocalTaker>,
+}
+
+/// `board-runs.json`, next to board.json: work the board's owner handed to
+/// one assignee, which that assignee's picker (Many Iris) took and asks this
+/// Hub to open as a conversation (many-iris #46: the picker takes the work,
+/// many-ai-cli runs it). A file of its own, not a section of board.json: a Hub
+/// that opens board work needs no board.json, so it writes nothing to the
+/// board (the picker reports), holds no writer key of its own, and a Hub that
+/// predates this file keeps reading its board.json. Absent = the routes stay
+/// closed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardRunsConfig {
+    pub schema_version: u32,
+    /// The board's MCP address, under the rules of board.json's `url`.
+    pub url: String,
+    /// The assignee on the board whose picker takes the work.
+    pub assignee: String,
+    /// That picker's writer key: the credential the picker shows this Hub, and
+    /// the key this Hub reads the board with (it never writes with it).
+    pub picker_key_file: PathBuf,
+    /// Where each card's folder (a git worktree of the project's repository)
+    /// is made.
+    pub work_root: PathBuf,
+    /// The AI a card's conversation opens with: an ACP provider the person
+    /// marked `unattended_board_runs` on the dashboard.
+    pub provider: String,
+    /// The revision a card's worktree starts at; the repository's HEAD when absent.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// The projects whose cards may open, each with its repository.
+    pub repos: Vec<RunsRepo>,
+}
+
+/// A project of `board-runs.json` and the repository its cards are made from.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunsRepo {
+    pub project: String,
+    pub path: PathBuf,
+}
+
+/// The board-run settings, read fresh from `board-runs.json`, with each
+/// project and its repository.
+#[derive(Clone, Debug)]
+pub struct BoardRunsSettings {
+    pub runs: BoardRunsConfig,
+    pub projects: Vec<(String, PathBuf)>,
+}
+
+/// What the board says about work a picker asks this Hub to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The assignee took this request of this item: the request's title (the
+    /// item's when the request has none) and the item's reference.
+    Yes {
+        title: String,
+        source_ref: Option<String>,
+    },
+    /// Not among the assignee's taken work: another request, not taken yet,
+    /// or handed to someone else.
+    No,
+    /// The board's owner stopped everything.
+    Paused,
+    /// The board could not be asked, or refused the key.
+    Unreached,
 }
 
 /// `local_taker` in board.json. The Hub no longer takes work by itself (the
@@ -503,7 +571,35 @@ fn load(file: &Path) -> Result<Option<FileConfig>, &'static str> {
     Ok(Some(config))
 }
 
-fn read_key(path: &Path) -> Option<String> {
+/// Reads and checks `board-runs.json`. `Ok(None)` means switched off (no file).
+fn load_runs(file: &Path) -> Result<Option<BoardRunsConfig>, &'static str> {
+    let raw = match std::fs::read_to_string(file) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("board-runs.json is unreadable; board runs stay closed"),
+    };
+    let config: BoardRunsConfig = serde_json::from_str(&raw)
+        .map_err(|_| "board-runs.json is invalid; board runs stay closed")?;
+    let valid = config.schema_version == 1
+        && url_allowed(&config.url)
+        && id_ok(&config.assignee)
+        && config.picker_key_file.is_absolute()
+        && config.work_root.is_absolute()
+        && !config.provider.trim().is_empty()
+        && !config.repos.is_empty()
+        && config
+            .repos
+            .iter()
+            .all(|repo| project_ok(&repo.project) && repo.path.is_absolute());
+    if !valid {
+        return Err(
+            "board-runs.json needs schema_version 1, an allowed url, an assignee, absolute picker_key_file and work_root, a provider, and repos with a project and an absolute path; board runs stay closed",
+        );
+    }
+    Ok(Some(config))
+}
+
+pub(crate) fn read_key(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > 1024 {
         return None;
@@ -994,6 +1090,8 @@ pub struct BoardSync {
     queue: Mutex<VecDeque<Job>>,
     running: AtomicBool,
     warned: Mutex<Option<&'static str>>,
+    /// The last problem said about `board-runs.json`, said once until it changes.
+    runs_warned: Mutex<Option<&'static str>>,
     /// Start requests for handed-over work, by the request id of the start.
     claims: Mutex<HashMap<String, Claim>>,
     /// `HEARTBEAT_EVERY` (tests shorten it).
@@ -1048,9 +1146,98 @@ impl BoardSync {
             queue: Mutex::default(),
             running: AtomicBool::new(false),
             warned: Mutex::new(None),
+            runs_warned: Mutex::new(None),
             claims: Mutex::default(),
             heartbeat_every: Mutex::new(HEARTBEAT_EVERY),
         }))
+    }
+
+    /// The board-run settings, read fresh from `board-runs.json`. `None` when
+    /// board sync is off (a trial runtime), or the file is absent or unusable
+    /// (said once in the log). board.json is not read.
+    pub fn board_runs(&self) -> Option<BoardRunsSettings> {
+        if !self.enabled {
+            return None;
+        }
+        match load_runs(&self.root().join(RUNS_FILE_NAME)) {
+            Ok(Some(runs)) => {
+                *lock(&self.runs_warned) = None;
+                let projects = runs
+                    .repos
+                    .iter()
+                    .map(|repo| (repo.project.clone(), repo.path.clone()))
+                    .collect();
+                Some(BoardRunsSettings { runs, projects })
+            }
+            Ok(None) => None,
+            Err(message) => {
+                let mut last = lock(&self.runs_warned);
+                if *last != Some(message) {
+                    *last = Some(message);
+                    (self.warning)("board runs", message);
+                }
+                None
+            }
+        }
+    }
+
+    /// Asks the board, with the picker's key, whether the assignee took
+    /// `request_id` of `item_id` in `project` (`board_my_work` lists only the
+    /// key's own work). Read only: nothing is written to the board.
+    pub async fn taken_by_picker(
+        &self,
+        settings: &BoardRunsSettings,
+        project: &str,
+        item_id: &str,
+        request_id: &str,
+    ) -> Taken {
+        if !project_ok(project) || !id_ok(item_id) || !id_ok(request_id) {
+            return Taken::No;
+        }
+        let target = Target {
+            url: settings.runs.url.clone(),
+            key_file: settings.runs.picker_key_file.clone(),
+            project: project.to_owned(),
+            item_id: String::new(),
+            fence: None,
+        };
+        let args = serde_json::json!({"project": project});
+        let Ok(reply) = self.request(&target, "board_my_work", args).await else {
+            return Taken::Unreached;
+        };
+        if reply.get("paused").and_then(|v| v.as_bool()) == Some(true) {
+            return Taken::Paused;
+        }
+        let Some(items) = reply.get("items").and_then(|v| v.as_array()) else {
+            return Taken::Unreached;
+        };
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        for item in items {
+            let handoff = &item["handoff"];
+            if item["item_id"] == item_id
+                && item["project"] == project
+                && handoff["state"] == "accepted"
+                && handoff["request_id"] == request_id
+                && handoff["accepted_by"] == settings.runs.assignee.as_str()
+            {
+                let request_title = text(&handoff["title"]);
+                let title = if request_title.trim().is_empty() {
+                    text(&item["title"])
+                } else {
+                    request_title
+                };
+                // One line: it goes into the first prompt of the conversation.
+                let source_ref = item["source_ref"]
+                    .as_str()
+                    .map(clean_line)
+                    .filter(|reference| !reference.is_empty() && reference.len() <= REF_MAX);
+                return Taken::Yes {
+                    title: truncate(&clean_line(&title), TITLE_MAX),
+                    source_ref,
+                };
+            }
+        }
+        Taken::No
     }
 
     /// The folder board.json is in (`~/.many-ai-cli`).

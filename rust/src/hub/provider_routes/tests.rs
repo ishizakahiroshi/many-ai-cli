@@ -411,6 +411,44 @@ fn builtin_first_edit_empty_revision_disable_and_stale_conflict() {
     assert_eq!(edit.status, 200);
     let history = store.history.current("claude").unwrap();
     assert!(history.payload.launch.is_none());
+
+    // Attempting to override a built-in's locked field is refused explicitly
+    // with 422 builtin_field_locked (and flagged by validate) instead of being
+    // silently saved and ignored (#6 / A1).
+    let mut locked_desired = desired.clone();
+    locked_desired.human_only = true;
+    let locked_val = response(
+        &request("POST", "/api/providers/validate", json!(locked_desired)),
+        &store,
+        &paths,
+    );
+    assert_eq!(locked_val.status, 200);
+    assert_eq!(value(&locked_val)["valid"], false);
+    assert!(
+        value(&locked_val)["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "builtin_field_locked" && d["field"] == "human_only")
+    );
+    let locked_patch = response(
+        &request(
+            "PATCH",
+            "/api/providers/claude",
+            json!({"expected_revision": history.revision, "definition": locked_desired}),
+        ),
+        &store,
+        &paths,
+    );
+    assert_eq!(locked_patch.status, 422);
+    assert_eq!(value(&locked_patch)["error"], "builtin_field_locked");
+    assert!(
+        value(&locked_patch)["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "human_only")
+    );
     let mut delete = request("DELETE", "/api/providers/claude", json!(null));
     assert_eq!(response(&delete, &store, &paths).status, 400);
     delete.query = "expected_revision=".into();

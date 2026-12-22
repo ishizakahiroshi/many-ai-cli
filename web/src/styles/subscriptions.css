@@ -130,3 +130,39 @@
 /* 積んでいるあいだ出し続ける注意。行を詰めず、一覧の下で独立して読めるようにする。 */
 .subs-stacking-note { margin-top: 10px; line-height: 1.55; }
 .subs-stacking-note a { color: var(--accent); }
+
+/* プロファイルごとの機能・引き継ぎ状態（Browser / Skills / MCP / 設定同期）。
+   認証情報は扱わず、読み取り専用の小さなピルで行の 2 段目に並べる。 */
+.subs-caps {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding-top: 2px;
+}
+.subs-cap-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+.subs-cap-pill--ok {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--line));
+  background: var(--green-bg);
+  color: var(--green-text);
+}
+.subs-cap-pill--warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.subs-cap-pill--muted {
+  color: var(--muted);
+  opacity: 0.85;
+}

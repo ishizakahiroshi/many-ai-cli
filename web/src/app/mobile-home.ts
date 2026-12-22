@@ -11,6 +11,12 @@ import { sessionTitle } from './approval-queue-tab.js';
 import { openServerModal } from './server-modal.js';
 import { escapeHtml } from './util.js';
 import { getSessionAgentInfo } from './token-statusbar.js';
+// 止まった会話のカード（「最近の会話」）。PC のサイドバーと同じ写し・同じ前の画面を使う。
+import { SESSION_CARDS_CHANGED_EVENT } from './session-cards-model.js';
+import { buildStoppedCardsSection, isStoppedLiveState, sessionCardForLive } from './session-cards.js';
+import { openSessionCardView } from './session-card-view.js';
+import { LAUNCH_PRESETS_CHANGED_EVENT, cwdBasename, launchPresetSubtitle } from './spawn-prompt-memory.js';
+import { launchSpawnPreset, readSavedLaunchPresets } from './spawn-panel.js'; // doxguard: allow panel
 
 const mobileMql = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
   ? window.matchMedia('(max-width: 720px)')
@@ -50,12 +56,28 @@ function mhSessionRowFromEvent(target: EventTarget | null, selector: string): HT
   return (el?.closest?.(selector) as HTMLElement | null) || null;
 }
 
+// Hub が動いている間に止まった × のカードで、続きから開けるカードがある物は、PC のカードと同じく
+// 押すと前の画面（［続ける］つき）を開く。AI はまだ立てない。
+function openStoppedLiveCard(id: number): boolean {
+  const s = sessions.get(id);
+  if (!s || !isStoppedLiveState(s.state)) return false;
+  const card = sessionCardForLive(id);
+  if (!card) return false;
+  openSessionCardView(card);
+  return true;
+}
+
 function activateDrawerSession(id: number): void {
+  if (openStoppedLiveCard(id)) {
+    (window as any).closeMobileSessionDrawer?.();
+    return;
+  }
   activateSession(id);
   (window as any).closeMobileSessionDrawer?.();
 }
 
 function activateHomeSession(id: number): void {
+  if (openStoppedLiveCard(id)) return;
   if (getSessionBucket(id) === 'pending') {
     (window as any).openMobileApprovalSheetForSession?.(id);
   } else {
@@ -418,6 +440,51 @@ function appendProjectGroup(parent: HTMLElement, name: string, ids: number[]): v
   parent.appendChild(section);
 }
 
+function ensureMobilePresetsSection(parent: HTMLElement, closeDrawer: boolean): void {
+  let section = parent.querySelector<HTMLElement>('.mh-presets-section');
+  const presets = readSavedLaunchPresets();
+  if (presets.length === 0) {
+    section?.remove();
+    return;
+  }
+  if (!section) {
+    section = document.createElement('section');
+    section.className = 'mh-section mh-presets-section';
+    const routinesBtn = parent.querySelector('[data-open-routines]');
+    if (routinesBtn && routinesBtn.parentElement === parent) {
+      routinesBtn.insertAdjacentElement('afterend', section);
+    } else {
+      parent.prepend(section);
+    }
+  }
+  section.innerHTML = '';
+  const heading = document.createElement('div');
+  heading.className = 'mh-presets-title';
+  heading.textContent = t('spawn_presets_quick_title');
+  section.appendChild(heading);
+
+  const strip = document.createElement('div');
+  strip.className = 'mh-presets-strip';
+  for (const preset of presets) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'ui-button ui-button--secondary ui-button--regular mh-preset-chip';
+    chip.title = launchPresetSubtitle(preset);
+    chip.innerHTML =
+      `<span class="mh-preset-icon" aria-hidden="true">${providerIconHtml(preset.provider, 16)}</span>` +
+      `<span class="mh-preset-text">` +
+      `<span class="mh-preset-name">${escapeHtml(preset.name)}</span>` +
+      `<span class="mh-preset-sub">${escapeHtml(cwdBasename(preset.cwd))}</span>` +
+      `</span>`;
+    chip.addEventListener('click', () => {
+      if (closeDrawer) (window as any).closeMobileSessionDrawer?.();
+      void launchSpawnPreset(preset);
+    });
+    strip.appendChild(chip);
+  }
+  section.appendChild(strip);
+}
+
 export function renderMobileHome() {
   if (!isMobileViewport()) return;
   const container = document.getElementById('mobile-home');
@@ -431,6 +498,7 @@ export function renderMobileHome() {
     routines.setAttribute('data-open-routines', ''); container.prepend(routines);
   }
   routines.textContent = t('routines_title');
+  ensureMobilePresetsSection(container, false);
   ensureSearchInput(container, 'mobile-home-search', mobileHomeSearch, (value) => {
     mobileHomeSearch = value;
     renderMobileHomeResults();
@@ -455,6 +523,9 @@ function renderMobileHomeResults(): void {
   const pendingCount = filteredOrderedIds(mobileHomeSearch).filter(id => getSessionBucket(id) === 'pending').length;
 
   if (sessions.size === 0) {
+    // 動いている物が無くても、止まった会話のカードは残る（Hub を閉じた・落ちたあと）。
+    const stopped = stoppedCardsSection();
+    if (stopped) { results.appendChild(stopped); return; }
     const empty = document.createElement('div');
     empty.className = 'mh-empty';
     empty.textContent = t('no_sessions');
@@ -485,6 +556,19 @@ function renderMobileHomeResults(): void {
     }
     groups.forEach((ids, name) => appendProjectGroup(results, name, ids));
   }
+  const stopped = stoppedCardsSection();
+  if (stopped) results.appendChild(stopped);
+}
+
+/** スマホの「最近の会話」。止まったカードが無ければ null。 */
+function stoppedCardsSection(): HTMLElement | null {
+  return buildStoppedCardsSection({
+    variant: 'mobile',
+    onOpen: (card, origin) => {
+      (window as any).closeMobileSessionDrawer?.();
+      openSessionCardView(card, origin);
+    },
+  });
 }
 
 export function updateMobileHomeCard(id: number) {
@@ -565,6 +649,7 @@ function renderMobileDrawerResults(): void {
     document.getElementById('new-session-btn')?.click();
   });
   spawnTop.appendChild(spawn);
+  ensureMobilePresetsSection(spawnTop, true);
   body.appendChild(spawnTop);
 
   const viewSection = buildViewSwitchSection();
@@ -592,6 +677,12 @@ function renderMobileDrawerResults(): void {
     for (const id of sessionIds) list.appendChild(buildDrawerSessionEntry(id));
   }
   body.appendChild(list);
+
+  const stopped = stoppedCardsSection();
+  if (stopped) {
+    stopped.classList.add('mobile-drawer-section');
+    body.appendChild(stopped);
+  }
 
   const actions = document.createElement('section');
   actions.className = 'mobile-drawer-section mobile-drawer-actions';
@@ -648,6 +739,22 @@ window.addEventListener('approval-queue-updated', () => {
     renderMobileSessionDrawer();
   }
 });
+
+// 止まった会話のカードの写しが変わったら（取り直した・× で外した）描き直す。
+document.addEventListener(SESSION_CARDS_CHANGED_EVENT, () => {
+  if (!isMobileViewport()) return;
+  renderMobileHome();
+  if (document.body.classList.contains('mobile-drawer-open')) renderMobileSessionDrawer();
+});
+for (const evName of ['user-prefs-mirrored', LAUNCH_PRESETS_CHANGED_EVENT, 'i18n-ready']) {
+  document.addEventListener(evName, () => {
+    if (!isMobileViewport()) return;
+    renderMobileHome();
+    if (document.body.classList.contains('mobile-drawer-open')) {
+      renderMobileSessionDrawer();
+    }
+  });
+}
 
 window.renderMobileHome = renderMobileHome;
 window.updateMobileHomeCard = updateMobileHomeCard;

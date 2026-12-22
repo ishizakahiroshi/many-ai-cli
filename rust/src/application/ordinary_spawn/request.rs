@@ -1,6 +1,6 @@
 use super::*;
 use crate::proto::wire::{Field, GoWire, Schema};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -159,6 +159,53 @@ impl GoWire for OrdinarySpawnRequest {
             ],
         },
     ];
+}
+/// The settings of an ordinary start that starting the same conversation again
+/// needs (B6 of the session-card plan: the same permissions as before). Kept
+/// as JSON on the session's row (`sessions.launch_spec`); the names are those
+/// of [`OrdinarySpawnRequest`], with the values the start resolved (effort,
+/// execution mode, a permission preset's mode, sandbox and approval policy,
+/// delegation). No prompt, request id, hand-off, conductor, worktree or risk
+/// confirmation is kept. `subscription_profile_id` is the one asked for (it
+/// may be `auto`); the profile actually used is the row's `subscription_id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchSpec {
+    pub model: String,
+    pub model_selection_mode: String,
+    pub permission_mode: String,
+    pub sandbox: String,
+    pub ask_for_approval: String,
+    pub effort: String,
+    pub execution_mode: String,
+    pub permission_preset: String,
+    pub subscription_profile_id: String,
+    pub label: String,
+    pub utf8_session: bool,
+    pub route: String,
+    pub delegation: bool,
+}
+impl LaunchSpec {
+    pub(super) fn of(body: &OrdinarySpawnRequest, delegation: bool) -> Self {
+        Self {
+            model: body.model.clone(),
+            model_selection_mode: body.model_selection_mode.clone(),
+            permission_mode: body.permission_mode.clone(),
+            sandbox: body.sandbox.clone(),
+            ask_for_approval: body.ask_for_approval.clone(),
+            effort: body.effort.clone(),
+            execution_mode: body.execution_mode.clone(),
+            permission_preset: body.permission_preset.clone(),
+            subscription_profile_id: body.subscription_profile_id.trim().to_owned(),
+            label: crate::storage::mask_secrets(&body.label),
+            utf8_session: body.utf8_session,
+            route: body.route.clone(),
+            delegation,
+        }
+    }
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("launch settings are plain JSON")
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

@@ -287,6 +287,7 @@ const COVERED: &[(&str, Group)] = &[
     ("launch.allowed_env[]", Group::Env),
     ("launch.config_dir_env", Group::Env),
     ("launch.headless.args[]", Group::Args),
+    ("launch.resume_args[]", Group::Args),
     ("models.list.args[]", Group::Args),
     ("models.list.refresh_args[]", Group::Args),
     ("update.executable", Group::Command),
@@ -710,6 +711,9 @@ pub fn summarize_add(def: &Definition) -> Result<Value, String> {
         "command": def.launch.as_ref().map(|l| l.executable.as_str()).unwrap_or(""),
         "fields": out,
         "human_only": def.human_only,
+        // Shown as a warning of its own: approving lets the Hub open this AI
+        // for board work with no person at the screen.
+        "unattended_board_runs": def.unattended_board_runs,
         "dangerous": any_danger,
     }))
 }
@@ -721,6 +725,7 @@ fn summarize_remove(id: &str, display_name: &str, command: &str) -> Value {
         "command": command,
         "fields": [],
         "human_only": false,
+        "unattended_board_runs": false,
         "dangerous": false,
     })
 }
