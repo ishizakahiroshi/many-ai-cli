@@ -8,6 +8,7 @@ import {
   providerLongLabel,
 } from '../src/app/provider-declarations';
 import { BUILTIN_DECLARATIONS_SEED } from '../src/app/provider-declarations-seed';
+import { liveOrder, waitingSessions } from '../src/app/agent-session-model';
 import { orchestrationCliOptions } from '../src/app/orchestration-roles';
 import { registeredChildProviderChoices } from '../src/app/spawn-confirm-store';
 import {
@@ -250,6 +251,11 @@ describe('the Agent sessions screen opened from the list', () => {
       diffLines: () => [],
       emptyState: () => ({ items: [], pending: [], phase: 'idle', lastSeq: 0 }),
       permissionAnswer: () => ({}),
+      liveOrder,
+      waitingSessions,
+      // 許可を待つ会話の数の数え直し（30 秒ごと）は、この試験では進めない。
+      setInterval: () => 0,
+      queueMicrotask,
     };
     const ui = runModule(code, window, names, ['openAgentSessions']);
     const form = () => window.document.querySelector('#agent-session-dialog form.agent-session-start') as HTMLFormElement;
@@ -266,8 +272,11 @@ describe('the Agent sessions screen opened from the list', () => {
     expect(Array.from(select.options).map((option) => option.value)).toEqual(['synthetic-acp-a', 'synthetic-acp-b']);
     expect(select.value).toBe('synthetic-acp-b');
     expect((f.form().querySelector('input[name="cwd"]') as HTMLInputElement).value).toBe('/repos/example');
-    // 一覧の読み込みだけ。開始（POST）も、端末の起動も無い。
-    expect(f.requests).toEqual([{ path: '/api/acp/sessions', method: 'GET' }]);
+    // 一覧の読み込みと、許可を待つ会話の数の読み込みだけ。開始（POST）も、端末の起動も無い。
+    expect(f.requests).toEqual([
+      { path: '/api/acp/sessions', method: 'GET' },
+      { path: '/api/acp/sessions?saved=0', method: 'GET' },
+    ]);
     // 宣言が届き直して欄を作り直しても、選んだ AI のまま。
     f.listeners.forEach((listener) => listener());
     expect(select.value).toBe('synthetic-acp-b');

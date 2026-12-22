@@ -104,12 +104,12 @@ Hub は `key_file` を、「看板で任された仕事を始める」の一覧�
   "schema_version": 1,
   "url": "https://board.example.com/board/mcp",
   "assignee": "home-bot",
-  "picker_key_file": "/home/me/keys/board-home-bot.key",
-  "work_root": "/home/me/board-work",
+  "picker_key_file": "/srv/many-ai-cli/keys/board-home-bot.key",
+  "work_root": "/srv/many-ai-cli/board-work",
   "provider": "board-agent",
   "base": "origin/main",
   "repos": [
-    { "project": "my-app", "path": "/home/me/src/my-app" }
+    { "project": "my-app", "path": "/srv/many-ai-cli/src/my-app" }
   ]
 }
 ```

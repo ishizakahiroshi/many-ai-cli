@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { liveOrder, waitingSessions } from '../src/app/agent-session-model';
 import { uiButtonClass } from '../src/app/ui-components';
 import { domWindow, moduleBody, readSource, runModule, settle } from './dom-harness';
 
@@ -40,10 +41,15 @@ function fixture() {
     diffLines: () => [],
     emptyState: () => ({}),
     permissionAnswer: () => ({}),
+    liveOrder,
+    waitingSessions,
     Intl,
     Date,
     setTimeout,
     clearTimeout,
+    // 許可を待つ会話の数の数え直し（30 秒ごと）は、この試験では進めない。
+    setInterval: () => 0,
+    queueMicrotask,
   }, ['openAgentSessions']);
   const doc = window.document;
   const form = () => doc.querySelector('form.agent-session-start') as any;
