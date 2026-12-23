@@ -161,6 +161,16 @@ fn launch(launch: &LaunchDefinition) -> Vec<Diagnostic> {
     out.extend(args("launch.model_args", &launch.model_args, true));
     out.extend(args("launch.effort_args", &launch.effort_args, true));
     out.extend(resume_args(&launch.resume_args));
+    if !launch.resume_source.is_empty()
+        && crate::application::agent_history::ResumeSource::parse(&launch.resume_source).is_none()
+    {
+        out.push(diag(
+            "invalid_resume_source",
+            "error",
+            "launch.resume_source",
+            "launch.resume_source names a record layout the Hub does not know",
+        ));
+    }
     for (mode, values) in &launch.permission_args {
         let field = format!("launch.permission_args.{mode}");
         if !PERMISSION_ARG_MODES.contains(&mode.as_str()) {

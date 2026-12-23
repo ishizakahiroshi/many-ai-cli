@@ -764,6 +764,10 @@ pub const PROVIDER_SCHEMAS: &[Schema] = &[
                 name: "resume_args",
                 kind: "[]string",
             },
+            Field {
+                name: "resume_source",
+                kind: "string",
+            },
         ],
     },
     Schema {

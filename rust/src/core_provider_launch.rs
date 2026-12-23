@@ -127,6 +127,16 @@ pub struct LaunchDefinition {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub resume_args: Vec<String>,
+    /// How the Hub finds the id to put there when the CLI names none to the
+    /// Hub: the layout of the CLI's own conversation record
+    /// (`application::agent_history::ResumeSource`). Rust-only declarative
+    /// field.
+    #[serde(
+        rename = "resume_source",
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub resume_source: String,
 }
 
 /// The placeholder of `LaunchDefinition::resume_args`.

@@ -10,8 +10,8 @@
       "check": "rust/src/hub/tests.rs::current_route_ledger_matches_router probes every route-shaped string literal in rust/src against the router: a path the router answers must be listed here, and every row must still be answered, keep its owner file and keep its main binding in serve.rs."
     },
     "counts": {
-      "http_registrations": 171,
-      "http_source_bound": 171,
+      "http_registrations": 173,
+      "http_source_bound": 173,
       "http_source_binding_missing": 0,
       "dynamic_operation_rows": 45,
       "dynamic_source_bound": 45,
@@ -326,6 +326,13 @@
         "origin": "rust_only"
       },
       {
+        "path": "/api/session-cards/pin",
+        "rust_owner": "rust/src/hub/session_card_routes.rs",
+        "main_binding": "with_session_cards",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
         "path": "/api/session-cards/transcript",
         "rust_owner": "rust/src/hub/session_card_routes.rs",
         "main_binding": "with_session_cards",
@@ -593,6 +600,13 @@
       },
       {
         "path": "/api/session-card-limit",
+        "rust_owner": "rust/src/hub/settings.rs",
+        "main_binding": "with_settings_published",
+        "state": "source_implemented_bound_unaccepted",
+        "origin": "rust_only"
+      },
+      {
+        "path": "/api/save-conversation-lines",
         "rust_owner": "rust/src/hub/settings.rs",
         "main_binding": "with_settings_published",
         "state": "source_implemented_bound_unaccepted",

@@ -43,8 +43,6 @@ export interface SessionCard {
  * 付けても循環 import の TDZ に当たらないようにするため。
  */
 export const SESSION_CARDS_CHANGED_EVENT = 'many-session-cards-changed';
-/** 「最近の会話」の器を畳んだ印。collapsedGroups（state.ts）に入れて、ほかの器と同じく保存する。 */
-export const STOPPED_CARDS_COLLAPSE_KEY = 'session-cards:stopped';
 
 export const SESSION_CARD_LIMIT_CHOICES: readonly number[] = [10, 20, 30];
 export const SESSION_CARD_LIMIT_DEFAULT = 20;
@@ -165,8 +163,20 @@ export function sessionCardPrimary(card: Pick<SessionCard, 'resumable' | 'resume
   return 'summary';
 }
 
+/** どの会話か 1 本に決められないときに Hub が返す候補。利用者に選んでもらう。 */
+export interface ResumeCandidate { conversation_id: string; title: string; started_at: string }
+
+function parseCandidates(value: unknown): ResumeCandidate[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(item => {
+    const c = (item && typeof item === 'object') ? item as Record<string, unknown> : {};
+    return { conversation_id: str(c.conversation_id), title: str(c.title), started_at: str(c.started_at) };
+  }).filter(c => c.conversation_id);
+}
+
 /** POST /api/session-cards/resume の答えを、画面のすることに写す。 */
 export type ResumeResult =
+  | { kind: 'choose'; candidates: ResumeCandidate[] }
   | { kind: 'started' }
   | { kind: 'already_running'; sessionId: number }
   | { kind: 'starting' }
@@ -192,6 +202,10 @@ export function interpretResumeResponse(status: number, body: unknown): ResumeRe
     }
     if (kind === 'starting') return { kind: 'starting' };
     return { kind: 'started' };
+  }
+  if (reason === 'ambiguous_conversation' || error === 'ambiguous_conversation') {
+    const candidates = parseCandidates(b.candidates);
+    if (candidates.length) return { kind: 'choose', candidates };
   }
   if (error === 'risk_confirmation_required') return { kind: 'confirm' };
   if (error === 'resume_unavailable') return { kind: 'summary', reason: reason || 'no_conversation_id' };
@@ -233,6 +247,9 @@ const NO_REACTION: ResumeReaction = { close: false, activate: null, confirm: fal
  */
 export function resumeReaction(result: ResumeResult, isLive: (id: number) => boolean): ResumeReaction {
   switch (result.kind) {
+    case 'choose':
+      // 候補を出すのは画面（session-card-view.ts）。ここでは何もしない。
+      return { ...NO_REACTION };
     case 'started':
       return { ...NO_REACTION, close: true, awaitSpawn: true, messageKey: 'card_resume_started', refresh: true };
     case 'already_running':
@@ -297,4 +314,93 @@ export function transcriptLines(messages: unknown): TranscriptLine[] {
 /** 「要約で始める」でクリップボードへ写す文。履歴の「選択を新規 spawn へ」と同じ `[role] 本文` の並び。 */
 export function transcriptSummaryText(lines: TranscriptLine[]): string {
   return lines.filter(line => line.text).map(line => `[${line.role}] ${line.text}`).join('\n\n');
+}
+
+// ---- 最近の会話タブ（plan_recent-conversations-tab.md の C3） --------------------------
+// GET /api/session-cards?view=all の答え。閉じた会話も 1 会話 1 枚で返る。
+
+export const RECENT_DEFAULT_COUNT = 20;
+export const RECENT_MAX_COUNT = 10_000;
+export const RECENT_MAX_QUERY = 200;
+
+export interface RecentCard extends SessionCard {
+  /** 利用者が付けた名前か最初の依頼文（空のことがある）。 */
+  title: string;
+  /** 最後のやり取り 1 行。読めなければ空。 */
+  last_line: string;
+  pinned: boolean;
+  folder: string;
+  /** 並び順の時刻。 */
+  activity_at: string;
+}
+
+export interface RecentList {
+  total: number;
+  matched: number;
+  /** 記録をまだ読み終えていない数。0 より大きければ少し待って取り直す。 */
+  pending: number;
+  pinned: RecentCard[];
+  cards: RecentCard[];
+}
+
+function parseRecentCard(raw: unknown): RecentCard | null {
+  const card = parseSessionCard(raw);
+  if (!card) return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    ...card,
+    title: str(r.title),
+    last_line: str(r.last_line),
+    pinned: r.pinned === true,
+    folder: str(r.folder) || sessionCardFolderName(card.cwd),
+    activity_at: str(r.activity_at) || card.last_output_at || card.ended_at || card.started_at,
+  };
+}
+
+export function parseRecentResponse(data: unknown): RecentList {
+  const d = (data && typeof data === 'object') ? data as Record<string, unknown> : {};
+  const list = (value: unknown) => (Array.isArray(value) ? value : [])
+    .map(parseRecentCard).filter((card): card is RecentCard => card !== null);
+  const pinned = list(d.pinned);
+  const cards = list(d.cards);
+  const count = (value: unknown, fallback: number) => {
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+  };
+  const shown = pinned.length + cards.length;
+  const total = count(d.total, shown);
+  return { total, matched: count(d.matched, total), pending: count(d.pending, 0), pinned, cards };
+}
+
+/**
+ * 記録を読み終えていない会話があるときの、次の取り直しまでの時間。進まない回が続くほど
+ * 間を空け、20 回で止める（null）。
+ */
+export function recentRetryDelay(stalled: number): number | null {
+  if (stalled >= 20) return null;
+  return Math.min(1200 * 2 ** Math.max(0, stalled - 3), 30000);
+}
+
+/** 件数の欄の値。読めない値と 1 未満は既定（20）、上限を超えたら上限。 */
+export function normalizeRecentCount(value: unknown): number {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < 1) return RECENT_DEFAULT_COUNT;
+  return Math.min(n, RECENT_MAX_COUNT);
+}
+
+export function recentQueryPath(count: number, query: string): string {
+  const params = new URLSearchParams({ view: 'all', limit: String(normalizeRecentCount(count)) });
+  const q = Array.from(query.trim()).slice(0, RECENT_MAX_QUERY).join('');
+  if (q) params.set('q', q);
+  return `/api/session-cards?${params}`;
+}
+
+/** 前に居たタブの印。名前が絵文字で始まればその 1 文字、そうでなければ名前そのもの（CSS が切り詰める）。 */
+export function tabMark(name: string): string {
+  const trimmed = String(name || '').trim();
+  const Segmenter = (Intl as any).Segmenter;
+  const first: string = Segmenter
+    ? (new Segmenter().segment(trimmed)[Symbol.iterator]().next().value?.segment || '')
+    : (Array.from(trimmed)[0] || '');
+  return /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(first) ? first : trimmed;
 }

@@ -71,6 +71,7 @@ impl SessionStorage for SqliteSessionStorage {
             path,
             directory,
             fts,
+            keep_card_lines: AtomicBool::new(false),
             query_timeout: options.query_timeout,
             history: RwLock::new(()),
             generation: AtomicU64::new(0),
@@ -236,13 +237,9 @@ impl SessionStorage for SqliteSessionStorage {
         })
     }
     fn session_card_rows(&self, limit: i64) -> StorageResult<Vec<SessionCardRow>> {
-        // A headless run is known by the settings it started with; a row
-        // without readable settings is not one.
         let sql = format!(
             "{CARD_SELECT} WHERE se.ended_at IS NOT NULL AND COALESCE(se.state,'')<>'dismissed' AND COALESCE(se.card_dismissed,0)=0
-             AND COALESCE(se.parent_session_id,0)=0 AND COALESCE(se.role,'')='' AND COALESCE(se.auto,0)=0 AND COALESCE(se.orchestration_id,'')=''
-             AND COALESCE(se.provider,'') NOT IN ('','shell')
-             AND COALESCE(CASE WHEN json_valid(se.launch_spec) THEN json_extract(se.launch_spec,'$.execution_mode') END,'')<>'headless'
+             AND {OWN_SESSION}
              AND se.id NOT IN (SELECT resumed_from FROM sessions WHERE resumed_from IS NOT NULL)
              ORDER BY {ACTIVITY} DESC,se.id DESC LIMIT ?"
         );
@@ -250,6 +247,66 @@ impl SessionStorage for SqliteSessionStorage {
             c.prepare(&sql)?
                 .query_map([limit.clamp(1, 100)], scan_card)?
                 .collect()
+        })
+    }
+    fn session_conversation_rows(&self) -> StorageResult<Vec<SessionCardRow>> {
+        let sql = format!("{CARD_SELECT} WHERE {OWN_SESSION} ORDER BY {ACTIVITY} DESC,se.id DESC");
+        self.with_conn(StorageErrorKind::Query, |c| {
+            c.prepare(&sql)?.query_map([], scan_card)?.collect()
+        })
+    }
+    fn session_all_rows(&self) -> StorageResult<Vec<SessionCardRow>> {
+        self.with_conn(StorageErrorKind::Query, |c| {
+            c.prepare(CARD_SELECT)?.query_map([], scan_card)?.collect()
+        })
+    }
+    fn set_session_cards_pinned(
+        &self,
+        sessions: &[DbSessionId],
+        pinned: bool,
+    ) -> StorageResult<()> {
+        self.with_conn(StorageErrorKind::Write, |c| {
+            let tx = c.transaction()?;
+            for session in sessions {
+                tx.execute(
+                    "UPDATE sessions SET card_pinned=? WHERE id=?",
+                    params![pinned, session.0],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+    fn set_session_card_lines_kept(&self, kept: bool) -> StorageResult<()> {
+        self.with_conn(StorageErrorKind::Write, |c| {
+            // Under the connection lock, so no write of a line follows the
+            // removal.
+            self.inner.keep_card_lines.store(kept, Ordering::Release);
+            if kept {
+                return Ok(());
+            }
+            schema::purge_card_lines(c, Duration::from_secs(60))
+        })
+    }
+    fn update_session_card_digest(
+        &self,
+        session: DbSessionId,
+        digest: &SessionCardDigest,
+    ) -> StorageResult<()> {
+        self.with_conn(StorageErrorKind::Write, |c| {
+            if !self.inner.keep_card_lines.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            c.execute(
+                "UPDATE sessions SET card_digest_key=?,card_first_request=?,card_last_line=?,card_record=? WHERE id=?",
+                params![
+                    digest.key,
+                    text::mask_secrets(&digest.first_request),
+                    text::mask_secrets(&digest.last_line),
+                    digest.record,
+                    session.0
+                ],
+            )
+            .map(|_| ())
         })
     }
     fn session_card_row(&self, session: DbSessionId) -> StorageResult<Option<SessionCardRow>> {
@@ -313,7 +370,7 @@ impl SessionStorage for SqliteSessionStorage {
             let tx = c.transaction()?;
             if self.inner.fts { tx.execute("DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_id=?)",[id])?; }
             for table in ["messages","events","approvals","attachments"] { tx.execute(&format!("DELETE FROM {table} WHERE session_id=?"),[id])?; }
-            tx.execute("UPDATE sessions SET first_message=NULL,last_message=NULL,title=NULL,tags_json=NULL,summary=NULL,updated_at=? WHERE id=?",params![now(),id])?;
+            tx.execute("UPDATE sessions SET first_message=NULL,last_message=NULL,title=NULL,tags_json=NULL,summary=NULL,card_first_request='',card_last_line='',card_record='',card_digest_key='',updated_at=? WHERE id=?",params![now(),id])?;
             tx.commit()
         })
     }
@@ -737,8 +794,16 @@ const CARD_SELECT: &str = r#"SELECT
 			COALESCE(se.launch_spec, ''), se.resumed_from, COALESCE(se.log_path, ''),
 			(SELECT COUNT(*) FROM messages m WHERE m.session_id=se.id),
 			COALESCE(se.parent_session_id, 0), COALESCE(se.role, ''), COALESCE(se.auto, 0),
-			COALESCE(se.orchestration_id, ''), COALESCE(se.card_dismissed, 0)
+			COALESCE(se.orchestration_id, ''), COALESCE(se.card_dismissed, 0),
+			COALESCE(se.card_pinned, 0), COALESCE(se.card_digest_key, ''), COALESCE(se.card_first_request, ''),
+			COALESCE(se.card_last_line, ''), COALESCE(se.card_record, '')
 		FROM sessions se"#;
+/// Rows a person started themselves: no child, relay, conductor, auto-started,
+/// shell or headless one. A headless run is known by the settings it started
+/// with; a row without readable settings is not one.
+const OWN_SESSION: &str = "COALESCE(se.parent_session_id,0)=0 AND COALESCE(se.role,'')='' AND COALESCE(se.auto,0)=0 AND COALESCE(se.orchestration_id,'')=''
+             AND COALESCE(se.provider,'') NOT IN ('','shell')
+             AND COALESCE(CASE WHEN json_valid(se.launch_spec) THEN json_extract(se.launch_spec,'$.execution_mode') END,'')<>'headless'";
 fn scan_card(r: &Row<'_>) -> rusqlite::Result<SessionCardRow> {
     Ok(SessionCardRow {
         id: DbSessionId(r.get(0)?),
@@ -764,6 +829,13 @@ fn scan_card(r: &Row<'_>) -> rusqlite::Result<SessionCardRow> {
         auto: r.get::<_, i64>(20)? != 0,
         orchestration_id: OrchestrationId(r.get(21)?),
         card_dismissed: r.get::<_, i64>(22)? != 0,
+        card_pinned: r.get::<_, i64>(23)? != 0,
+        card_digest: SessionCardDigest {
+            key: r.get(24)?,
+            first_request: r.get(25)?,
+            last_line: r.get(26)?,
+            record: r.get(27)?,
+        },
     })
 }
 fn approvals(

@@ -364,3 +364,79 @@ export function settleSessionListStopped(state: SessionListTabState, sessions: S
   }
   return { counts, changed };
 }
+
+// ---- 会話ごとの「前に居たタブ」（最近の会話タブ） ----------------------------------
+// タブの構成はこのブラウザだけにあるので、会話の行の番号との対もここに持つ。
+// 動いているセッションは行の番号を知らないため、始めた時刻・AI・フォルダ（DB の行と同じ文字列）で
+// 控えておき、そのセッションが行として返ってきたときに行の番号へ結ぶ。
+export const CONVERSATION_TABS_KEY = 'many-ai-cli-conversation-tabs-v1';
+const CONVERSATION_ROWS_LIMIT = 5000;
+const CONVERSATION_LIVE_LIMIT = 500;
+export interface ConversationTabs {
+  /** 行の番号 → タブ ID。 */
+  rows: Record<string, string>;
+  /** 始めた時刻|AI|フォルダ → タブ ID。空文字は「別のタブに同じ組があり決められない」。 */
+  live: Record<string, string>;
+}
+export interface ConversationRef { session_db_id: number; started_at: string; provider: string; cwd: string; }
+const conversationKey = (s: { started_at?: string; provider?: string; cwd?: string }) =>
+  s.started_at ? `${s.started_at}|${s.provider || ''}|${s.cwd || ''}` : '';
+function trimOldest(map: Record<string, string>, limit: number): void {
+  const keys = Object.keys(map);
+  for (const key of keys.slice(0, Math.max(0, keys.length - limit))) delete map[key];
+}
+export function loadConversationTabs(storage: StorageLike): ConversationTabs {
+  const out: ConversationTabs = { rows: {}, live: {} };
+  try {
+    const raw = record(JSON.parse(storage.getItem(CONVERSATION_TABS_KEY) || 'null'));
+    for (const part of ['rows', 'live'] as const) {
+      for (const [key, id] of Object.entries(record(raw[part]))) {
+        if (id === '' || validTabId(id)) out[part][key] = id as string;
+      }
+    }
+  } catch { /* 壊れていたら空から */ }
+  return out;
+}
+export function saveConversationTabs(storage: StorageLike, map: ConversationTabs): boolean {
+  trimOldest(map.rows, CONVERSATION_ROWS_LIMIT);
+  trimOldest(map.live, CONVERSATION_LIVE_LIMIT);
+  try { storage.setItem(CONVERSATION_TABS_KEY, JSON.stringify(map)); return true; }
+  catch { return false; }
+}
+/** 今動いている（一覧に居る）親セッションのタブを控える。変わったら true。 */
+export function noteConversationTabs(map: ConversationTabs, state: SessionListTabState, sessions: SessionSnapshot[]): boolean {
+  const owners = sessionListOwners(state, sessions);
+  const current = new Map<string, string>();
+  for (const session of sessions) {
+    const key = conversationKey(session);
+    const owner = owners.get(session.id);
+    if (!key || !owner || Number(session.parent_session_id || 0)) continue;
+    const seen = current.get(key);
+    current.set(key, seen === undefined || seen === owner ? owner : '');
+  }
+  let changed = false;
+  for (const [key, tab] of current) {
+    if (map.live[key] === tab) continue;
+    delete map.live[key];
+    map.live[key] = tab;
+    changed = true;
+  }
+  return changed;
+}
+/** 控えた分を行の番号へ結ぶ。変わったら true。 */
+export function bindConversationTabs(map: ConversationTabs, refs: ConversationRef[]): boolean {
+  let changed = false;
+  for (const ref of refs) {
+    const tab = map.live[conversationKey(ref)];
+    if (tab === undefined) continue;
+    const id = String(ref.session_db_id);
+    if (tab) { if (map.rows[id] !== tab) { map.rows[id] = tab; changed = true; } }
+    else if (own(map.rows, id)) { delete map.rows[id]; changed = true; }
+  }
+  return changed;
+}
+/** その会話が前に居たタブ。記録が無いか、タブが消えていれば null。 */
+export function conversationTab(map: ConversationTabs, state: SessionListTabState, sessionDbId: number): string | null {
+  const id = map.rows[String(sessionDbId)];
+  return state.tabs.some(tab => tab.id === id) ? id : null;
+}

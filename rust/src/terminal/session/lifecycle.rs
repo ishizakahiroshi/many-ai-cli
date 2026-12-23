@@ -478,7 +478,15 @@ impl SessionEngine {
                 codex_home: m.codex_home.clone(),
                 claude_dir: m.claude_dir.clone(),
                 grok_home: m.grok_home.clone(),
-                agent_session_id: m.agent_session_id.clone(),
+                // A CLI that names no conversation is read by the one this
+                // session continues.
+                agent_session_id: if m.agent_session_id.is_empty()
+                    && crate::application::agent_history::ResumeSource::of(&m.provider).is_some()
+                {
+                    launched_conversation.clone()
+                } else {
+                    m.agent_session_id.clone()
+                },
                 profile_env,
                 profile_dir,
                 ..Default::default()

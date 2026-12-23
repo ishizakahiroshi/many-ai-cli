@@ -327,6 +327,7 @@ const INERT: &[&str] = &[
     "display_name",
     "description",
     "launch.effort_levels[]",
+    "launch.resume_source",
     "launch.headless.format",
     "launch.headless.prompt_via",
     "models.items[].id",

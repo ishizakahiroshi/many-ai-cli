@@ -93,6 +93,46 @@ pub(super) fn read_messages(
         .unix_seconds()
         .saturating_mul(1000)
         .saturating_add(i64::from(started.subsec_nanos() / 1_000_000));
+    let connection = open(db)?;
+    read(&connection, &identity.cwd, at).map_err(io::Error::other)
+}
+
+/// The messages of the OpenCode session `id`, oldest first. `Ok(None)` when
+/// the store has no conversation tables or no such session.
+pub(super) fn read_session(
+    paths: &RuntimePaths,
+    db: &Path,
+    id: &str,
+) -> io::Result<Option<Vec<AgentChatMessage>>> {
+    if paths.is_trial() {
+        paths.relative_to_selected_root(db)?;
+    }
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let connection = open(db)?;
+    let Some(tables) = tables(&connection) else {
+        return Ok(None);
+    };
+    let exists: bool = connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE id = ?1)",
+                tables.session
+            ),
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if !exists {
+        return Ok(None);
+    }
+    messages(&connection, &tables, id)
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn open(db: &Path) -> io::Result<Connection> {
     let connection = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
     connection
@@ -101,7 +141,16 @@ pub(super) fn read_messages(
     connection
         .execute_batch("PRAGMA query_only=ON")
         .map_err(io::Error::other)?;
-    read(&connection, &identity.cwd, at).map_err(io::Error::other)
+    Ok(connection)
+}
+
+fn tables(connection: &Connection) -> Option<Tables> {
+    let all = |t: &Tables| {
+        [t.session, t.message, t.part]
+            .iter()
+            .all(|name| has_table(connection, name).unwrap_or(false))
+    };
+    [V2, V1].into_iter().find(all)
 }
 
 fn read(
@@ -109,17 +158,7 @@ fn read(
     cwd: &str,
     at: i64,
 ) -> rusqlite::Result<Option<Vec<AgentChatMessage>>> {
-    let tables = if [V2.session, V2.message, V2.part]
-        .iter()
-        .all(|name| has_table(connection, name).unwrap_or(false))
-    {
-        V2
-    } else if [V1.session, V1.message, V1.part]
-        .iter()
-        .all(|name| has_table(connection, name).unwrap_or(false))
-    {
-        V1
-    } else {
+    let Some(tables) = tables(connection) else {
         return Ok(None);
     };
     let Some(session) = bind(connection, &tables, cwd, at)? else {

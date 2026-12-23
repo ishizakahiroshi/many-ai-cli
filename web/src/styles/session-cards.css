@@ -4,18 +4,36 @@
    この画面だけの意味（確認スキップの札・終わり方の札）だけを持つ（docs/ui-components.md）。
    止まった物には状態の記号を付けない（動いている物にだけ印を付ける）。 */
 
-/* ---- サイドバー「最近の会話」 ---- */
-/* .project-group-header（styles.css の本体。@import より後に読まれる）の cursor: grab に勝つよう 2 段で書く。
-   この器は並べ替えない（掴めない）。 */
-.project-group-header.stopped-cards-header { cursor: pointer; }
-.stopped-cards-count { font-size: var(--fs-xs); color: var(--muted-2); }
-.stopped-card .card-title-row { align-items: center; gap: var(--space-1); }
-.stopped-card .card-provider-model { flex-shrink: 0; display: inline-flex; align-items: center; }
-.stopped-card .card-meta-row { display: flex; align-items: center; min-width: 0; }
-.stopped-card .card-meta-content { display: flex; align-items: center; gap: var(--space-1); min-width: 0; overflow: hidden; }
-.stopped-card-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); }
-#sessions.density-compact .stopped-card .card-meta-row { display: none; }
-#sessions.density-compact .stopped-card .card-title-row { height: var(--ui-control-compact); }
+/* ---- 最近の会話タブ（🕘） ----
+   plan_recent-conversations-tab.md の C3。PC のサイドバーだけ。スマホ幅では 🕘 を出さない。 */
+#recent-conversations { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
+#recent-conversations[hidden] { display: none; }
+#session-list.recent-open > #sessions { display: none; }
+.session-list-recent { justify-content: center; min-width: 32px; }
+.recent-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); padding: 2px 2px var(--space-2); }
+.recent-count-label { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); color: var(--muted); }
+.recent-count.ui-input { width: 4.5rem; }
+.recent-search.ui-input { display: block; width: 100%; box-sizing: border-box; }
+.recent-hint, .recent-section { font-size: var(--fs-xs); color: var(--muted); padding: var(--space-1) 2px; margin: 0; }
+.card.recent-card { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+.recent-card.recent-card--dragging { opacity: .45; }
+.recent-card-icon { flex: none; display: inline-flex; }
+.recent-card-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.recent-card-title, .recent-card-last, .recent-card-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.recent-card-meta { display: flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--fs-xs); color: var(--muted); }
+.recent-card-last { font-size: var(--fs-xs); color: var(--muted); }
+.recent-card-from { flex: none; max-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
+.recent-card-pin { flex: none; opacity: .25; }
+.recent-card:hover .recent-card-pin, .recent-card:focus-within .recent-card-pin { opacity: .6; }
+.recent-card-pin[aria-pressed="true"], .recent-card:hover .recent-card-pin[aria-pressed="true"] { opacity: 1; }
+.recent-more { display: block; margin: var(--space-1) auto; }
+#session-list-tabs.recent-drop-ready .session-list-tab { outline: 1px dashed var(--accent); outline-offset: -2px; }
+.card-resume-choose-panel { display: flex; flex-direction: column; gap: var(--space-2); }
+.card-resume-choices { display: flex; flex-direction: column; gap: var(--space-1); max-height: 45vh; overflow-y: auto; }
+@media (max-width: 720px) {
+  #session-list-recent, #recent-conversations { display: none; }
+  #session-list.recent-open > #sessions { display: block; }
+}
 
 /* 確認スキップ（承認の確認を飛ばす設定で立てた物）の札。全許可のチップと同じ警告色。 */
 .stopped-card-skip {

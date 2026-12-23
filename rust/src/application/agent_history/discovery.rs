@@ -65,7 +65,7 @@ pub(super) fn home(value: &str, home: &str, suffix: &str) -> Option<PathBuf> {
         None
     }
 }
-pub(super) fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     let clean = |v: &str| {
         crate::files::scope::clean(Path::new(
             &v.replace('/', if cfg!(windows) { "\\" } else { "/" }),

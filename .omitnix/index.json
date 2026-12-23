@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "c18a28ef764cc24a4c455c62882ce3b016489e44",
-    "dirty": true,
+    "commit": "c4fcf4f2e57c81c827fb3ccd4cf29008677b72d3",
+    "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
     "adapters": [
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2219,
-    "analyzed": 1751,
-    "unresolved": 18,
+    "discovered": 2261,
+    "analyzed": 1788,
+    "unresolved": 20,
     "unknown": 0,
-    "unclaimed": 450,
+    "unclaimed": 453,
     "skipped_by_config": 0
   },
   "files": [
@@ -247,14 +247,6 @@
       "fields": {},
       "unresolved": [],
       "reason": "no adapter claims '.json'"
-    },
-    {
-      "path": ".github/workflows/backport-to-develop.yml",
-      "adapter": null,
-      "status": "unclaimed",
-      "fields": {},
-      "unresolved": [],
-      "reason": "no adapter claims '.yml'"
     },
     {
       "path": ".github/workflows/doxguard.yml",
@@ -1415,6 +1407,14 @@
     },
     {
       "path": "docs/samples/antigravity-terminal-sample.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": "docs/samples/board-agent-acp-sample.json",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -21350,6 +21350,14 @@
       "reason": "no adapter claims '.json'"
     },
     {
+      "path": "rust/.cargo/config.toml",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.toml'"
+    },
+    {
       "path": "rust/.gitignore",
       "adapter": null,
       "status": "unclaimed",
@@ -21432,6 +21440,14 @@
     },
     {
       "path": "rust/assets/provider/declarations.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": "rust/assets/provider/executable-declarations.json",
       "adapter": null,
       "status": "unclaimed",
       "fields": {},
@@ -22430,6 +22446,35 @@
       ]
     },
     {
+      "path": "rust/src/application/agent_history/digest.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The two lines a conversation card shows, taken from the AI CLI's own"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/application/agent_history/discovery.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -22554,6 +22599,10 @@
       "unresolved": [
         {
           "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT EXISTS(SELECT 1 FROM omitnix_placeholder WHERE id = ?1)"
+        },
+        {
+          "code": "sql_unreadable",
           "detail": "sqlglot could not read: SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND nam..."
         },
         {
@@ -22602,6 +22651,52 @@
         }
       },
       "unresolved": []
+    },
+    {
+      "path": "rust/src/application/agent_history/stores.rs",
+      "adapter": "rust",
+      "status": "unresolved",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Conversation records of AI CLIs that name no conversation to the Hub"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT conversation_id, COALESCE(title,''), COALESCE(workspace_uris,''..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT id, directory, COALESCE(title,''), time_created, time_updated \\..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT s.id, COALESCE(s.cwd,''), COALESCE(s.summary,''), COALESCE(s.cr..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: SELECT COALESCE(user_message,''), COALESCE(assistant_response,''), \\ C..."
+        }
+      ]
     },
     {
       "path": "rust/src/application/agent_history/tests.rs",
@@ -22786,6 +22881,64 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/board_runs.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Work the board's owner handed to one assignee, which that assignee's picker"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/board_runs/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Board-run tests: a synthetic board that answers `board_my_work`, a real Git"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/application/board_sync.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -22851,6 +23004,64 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/chrome_profile.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Compare the Chrome registration with a profile. Never execute the host or"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/cli_compatibility.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Non-interactive, zero-cost AI CLI update compatibility self-check (A3)."
         },
         "authentication": {
           "state": "not_configured"
@@ -25486,6 +25697,93 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/application/ordinary_spawn/chrome.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/ordinary_spawn/conversations.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The recent conversations: every conversation a person had, closed ones"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/ordinary_spawn/conversations_tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The recent conversations, through the HTTP owner against a real (temporary)"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/application/ordinary_spawn/request.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -25513,6 +25811,128 @@
         }
       },
       "unresolved": []
+    },
+    {
+      "path": "rust/src/application/ordinary_spawn/resume.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Continuing a stopped session where it left off (the session cards: Hub"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/ordinary_spawn/resume_tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Session cards and ［続ける］ (see `resume`), driven through the HTTP owner in"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/ordinary_spawn/stores_tests.rs",
+      "adapter": "rust",
+      "status": "unresolved",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Continuing a session of an AI CLI that names no conversation to the Hub:"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "value",
+          "value": [
+            "turns"
+          ]
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": [
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO session VALUES(?1,NULL,?2,'synthetic title',?3,?3)"
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO message VALUES(?1,?2,?3,?4)"
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO part VALUES(?1,?2,?3,?4,?5)"
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO sessions VALUES(?1,?2,'synthetic title',?3,?3)"
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO turns VALUES(?1,0,?2,?3,?4)"
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO conversation_summaries VALUES(?1,'synthetic title',?2,'',0..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO conversation_summaries VALUES(?1,'synthetic child',?2,?3,1..."
+        },
+        {
+          "code": "sql_unreadable",
+          "detail": "sqlglot could not read: INSERT INTO turns VALUES(?1,1,'synthetic request 1','synthetic answer ..."
+        }
+      ]
     },
     {
       "path": "rust/src/application/ordinary_spawn/tests.rs",
@@ -28051,6 +28471,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/application/subscriptions/login_workspace.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "The working folder of the sign-in of an AI CLI the person added. Such a"
         },
         "authentication": {
           "state": "not_configured"
@@ -31147,6 +31596,64 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/hub/board_run_routes.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "`/api/board-runs`: work the board's owner handed to this Hub's assignee,"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/hub/board_run_routes/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Board-run route tests over the board-run fixture (a synthetic board, a real"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/hub/child_control.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -32892,6 +33399,35 @@
         "summary": {
           "state": "value",
           "value": "Hub adapters reuse the launcher store and its contained connection owner."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/hub/session_card_routes.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Session cards: the stopped sessions a person can see and continue after the"
         },
         "authentication": {
           "state": "not_configured"
@@ -35428,6 +35964,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/process/tailscale_serve.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Whether `tailscale serve` puts the Hub behind tailscaled's own HTTP(S)"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/process/test_temp.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -36159,7 +36724,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Read-only seed metadata and key-name drift. Never returns credential values."
+          "value": "Read-only seed metadata, profile capability inspection, and key-name drift."
         },
         "authentication": {
           "state": "not_configured"
@@ -38442,6 +39007,14 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/update/dashboard-updaters.list",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.list'"
+    },
+    {
       "path": "rust/src/update/job.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -39478,6 +40051,35 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/tests/approval_provider_fixtures.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Provider-by-provider approval prompt fixture matrix (B5)."
         },
         "authentication": {
           "state": "not_configured"
@@ -43109,6 +43711,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/tests/session_engine/session_resume_records.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "What a session's row keeps for opening it again after it stops (the AI"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/tests/session_engine/startup_registration.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -43244,7 +43875,8 @@
           "value": [
             "attachments",
             "events",
-            "messages"
+            "messages",
+            "sessions"
           ]
         },
         "writes": {
@@ -43599,6 +44231,36 @@
         "summary": {
           "state": "value",
           "value": "check-approval-rules-residue — many-ai-cli が利用者のリポジトリへ書き込む"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "scripts/check-approval-rules-residue.test.mjs",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "check-approval-rules-residue.mjs の試験。公開リポ（プロジェクトがリポジトリの直下）と、"
         },
         "authentication": {
           "state": "not_configured"
@@ -47577,6 +48239,36 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/host-actions.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "この PC のデスクトップで何かを開く操作（フォルダ・既定のアプリ・ターミナル・ファイルを選ぶ画面）が、"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/host-expose.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -47914,6 +48606,36 @@
         "summary": {
           "state": "value",
           "value": "longproc.ts: 「応答が長い」の重大度判定。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/markdown-sanitize.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Markdown のプレビュー（files-view.ts の renderMarkdown）が DOMPurify に渡す設定（DOM に触れない）。"
         },
         "authentication": {
           "state": "not_configured"
@@ -49829,6 +50551,96 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/session-card-view.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "session-card-view.ts — 止まった会話のカードの「前の画面」と［続ける］、「最近の会話」の 🕘 タブ。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/session-cards-model.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "session-cards-model.ts — 止まった会話のカード（Hub の /api/session-cards）を、画面が使う形に"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/session-cards.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "session-cards.ts — 止まった会話のカード（「最近の会話」）の置き場と、スマホの一覧への描き方。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/session-launch-declaration-fixtures.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -50849,6 +51661,36 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/spawn-provider-entries.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "spawn-provider-entries.ts — 「＋新しいセッション」の AI の一覧（spawn-panel.ts のドロップダウン）に"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/spawn-provider-options.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -51701,6 +52543,36 @@
       ]
     },
     {
+      "path": "web/src/app/visible-text.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "見えない文字を、見える形にして画面に出すための共通の部品（DOM に触れない）。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/voice-engine.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -52010,36 +52882,6 @@
         "summary": {
           "state": "value",
           "value": "index.ts — sink 登録の唯一の入口。"
-        },
-        "authentication": {
-          "state": "not_configured"
-        },
-        "authorization": {
-          "state": "not_configured"
-        },
-        "reads": {
-          "state": "none_observed",
-          "value": []
-        },
-        "writes": {
-          "state": "none_observed",
-          "value": []
-        },
-        "screen_to_api": {
-          "state": "none_observed",
-          "value": []
-        }
-      },
-      "unresolved": []
-    },
-    {
-      "path": "web/src/debug/marker-leak.ts",
-      "adapter": "tsjs",
-      "status": "analyzed",
-      "fields": {
-        "summary": {
-          "state": "value",
-          "value": "marker-leak.ts — 一時観測専用。完了マーカーが画面（端末）へ隠れずに出た瞬間の記録。"
         },
         "authentication": {
           "state": "not_configured"
@@ -52952,6 +53794,32 @@
       "unresolved": []
     },
     {
+      "path": "web/src/styles/session-cards.css",
+      "adapter": "css",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "out_of_scope"
+        },
+        "authentication": {
+          "state": "out_of_scope"
+        },
+        "authorization": {
+          "state": "out_of_scope"
+        },
+        "reads": {
+          "state": "out_of_scope"
+        },
+        "writes": {
+          "state": "out_of_scope"
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/styles/session-list-tabs.css",
       "adapter": "css",
       "status": "analyzed",
@@ -53495,6 +54363,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/agent-session-bypass-confirm.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/agent-session-source.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -53885,6 +54783,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/dom-harness.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "画面の部品を、本物の DOM（happy-dom）の中で動かすための共通の道具。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/files-edit-discard.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54065,6 +54993,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/host-actions.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/hub-proof.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54096,6 +55054,36 @@
     },
     {
       "path": "web/tests/input-icon-position.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/launch-presets.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -54215,7 +55203,7 @@
       "unresolved": []
     },
     {
-      "path": "web/tests/marker-leak.test.ts",
+      "path": "web/tests/markdown-sanitize-dom.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -54425,6 +55413,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/provider-confirm-dom.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/provider-confirm.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54582,6 +55600,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/recent-conversations.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "最近の会話タブ（plan_recent-conversations-tab.md の C3）の、画面の決まりを固定する。"
         },
         "authentication": {
           "state": "not_configured"
@@ -54815,6 +55863,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/saved-settings.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/server-modal-open.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54852,6 +55930,36 @@
         "summary": {
           "state": "none_observed",
           "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/session-cards-model.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の C3）の、画面の決まりを固定する。"
         },
         "authentication": {
           "state": "not_configured"
@@ -55265,6 +56373,36 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/spawn-confirm-dom.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/spawn-confirm-store.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -55386,6 +56524,36 @@
     },
     {
       "path": "web/tests/spawn-prompt-memory.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/spawn-provider-acp.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -55625,7 +56793,67 @@
       "unresolved": []
     },
     {
+      "path": "web/tests/visible-text.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/tests/voice-join.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/ws-proof.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {
@@ -55955,7 +57183,8 @@
         "rust/src/storage/mod.rs",
         "rust/src/storage/repository.rs",
         "rust/src/storage/schema.rs",
-        "rust/tests/native_windows_spawn.rs"
+        "rust/tests/native_windows_spawn.rs",
+        "rust/tests/storage_contracts.rs"
       ],
       "written_by": [
         "go/internal/sessionstore/store.go",
@@ -55970,7 +57199,8 @@
       "unresolved_in": [
         "go/internal/sessionstore/store.go",
         "rust/src/storage/history.rs",
-        "rust/src/storage/repository.rs"
+        "rust/src/storage/repository.rs",
+        "rust/tests/storage_contracts.rs"
       ]
     },
     {
@@ -55982,6 +57212,17 @@
       "in_schema_snapshot": false,
       "unresolved_in": [
         "rust/src/hub/iris_execution_journal.rs"
+      ]
+    },
+    {
+      "name": "turns",
+      "read_by": [],
+      "written_by": [
+        "rust/src/application/ordinary_spawn/stores_tests.rs"
+      ],
+      "in_schema_snapshot": false,
+      "unresolved_in": [
+        "rust/src/application/ordinary_spawn/stores_tests.rs"
       ]
     },
     {
@@ -56004,7 +57245,9 @@
       "go/internal/sessionstore/store.go",
       "rust/src/application/agent_history/declared.rs",
       "rust/src/application/agent_history/opencode_store.rs",
+      "rust/src/application/agent_history/stores.rs",
       "rust/src/application/agent_history/tests.rs",
+      "rust/src/application/ordinary_spawn/stores_tests.rs",
       "rust/src/hub/iris_execution_journal.rs",
       "rust/src/hub/iris_execution_owner.rs",
       "rust/src/hub/iris_execution_verification_store.rs",
@@ -56015,8 +57258,8 @@
       "rust/tests/iris_independent_verification.rs",
       "rust/tests/storage_contracts.rs"
     ],
-    "unresolved_count": 63,
+    "unresolved_count": 76,
     "unknown_count": 0,
-    "note": "63 statements in 13 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
+    "note": "76 statements in 15 files could not be read, so the table list may be incomplete: a table mentioned only there is missing from it entirely, and a table that is listed may be touched in more places than it names."
   }
 }

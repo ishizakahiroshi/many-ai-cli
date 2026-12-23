@@ -43,6 +43,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 			resumed_from INTEGER,
 			-- Rust only: taken off the session cards with ×; the history keeps it.
 			card_dismissed INTEGER NOT NULL DEFAULT 0,
+			-- Rust only: the recent-conversations list. card_pinned keeps a
+			-- conversation at the top; the card_* texts are one masked line each
+			-- of the AI CLI's record, kept so the list need not read it again
+			-- (card_digest_key says which state of the row they were read for).
+			card_pinned INTEGER NOT NULL DEFAULT 0,
+			card_digest_key TEXT NOT NULL DEFAULT '',
+			card_first_request TEXT NOT NULL DEFAULT '',
+			card_last_line TEXT NOT NULL DEFAULT '',
+			card_record TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL DEFAULT (datetime('now')),
 			updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);

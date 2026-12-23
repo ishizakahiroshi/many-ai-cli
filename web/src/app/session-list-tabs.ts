@@ -11,7 +11,8 @@ import { SESSION_LIST_TAB_DRAG, SESSION_LIST_CARD_DRAG, SESSION_LIST_GROUP_DRAG,
   noteSessionListStopped, clearSessionListStopped, isSessionListStoppedShown, settleSessionListStopped,
   rememberSessionListActive, sessionListTabSession, rememberSessionListView, restoreViewFor,
   pinSessionListScope, unpinSessionListScope, type SessionListTabScope,
-  type SessionListTabState } from './session-list-tab-state.js';
+  loadConversationTabs, saveConversationTabs, noteConversationTabs, bindConversationTabs, conversationTab,
+  type ConversationTabs, type ConversationRef, type SessionListTabState } from './session-list-tab-state.js';
 import { VALID_TAB_NAME_LIST, type TabName } from './project-view-memory.js';
 import { isSessionListTabsVertical } from './session-list-tab-layout.js';
 
@@ -97,6 +98,37 @@ function unseenStopped(): Set<string> {
 // A failed save only loses the marks on reload; the badges keep working in this window.
 function persistStopped(): void {
   try { saveSessionListStopped(localStorage, unseenStopped()); } catch { /* storage denied */ }
+}
+// 会話ごとの「前に居たタブ」（最近の会話タブが使う）。
+let conversations: ConversationTabs | null = null;
+function conversationTabs(): ConversationTabs {
+  if (!conversations) {
+    try { conversations = loadConversationTabs(localStorage); }
+    catch { conversations = { rows: {}, live: {} }; }
+  }
+  return conversations;
+}
+function persistConversationTabs(): void {
+  try { saveConversationTabs(localStorage, conversationTabs()); } catch { /* storage denied */ }
+}
+/** 行の一覧に対して、前に居たタブ（消えていれば null）とその名前を返す。 */
+export function sessionListTabsOfConversations(refs: ConversationRef[]): Map<number, { id: string; name: string } | null> {
+  if (bindConversationTabs(conversationTabs(), refs)) persistConversationTabs();
+  return new Map(refs.map(ref => {
+    const id = conversationTab(conversationTabs(), state(), ref.session_db_id);
+    const tab = state().tabs.find(item => item.id === id);
+    return [ref.session_db_id, tab ? { id: tab.id, name: tab.name } : null];
+  }));
+}
+export function sessionListTabName(id: string): string {
+  return state().tabs.find(tab => tab.id === id)?.name || '';
+}
+/** タブを選ぶだけ（そのタブの別の会話は開かない。続きのセッションは登録されてから開く）。 */
+export function showSessionListTab(id: string): void { select(id); }
+/** 利用者がタブの列を操作したとき（最近の会話の表示を閉じる合図）。 */
+export const SESSION_LIST_TAB_CHOSEN_EVENT = 'many-session-list-tab-chosen';
+function announceTabChosen(): void {
+  if (typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent(SESSION_LIST_TAB_CHOSEN_EVENT));
 }
 /** Called by ws-client for an observed running→standby turn end the user is not looking at. */
 export function noteSessionListTurnEnd(id: number): void {
@@ -203,6 +235,7 @@ function applySessionListView(viewName: TabName, record = false): void {
 }
 function select(id: string, focus = false, show = false): void {
   if (!state().tabs.some(tab => tab.id === id)) return;
+  if (show) announceTabChosen();
   // 行き先の記憶は、showSelected が activate 経由で今の表示を書き換える前に読む。
   // 手でタブを切り替えたとき（show=true）だけ戻す。記憶が無ければ今の表示のまま。
   const previousId = state().selectedId;
@@ -361,6 +394,7 @@ export function initializeSessionListTabs(options: Callbacks): void {
   document.getElementById('session-list-tab-add')?.addEventListener('click', () => {
     rememberScroll();
     const id = `tab-${Array.from(crypto.getRandomValues(new Uint32Array(4)), word => word.toString(16).padStart(8, '0')).join('')}`;
+    announceTabChosen();
     addSessionListTab(state(), nextSessionListTabName(state(), number => tx('session_list_tab_name', 'Tab {number}', { number })), id);
     restoreScroll = true; refresh(); persist(); focusSelected();
   });
@@ -452,6 +486,7 @@ export function renderSessionListTabs(): void {
   const parent = strip();
   if (!parent || !callbacks) return;
   if (reconcileSessionListTabs(state(), all())) persist();
+  if (noteConversationTabs(conversationTabs(), state(), all())) persistConversationTabs();
   const counts = sessionListWaitingCounts(state(), all(), callbacks.pending);
   const settled = settleSessionListStopped(state(), all(), unseenStopped(), callbacks.pending);
   if (settled.changed) persistStopped();

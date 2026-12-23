@@ -8,6 +8,9 @@
 .session-list-tab { display: inline-flex; position: relative; align-items: center; gap: 5px; flex: 0 0 auto; min-width: 52px; max-width: 160px; min-height: 34px; padding: 5px 9px; border: 1px solid transparent; border-bottom: 2px solid transparent; border-radius: var(--radius-md) var(--radius-md) 0 0; color: var(--muted); background: transparent; cursor: pointer; font: inherit; font-size: var(--fs-sm); touch-action: pan-x; }
 .session-list-tab:hover { background: var(--bg-elev); color: var(--text); }
 .session-list-tab[aria-selected="true"] { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+/* 🕘 は作業タブではない（tablist の外）。開いている間は作業タブの選択の色を消して 🕘 に付ける。 */
+.session-list-tab.session-list-recent[aria-pressed="true"] { border-bottom-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+#session-list.recent-open .session-list-tab[aria-selected="true"] { border-color: transparent; background: transparent; color: var(--muted); }
 .session-list-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Count badges overlay the tab's top-right corner instead of sitting in the row: adding/removing
    them used to change the tab width and push following tabs and the add button around. */
@@ -75,6 +78,7 @@ dialog.session-list-tab-dialog:not([open]) {
   #session-list.tabs-vertical > #session-list-tabs-storage { grid-column: cards; grid-row: 2; }
   #session-list.tabs-vertical > .aac-wheel-overlay:not([hidden]) { grid-column: cards; grid-row: 3; max-height: 45vh; }
   #session-list.tabs-vertical > #sessions { grid-column: cards; grid-row: 4; }
+  #session-list.tabs-vertical > #recent-conversations { grid-column: cards; grid-row: 4; }
   #session-list.tabs-vertical > .session-footer { grid-row: 5; }
   #session-list.tabs-vertical #session-list-tabs { flex-direction: column; flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
   #session-list.tabs-vertical .session-tab-position-control { margin-top: auto; }
@@ -89,6 +93,9 @@ dialog.session-list-tab-dialog:not([open]) {
   #session-list.tabs-vertical .session-list-tab.drop-before { box-shadow: inset 0 3px var(--accent); }
   #session-list.tabs-vertical .session-list-tab.drop-after { box-shadow: inset 0 -3px var(--accent); }
   #session-list.tabs-vertical #session-list-tab-add { flex: 0 0 24px; align-self: center; }
+  /* 縦の列は押しやすいように 1 つを高くする（34px → 56px）。 */
+  #session-list.tabs-vertical .session-list-tab { min-height: 56px; }
+  #session-list.tabs-vertical .session-list-recent { flex: 0 0 auto; margin-top: var(--space-2); min-height: 60px; border-top: 1px solid var(--line); }
 }
 @media (max-width: 720px) {
   body.mobile-drawer-open #new-session-bar { display: flex; order: -3; }

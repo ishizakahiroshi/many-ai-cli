@@ -515,7 +515,6 @@ function renderMobileHomeResults(): void {
 /** スマホの「最近の会話」。止まったカードが無ければ null。 */
 function stoppedCardsSection(): HTMLElement | null {
   return buildStoppedCardsSection({
-    variant: 'mobile',
     onOpen: (card, origin) => {
       (window as any).closeMobileSessionDrawer?.();
       openSessionCardView(card, origin);

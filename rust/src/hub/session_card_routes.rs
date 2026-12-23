@@ -8,8 +8,18 @@
 //! - `POST /api/session-cards/resume` `{"db_session_id", "risk_confirmed",
 //!   "client_request_id"}`: ［続ける］. Starts one AI, only from the signed-in
 //!   dashboard (this machine's, or a phone's through an allowed host).
+//!   An AI CLI that names no conversation to the Hub is looked up in its own
+//!   record; several possible ones are refused with `reason`
+//!   `ambiguous_conversation` and `candidates`, and the screen sends the chosen
+//!   `conversation_id`.
 //! - `POST /api/session-cards/dismiss` `{"db_session_id"}`: ×. Takes the row off
 //!   the cards for good; the history keeps it. Starts or stops nothing.
+//! - `GET /api/session-cards?view=all&limit=&q=`: the recent conversations,
+//!   closed ones included, one card each (see `ordinary_spawn::conversations`):
+//!   `limit` cards (20) newest first, the pinned ones apart from them, the
+//!   counts, and how many records are still being read.
+//! - `POST /api/session-cards/pin` `{"db_session_id", "pinned"}`: keeps a
+//!   conversation at the top, from the signed-in dashboard only.
 //! - `GET /api/session-cards/transcript?session_db_id=&limit=&cursor=`: the
 //!   earlier screen. The AI CLI's own conversation record, read and masked the
 //!   way `/api/agent-chat` reads a running session's (same reply shape), also
@@ -20,8 +30,8 @@ use crate::{
     application::{
         agent_history::AgentHistory,
         ordinary_spawn::{
-            OrdinarySpawnService,
-            resume::{ResumeError, ResumeOutcome, ResumeRequest},
+            OrdinarySpawnService, conversations,
+            resume::{self, ResumeError, ResumeOutcome, ResumeRequest},
         },
     },
     config::ConfigStore,
@@ -36,15 +46,16 @@ use std::sync::Arc;
 pub const LIST: &str = "/api/session-cards";
 pub const RESUME: &str = "/api/session-cards/resume";
 pub const DISMISS: &str = "/api/session-cards/dismiss";
+pub const PIN: &str = "/api/session-cards/pin";
 pub const TRANSCRIPT: &str = "/api/session-cards/transcript";
 
 pub fn is_route(path: &str) -> bool {
-    matches!(path, LIST | RESUME | DISMISS | TRANSCRIPT)
+    matches!(path, LIST | RESUME | DISMISS | PIN | TRANSCRIPT)
 }
 pub fn methods(path: &str) -> &'static [&'static str] {
     match path {
         LIST | TRANSCRIPT => &["GET"],
-        RESUME | DISMISS => &["POST"],
+        RESUME | DISMISS | PIN => &["POST"],
         _ => &[],
     }
 }
@@ -60,6 +71,13 @@ pub struct SessionCardHttp {
 #[serde(default, deny_unknown_fields)]
 struct DismissRequest {
     db_session_id: i64,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PinRequest {
+    db_session_id: i64,
+    pinned: bool,
 }
 
 fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Result<T, Response> {
@@ -94,7 +112,9 @@ impl SessionCardHttp {
         offset_seconds: i32,
     ) -> Response {
         match request.path.as_str() {
+            LIST if request.query("view") == "all" => self.conversations(request).await,
             LIST => self.list(),
+            PIN => self.pin(request, verified).await,
             RESUME => {
                 self.resume(request, verified, waiter, now, offset_seconds)
                     .await
@@ -149,9 +169,19 @@ fn read_transcript(
     };
     // A session the Hub still holds is read as it runs; a stopped one from
     // what its row keeps.
-    let result = match service.held_session(row.id) {
+    // A held session that has stopped with no conversation of its own is read
+    // as a stopped one, so the one it held is looked for.
+    let held = service.held_session(row.id).filter(|_| {
+        row.ended_at.is_empty()
+            || !row.agent_session_id.is_empty()
+            || crate::application::agent_history::ResumeSource::of(&row.provider).is_none()
+    });
+    let result = match held {
         Some(live) => history.chat(live, &limit, &cursor, &offset),
-        None => history.chat_for(&service.stopped_identity(&row), &limit, &cursor, &offset),
+        None => match service.recorded_identity(storage, history, &row) {
+            Some(identity) => history.chat_for(&identity, &limit, &cursor, &offset),
+            None => Ok(AgentHistory::unlocated()),
+        },
     };
     match result {
         Ok(value) => Response::json(200, &value),
@@ -159,6 +189,76 @@ fn read_transcript(
     }
 }
 impl SessionCardHttp {
+    async fn conversations(&self, request: &Request) -> Response {
+        let limit = match request.query("limit").as_str() {
+            "" => Some(conversations::DEFAULT_LIMIT),
+            raw => raw
+                .parse()
+                .ok()
+                .filter(|v| (1..=conversations::MAX_LIMIT).contains(v)),
+        };
+        let query = request.query("q");
+        let Some(limit) = limit else {
+            return Response::error(400, "bad_request", "invalid limit");
+        };
+        if query.chars().count() > conversations::MAX_QUERY {
+            return Response::error(400, "bad_request", "invalid q");
+        }
+        let Some(storage) = self.storage.clone() else {
+            return Response::json(
+                200,
+                &json!({"ok":true,"view":"all","limit":limit,"total":0,"matched":0,"pending":0,"pinned":[],"cards":[]}),
+            );
+        };
+        let service = self.service.clone();
+        let history = self.history.clone();
+        let listed = tokio::task::spawn_blocking(move || {
+            service.conversations(storage, history, limit, &query)
+        })
+        .await;
+        match listed {
+            Ok(Ok(list)) => Response::json(200, &list),
+            _ => Response::error(
+                500,
+                "session_cards_failed",
+                "failed to list recent conversations",
+            ),
+        }
+    }
+    async fn pin(&self, request: &Request, verified: &VerifiedConfirmationRequest) -> Response {
+        if !verified.from_ui() {
+            return Response::error(
+                403,
+                "dashboard_required",
+                "the signed-in dashboard is required",
+            );
+        }
+        let body: PinRequest = match body(request) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(storage) = self.storage.clone() else {
+            return Response::error(503, "storage_unavailable", "saved sessions are unavailable");
+        };
+        let service = self.service.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            service.pin_conversation(
+                storage.as_ref(),
+                DbSessionId(body.db_session_id),
+                body.pinned,
+            )
+        })
+        .await;
+        match done {
+            Ok(Ok(true)) => Response::json(200, &json!({"ok":true,"pinned":body.pinned})),
+            Ok(Ok(false)) => Response::error(404, "session_not_found", "not_found"),
+            _ => Response::error(
+                500,
+                "session_card_pin_failed",
+                "failed to save the pinned conversation",
+            ),
+        }
+    }
     fn list(&self) -> Response {
         let limit = self
             .config
@@ -198,7 +298,15 @@ impl SessionCardHttp {
         };
         match self
             .service
-            .resume_stopped(storage.clone(), body, verified, waiter, now, offset_seconds)
+            .resume_stopped(
+                storage.clone(),
+                self.history.clone(),
+                body,
+                verified,
+                waiter,
+                now,
+                offset_seconds,
+            )
             .await
         {
             Ok(ResumeOutcome::Started) => {
@@ -216,6 +324,12 @@ impl SessionCardHttp {
             Err(ResumeError::Spawn(error)) => {
                 Response::error(error.status, error.code, error.detail)
             }
+            Err(ResumeError::Ambiguous(candidates)) => Response::json(
+                409,
+                &json!({"ok":false,"error":"resume_unavailable",
+                    "detail":resume::AMBIGUOUS_CONVERSATION,
+                    "reason":resume::AMBIGUOUS_CONVERSATION,"candidates":candidates}),
+            ),
             Err(ResumeError::Refused {
                 status,
                 code,

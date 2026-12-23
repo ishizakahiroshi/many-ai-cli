@@ -47,12 +47,12 @@ import { forwardDetachedActivate, isDetachedTabView } from './detached-view-mode
 // このファイルの内部でも使うので import し、既存の import 元のために再 export する。
 import { providerDisplayName, providerIconHtml, safeClassToken } from './provider-icon.js';
 import { onProviderDeclarationsChanged, providerBadgeLetter, providerSortOrder } from './provider-declarations.js';
-// 止まった会話のカード（「最近の会話」）。並べ方は sidebar-tree.ts の buildStoppedCardList、
-// 写しは session-cards.ts、前の画面と［続ける］は session-card-view.ts が持つ。
-// 知らせの名前と畳む印は何も import しない session-cards-model.ts から読む（読み込みの瞬間に
+// 止まった × のカード。写しは session-cards.ts、前の画面と［続ける］、「最近の会話」の 🕘 タブは
+// session-card-view.ts が持つ（一覧の末尾には会話の器を付けない）。
+// 知らせの名前は何も import しない session-cards-model.ts から読む（読み込みの瞬間に
 // listener を付けるため。循環 import の TDZ を避ける）。
-import { SESSION_CARDS_CHANGED_EVENT, STOPPED_CARDS_COLLAPSE_KEY } from './session-cards-model.js';
-import { buildStoppedCardsSection, dismissCardOfStoppedLive, isStoppedLiveState, sessionCardForLive } from './session-cards.js';
+import { SESSION_CARDS_CHANGED_EVENT } from './session-cards-model.js';
+import { dismissCardOfStoppedLive, isStoppedLiveState, sessionCardForLive } from './session-cards.js';
 import { openSessionCardView } from './session-card-view.js';
 export { providerDisplayName, providerIconHtml, safeClassToken };
 
@@ -724,21 +724,6 @@ window.addEventListener(MEMOS_CHANGED_EVENT, () => { renderSessionList(); });
 // session-cards-model.ts の定数なので、読み込みの瞬間に読んでも TDZ にならない。
 document.addEventListener(SESSION_CARDS_CHANGED_EVENT, () => { renderSessionList(); });
 
-/** サイドバーの「最近の会話」の器。止まったカードが無ければ null。 */
-function stoppedCardsSection(): HTMLElement | null {
-  return buildStoppedCardsSection({
-    variant: 'sidebar',
-    collapsed: collapsedGroups.has(STOPPED_CARDS_COLLAPSE_KEY),
-    onToggleCollapsed: () => {
-      if (collapsedGroups.has(STOPPED_CARDS_COLLAPSE_KEY)) collapsedGroups.delete(STOPPED_CARDS_COLLAPSE_KEY);
-      else collapsedGroups.add(STOPPED_CARDS_COLLAPSE_KEY);
-      saveCollapsedNodes();
-      renderSessionList();
-    },
-    onOpen: (card, origin) => openSessionCardView(card, origin),
-  });
-}
-
 // ─── C5: セッションカードクリック — マルチタブ時のフォーカス切替 ──────────
 export function onSessionCardActivate(id) {
   const multiView = document.getElementById('multi-view');
@@ -1246,15 +1231,10 @@ export function renderSessionList() {
   root.innerHTML = '';
   renderZeroSessionEmptyState(sessions.values());
   if (sessions.size === 0) {
-    // 動いている物が無くても、止まった会話のカードは残る（Hub を閉じた・落ちたあと）。
-    const stopped = stoppedCardsSection();
-    if (stopped) root.appendChild(stopped);
-    else {
-      const p = document.createElement('div');
-      p.className = 'no-sessions';
-      p.textContent = t('no_sessions');
-      root.appendChild(p);
-    }
+    const p = document.createElement('div');
+    p.className = 'no-sessions';
+    p.textContent = t('no_sessions');
+    root.appendChild(p);
     sessionListScrollAfterRender(scrollEl, prevScrollTop);
     return;
   }
@@ -1802,10 +1782,6 @@ export function renderSessionList() {
     groupEl.appendChild(body);
     root.appendChild(groupEl);
   });
-
-  // 木の後ろに「最近の会話」（止まった会話のカード）。どのタブでも同じ物を出す。
-  const stopped = stoppedCardsSection();
-  if (stopped) root.appendChild(stopped);
 
   sessionListScrollAfterRender(scrollEl, prevScrollTop);
 

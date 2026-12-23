@@ -1,16 +1,22 @@
 //! Read-only provider artifacts resolved from the authoritative session owner.
 mod declared;
+mod digest;
 mod discovery;
 mod grok;
 mod opencode_store;
+mod stores;
 #[cfg(test)]
 mod tests;
+pub use digest::ConversationDigest;
+pub(crate) use digest::is_info_command;
 pub use discovery::Location as AgentLogLocation;
 pub use discovery::claude_conversation_id;
 pub(crate) use discovery::claude_project_dir;
 #[cfg(test)]
 pub(crate) use discovery::claude_project_name;
+pub(crate) use discovery::same_path;
 pub use grok::resolve_grok;
+pub use stores::{Candidate, LocateCache, Located, ResumeSource};
 /// Shared provider-owned transcript resolver for HTTP and observation workers.
 pub fn resolve_transcript(
     paths: &RuntimePaths,
@@ -127,6 +133,9 @@ impl AgentHistory {
         raw_offset: &str,
     ) -> Result<Value, Error> {
         let identity = self.identity(id)?;
+        if self.core.details(id).is_some_and(|d| d.connected) && self.moved_on(&identity) {
+            return Ok(Self::unlocated());
+        }
         self.chat_for(&identity, raw_limit, raw_cursor, raw_offset)
     }
     /// The same read for a session the Hub no longer holds (a stopped session
@@ -140,6 +149,28 @@ impl AgentHistory {
         raw_offset: &str,
     ) -> Result<Value, Error> {
         let identity = identity.clone();
+        // A conversation known by its id is read from the store that keeps it.
+        if !identity.agent_session_id.is_empty()
+            && let Some(source) = ResumeSource::of(&identity.provider)
+        {
+            let limit = limit(raw_limit)?;
+            let raw = if raw_cursor.is_empty() {
+                raw_offset
+            } else {
+                raw_cursor
+            };
+            let cursor = if raw.is_empty() {
+                -1
+            } else {
+                parse_integer(raw)
+                    .filter(|v| *v >= -1)
+                    .ok_or_else(|| Error::bad("invalid cursor"))?
+            };
+            let Some(messages) = self.store_messages(&identity, source) else {
+                return Ok(empty_chat(true));
+            };
+            return Ok(paged(messages, limit, cursor));
+        }
         if let Some(t) = declared::declaration(&identity.provider)
             && let Some(reader) = t.reader.as_ref()
         {
@@ -227,11 +258,11 @@ impl AgentHistory {
             };
             declared::read_messages(&self.paths, &path, reader).map_err(unreadable)?
         };
-        let (messages, start, total) =
-            declared::page(messages, limit, (cursor >= 0).then_some(cursor as usize));
-        Ok(
-            json!({"ok":true,"available":true,"total":total,"total_known":true,"offset":start,"cursor":start,"next_cursor":start,"has_more":start>0,"messages":messages}),
-        )
+        Ok(paged(messages, limit, cursor))
+    }
+    /// The reply for a session whose conversation cannot be told apart.
+    pub fn unlocated() -> Value {
+        empty_chat(true)
     }
     pub fn grok_history(
         &self,
@@ -309,6 +340,15 @@ impl AgentHistory {
             })?;
         Ok(json!({"ok":true}))
     }
+}
+fn paged(
+    messages: Vec<crate::approval::transcript::parser::AgentChatMessage>,
+    limit: usize,
+    cursor: i64,
+) -> Value {
+    let (messages, start, total) =
+        declared::page(messages, limit, (cursor >= 0).then_some(cursor as usize));
+    json!({"ok":true,"available":true,"total":total,"total_known":true,"offset":start,"cursor":start,"next_cursor":start,"has_more":start>0,"messages":messages})
 }
 fn limit(raw: &str) -> Result<usize, Error> {
     if raw.is_empty() {

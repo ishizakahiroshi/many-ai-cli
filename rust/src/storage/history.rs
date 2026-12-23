@@ -194,7 +194,7 @@ impl SqliteSessionStorage {
                 let placeholders=vec!["?";preserved.len()].join(",");
                 c.execute(&format!("DELETE FROM sessions WHERE id NOT IN ({placeholders})"),params_from_iter(preserved.iter()))?;
                 let mut values=vec![rusqlite::types::Value::from(now())];values.extend(preserved.into_iter().map(rusqlite::types::Value::from));
-                c.execute(&format!("UPDATE sessions SET first_message=NULL,last_message=NULL,title=NULL,tags_json=NULL,summary=NULL,updated_at=? WHERE id IN ({placeholders})"),params_from_iter(values))?;
+                c.execute(&format!("UPDATE sessions SET first_message=NULL,last_message=NULL,title=NULL,tags_json=NULL,summary=NULL,card_first_request='',card_last_line='',card_record='',card_digest_key='',updated_at=? WHERE id IN ({placeholders})"),params_from_iter(values))?;
             }
             Ok(out)
         })

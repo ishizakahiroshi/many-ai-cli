@@ -99,6 +99,30 @@ fn purge_message_bodies(conn: &mut Connection, fts: bool, timeout: Duration) -> 
         .map_err(|e| sql_error(StorageErrorKind::Open, e))?;
     purged
 }
+/// Removes the saved conversation lines of the cards so that they do not stay
+/// in the database file (the same steps as `purge_message_bodies`).
+pub(super) fn purge_card_lines(conn: &mut Connection, timeout: Duration) -> rusqlite::Result<()> {
+    let stale = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE card_first_request<>'' OR card_last_line<>'')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if !stale {
+        return Ok(());
+    }
+    deadline(conn, Instant::now() + timeout)?;
+    let purged = (|| -> rusqlite::Result<()> {
+        conn.execute_batch("PRAGMA secure_delete=ON")?;
+        conn.execute_batch(
+            "UPDATE sessions SET card_first_request='',card_last_line='',card_record='',card_digest_key=''",
+        )?;
+        // Reclaiming the file is best effort; the values are already gone.
+        let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(())
+    })();
+    let _ = conn.execute_batch("PRAGMA secure_delete=OFF");
+    purged
+}
 fn initialize(conn: &mut Connection, init_timeout: Duration) -> StorageResult<bool> {
     // The timeout must precede even journal mode: the first pragma can contend.
     conn.busy_timeout(Duration::from_secs(3))
@@ -119,6 +143,9 @@ fn initialize(conn: &mut Connection, init_timeout: Duration) -> StorageResult<bo
             // history reset deletes rows a later row may point at.
             ("agent_session_id", "TEXT NOT NULL DEFAULT ''"), ("launch_spec", "TEXT NOT NULL DEFAULT ''"),
             ("resumed_from", "INTEGER"), ("card_dismissed", "INTEGER NOT NULL DEFAULT 0"),
+            ("card_pinned", "INTEGER NOT NULL DEFAULT 0"), ("card_digest_key", "TEXT NOT NULL DEFAULT ''"),
+            ("card_first_request", "TEXT NOT NULL DEFAULT ''"), ("card_last_line", "TEXT NOT NULL DEFAULT ''"),
+            ("card_record", "TEXT NOT NULL DEFAULT ''"),
         ];
         ensure_columns(conn, "sessions", &session_columns)?;
         ensure_columns(conn, "approvals", &[("provider", "TEXT"), ("candidate_key", "TEXT"), ("source_epoch", "INTEGER NOT NULL DEFAULT 0"), ("block", "TEXT")])?;

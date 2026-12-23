@@ -1,4 +1,4 @@
-// session-card-view.ts — 止まった会話のカードを押したときの「前の画面」と［続ける］。
+// session-card-view.ts — 止まった会話のカードの「前の画面」と［続ける］、「最近の会話」の 🕘 タブ。
 //
 // 目指す形（plan_session-cards-resume-many-ai-cli.md の A5・B1・B2・B4・B6）:
 //   - カードを押すと、AI を立てずに前のやり取りをすぐ見せる（GET /api/session-cards/transcript。
@@ -21,20 +21,29 @@ import { activateSession } from './session-list.js';
 import { appConfirm } from './settings.js';
 import { dismissSession } from '../app.js';
 import { beginTrackedSpawn, captureSpawnTab, waitForTrackedSpawn } from './session-spawn-tracker.js';
+import { SESSION_LIST_TAB_CHOSEN_EVENT, selectedSessionListTabId, sessionListTabName, sessionListTabsOfConversations, showSessionListTab } from './session-list-tabs.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { requestMainWindow } from './window-channel.js';
 import { providerDisplayName, providerIconHtml } from './provider-icon.js';
 import { confirmationLabels } from './confirmation-labels.js';
 import { uiButtonClass, uiModalClass } from './ui-components.js';
-import { refreshSessionCards, sessionCardsSnapshot } from './session-cards.js';
+import { SESSION_CARDS_REFETCHED_EVENT, refreshSessionCards, sessionCardsSnapshot } from './session-cards.js';
 import {
+  RECENT_DEFAULT_COUNT,
   interpretResumeResponse,
+  normalizeRecentCount,
+  parseRecentResponse,
+  recentQueryPath, recentRetryDelay,
+  tabMark,
   resumeReaction,
   sessionCardPrimary,
   sessionCardTitle,
   sessionEndKind,
   transcriptLines,
   transcriptSummaryText,
+  type RecentCard,
+  type RecentList,
+  type ResumeCandidate,
   type ResumeResult,
   type SessionCard,
   type TranscriptLine,
@@ -57,6 +66,8 @@ interface ViewState {
   busy: boolean;
   /** Hub が「続きから開けない」と答えた理由（［続ける］を押した後に分かったとき）。 */
   refused: string;
+  /** 「要約で始める」を押したときに、起動画面を開く前にすること（行き先のタブを選ぶ）。 */
+  beforeSummary?: () => void;
   onKey: (event: KeyboardEvent) => void;
 }
 
@@ -221,6 +232,7 @@ function renderActions(view: ViewState): void {
     // 番号の無い物・フォルダの無い物。フォルダが無い物も、新しいセッションの画面で別のフォルダを
     // 選び直せるので「要約で始める」は出す（［続ける］は出さない）。
     const b = actionButton(t('card_resume_summary'), primary === 'summary' ? 'primary' : 'secondary', () => {
+      view.beforeSummary?.();
       startFromSummary(card.provider, card.cwd, transcriptSummaryText(view.lines));
       closeSessionCardView();
     });
@@ -259,7 +271,7 @@ function refreshNote(view: ViewState): void {
  * 止まったカードの前の画面を開く。AI はまだ立てない。
  * origin は閉じたときにフォーカスを戻す要素（押したカード）。
  */
-export function openSessionCardView(card: SessionCard, origin: HTMLElement | null = null): void {
+export function openSessionCardView(card: SessionCard, origin: HTMLElement | null = null, options: { beforeSummary?: () => void } = {}): void {
   closeSessionCardView();
   const overlay = document.createElement('div');
   overlay.className = 'card-resume-overlay aac-wheel-overlay';
@@ -283,11 +295,13 @@ export function openSessionCardView(card: SessionCard, origin: HTMLElement | nul
     loading: false,
     busy: false,
     refused: '',
+    beforeSummary: options.beforeSummary,
     onKey: (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || current !== view) return;
       // 確認スキップの確認（#model-picker-overlay）が上に出ている間は、そちらが Esc を受ける。
       const confirmOverlay = document.getElementById('model-picker-overlay');
       if (confirmOverlay && !confirmOverlay.hidden) return;
+      if (document.querySelector('.card-resume-choose')) return;
       event.preventDefault();
       event.stopPropagation();
       closeSessionCardView();
@@ -311,15 +325,18 @@ interface ResumeOptions {
   riskConfirmed?: boolean;
   /** 送り直しのときは同じ依頼の番号を使う（新しいセッションと押した操作を結ぶため）。 */
   requestId?: string;
+  /** 候補から選んだ AI 側の会話の番号。 */
+  conversationId?: string;
 }
 
 /** POST /api/session-cards/resume を 1 回送る。 */
-async function postResume(dbId: number, riskConfirmed: boolean, requestId: string): Promise<ResumeResult> {
+async function postResume(dbId: number, riskConfirmed: boolean, requestId: string, conversationId = ''): Promise<ResumeResult> {
   try {
     const res = await apiFetch('/api/session-cards/resume', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ db_session_id: dbId, risk_confirmed: riskConfirmed, client_request_id: requestId }),
+      body: JSON.stringify({ db_session_id: dbId, risk_confirmed: riskConfirmed, client_request_id: requestId,
+        ...(conversationId ? { conversation_id: conversationId } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     return interpretResumeResponse(res.status, data);
@@ -352,12 +369,12 @@ function settleResume(card: SessionCard, result: ResumeResult, requestId: string
   }
   if (reaction.close) {
     if (message) showToast(message);
-    return { message: '', close: true };
+    return { message: '', close: true, started: reaction.awaitSpawn };
   }
   return { message, close: false, refused: reaction.refused || undefined };
 }
 
-interface ResumeOutcome { message: string; close: boolean; refused?: string }
+interface ResumeOutcome { message: string; close: boolean; refused?: string; started?: boolean }
 
 /**
  * ［続ける］の本体。前の画面からも、履歴からも、ここを通る。
@@ -370,13 +387,20 @@ export async function resumeSessionCard(card: SessionCard, options: ResumeOption
     try { requestId = beginTrackedSpawn(1, captureSpawnTab()); }
     catch (error) { return { message: String(error instanceof Error ? error.message : error), close: false }; }
   }
-  const result = await postResume(card.session_db_id, !!options.riskConfirmed, requestId);
+  const result = await postResume(card.session_db_id, !!options.riskConfirmed, requestId, options.conversationId);
+  if (result.kind === 'choose') {
+    // 1 本に決められないときは勝手に選ばない。選び直してもまた決められなければそこで止める。
+    if (options.conversationId) return { message: t('card_resume_failed', { detail: 'ambiguous_conversation' }), close: false };
+    const conversationId = await chooseConversation(result.candidates);
+    if (!conversationId) return { message: '', close: false };
+    return resumeSessionCard(card, { ...options, requestId, conversationId });
+  }
   if (resumeReaction(result, id => sessions.has(id)).confirm) {
     // 送り直しでもう一度「確認が要る」と返ったら、そこで止める（確認を繰り返さない）。
     if (options.riskConfirmed) return { message: t('card_resume_failed', { detail: 'risk_confirmation_required' }), close: false };
     const agreed = await appConfirm({ action: 'launch', message: t('full_allow_confirm_message'), kind: 'danger' });
     if (!agreed) return { message: '', close: false };
-    return resumeSessionCard(card, { riskConfirmed: true, requestId });
+    return resumeSessionCard(card, { ...options, riskConfirmed: true, requestId });
   }
   return settleResume(card, result, requestId);
 }
@@ -462,3 +486,343 @@ export function startFromSummary(provider: string, cwd: string, text: string): v
   showToast(t(text ? 'card_resume_summary_copied' : 'card_resume_summary_opened'));
 }
 
+
+// ---- どの会話かを選んでもらう ------------------------------------------------------
+
+function chooseConversation(candidates: ResumeCandidate[]): Promise<string> {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.className = 'card-resume-overlay card-resume-choose aac-wheel-overlay';
+    overlay.innerHTML =
+      `<section class="${uiModalClass('sm')} card-resume-choose-panel" role="dialog" aria-modal="true" aria-labelledby="card-resume-choose-title">`
+      + `<div class="ui-modal__title" id="card-resume-choose-title">${escapeHtml(t('recent_choose_title'))}</div>`
+      + `<p class="card-resume-note">${escapeHtml(t('recent_choose_note'))}</p>`
+      + `<div class="card-resume-choices" data-wheel-native></div>`
+      + `<div class="ui-modal__actions"></div></section>`;
+    const origin = document.activeElement as HTMLElement | null;
+    const finish = (id: string) => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      if (origin?.isConnected) origin.focus();
+      resolve(id);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish('');
+    };
+    const list = overlay.querySelector('.card-resume-choices') as HTMLElement;
+    for (const candidate of candidates) {
+      const when = candidate.started_at ? ` · ${formatLastOutputAt(candidate.started_at)}` : '';
+      const b = actionButton(`${candidate.title || candidate.conversation_id}${when}`, 'secondary', () => finish(candidate.conversation_id), 'ui-button--menu-item');
+      list.appendChild(b);
+    }
+    overlay.querySelector('.ui-modal__actions')!.appendChild(actionButton(confirmationLabels('close').accept, 'secondary', () => finish('')));
+    overlay.addEventListener('click', event => { if (event.target === overlay) finish(''); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    (list.querySelector('button') as HTMLButtonElement | null)?.focus();
+  });
+}
+
+// ---- 最近の会話タブ（plan_recent-conversations-tab.md の C3） --------------------------
+//
+// タブの列の 🕘 を押すと、一覧（#sessions）の代わりに閉じた物も含む全部の会話を出す。
+// 中身は Hub の GET /api/session-cards?view=all が正本で、絞り込みも件数も Hub が決める。
+// 絞り込みと件数の欄は一度だけ作り、下の一覧（results）だけを描き直す（日本語の変換を切らない）。
+// カードを押すと前に居たタブ、タブの列へドラッグするとそのタブで、続きから開く。
+
+const RECENT_DRAG = 'application/x-many-ai-cli-recent-conversation';
+let recentOpen = false;
+let recentCount = RECENT_DEFAULT_COUNT;
+let recentQuery = '';
+let recentList: RecentList | null = null;
+let recentSignature = '';
+let recentGeneration = 0;
+let recentTimer: ReturnType<typeof setTimeout> | null = null;
+// 取り直しても読み残しが減らなかった回数と、直前の読み残し。
+let recentStalled = 0;
+let recentPending = 0;
+let recentDragged: RecentCard | null = null;
+let recentOpening = false;
+
+function recentPanel(): HTMLElement | null { return document.getElementById('recent-conversations'); }
+function recentPart<T extends HTMLElement>(name: string): T | null {
+  return recentPanel()?.querySelector<T>(`[data-recent="${name}"]`) || null;
+}
+
+function setRecentOpen(open: boolean): void {
+  const panel = recentPanel();
+  if (!panel || recentOpen === open) return;
+  recentOpen = open;
+  panel.hidden = !open;
+  document.getElementById('session-list')?.classList.toggle('recent-open', open);
+  document.getElementById('session-list-recent')?.setAttribute('aria-pressed', String(open));
+  if (open) {
+    if (!panel.firstChild) buildRecentShell(panel);
+    recentSignature = '';
+    recentStalled = 0;
+    renderRecent();
+    void loadRecent();
+  } else if (recentTimer) {
+    clearTimeout(recentTimer);
+    recentTimer = null;
+  }
+}
+
+function buildRecentShell(panel: HTMLElement): void {
+  panel.innerHTML =
+    `<div class="recent-head"><span class="recent-title">${escapeHtml(t('session_cards_heading'))}</span>`
+    + `<label class="recent-count-label"><input type="number" class="ui-input recent-count" data-recent="count" min="1" step="1" aria-label="${escapeHtml(t('recent_count_label'))}">`
+    + `<span data-recent="total"></span></label></div>`
+    + `<input type="search" class="ui-input recent-search" data-recent="search" maxlength="200" placeholder="${escapeHtml(t('recent_search_placeholder'))}" aria-label="${escapeHtml(t('recent_search_placeholder'))}">`
+    + `<p class="recent-hint">${escapeHtml(t('recent_hint'))}</p>`
+    + `<div class="recent-results" data-recent="results"></div>`;
+  const count = recentPart<HTMLInputElement>('count')!;
+  const search = recentPart<HTMLInputElement>('search')!;
+  count.value = String(recentCount);
+  search.value = recentQuery;
+  count.addEventListener('change', () => {
+    recentCount = normalizeRecentCount(count.value);
+    count.value = String(recentCount);
+    recentStalled = 0;
+    void loadRecent();
+  });
+  search.addEventListener('input', () => {
+    recentQuery = search.value;
+    recentStalled = 0;
+    scheduleRecent(200);
+  });
+}
+
+function scheduleRecent(delayMs: number): void {
+  if (!recentOpen) return;
+  if (recentTimer) clearTimeout(recentTimer);
+  recentTimer = setTimeout(() => { recentTimer = null; void loadRecent(); }, delayMs);
+}
+
+async function loadRecent(): Promise<void> {
+  if (recentTimer) { clearTimeout(recentTimer); recentTimer = null; }
+  const mine = ++recentGeneration;
+  try {
+    const res = await apiFetch(recentQueryPath(recentCount, recentQuery));
+    if (mine !== recentGeneration) return;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = parseRecentResponse(await res.json());
+    if (mine !== recentGeneration) return;
+    recentList = list;
+    renderRecent();
+    // 記録を読み終えていない会話がある間は、少し待って取り直す。
+    recentStalled = list.pending < recentPending ? 0 : recentStalled + 1;
+    recentPending = list.pending;
+    const delay = list.pending > 0 ? recentRetryDelay(recentStalled) : null;
+    if (delay !== null) scheduleRecent(delay);
+  } catch (_) {
+    if (mine !== recentGeneration) return;
+    if (!recentList) renderRecent(t('recent_load_failed'));
+    else showToast(t('recent_load_failed'));
+  }
+}
+
+function recentSection(text: string): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'recent-section';
+  el.textContent = text;
+  return el;
+}
+
+function renderRecent(failure = ''): void {
+  const results = recentPart('results');
+  // ドラッグ中に掴んでいるカードを作り直すと、dragend が届かなくなる。
+  if (!recentOpen || !results || recentDragged) return;
+  const total = recentPart('total')!;
+  const list = recentList;
+  if (!list) {
+    total.textContent = '';
+    results.replaceChildren(recentSection(failure || t('card_resume_loading')));
+    return;
+  }
+  total.textContent = recentQuery.trim()
+    ? t('recent_matched', { n: list.matched })
+    : t('recent_total', { n: list.total });
+  const all = [...list.pinned, ...list.cards];
+  const tabs = sessionListTabsOfConversations(all);
+  const signature = JSON.stringify([list.pinned, list.cards, list.matched, [...tabs]]);
+  if (signature === recentSignature) return;
+  recentSignature = signature;
+  const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-recent-id]');
+  const focusedId = focused && results.contains(focused) ? focused.dataset.recentId : '';
+  const nodes: HTMLElement[] = [];
+  const cardFor = (card: RecentCard) => recentCard(card, tabs.get(card.session_db_id) || null);
+  if (list.pinned.length) {
+    nodes.push(recentSection(t('recent_pinned')), ...list.pinned.map(cardFor));
+    if (list.cards.length) nodes.push(recentSection(t('recent_newest')));
+  }
+  nodes.push(...list.cards.map(cardFor));
+  if (!all.length) nodes.push(recentSection(t('recent_empty')));
+  if (list.matched - list.pinned.length > list.cards.length) {
+    nodes.push(actionButton(t('recent_more'), 'secondary', () => {
+      recentCount = normalizeRecentCount(recentCount + RECENT_DEFAULT_COUNT);
+      const input = recentPart<HTMLInputElement>('count');
+      if (input) input.value = String(recentCount);
+      void loadRecent();
+    }, 'recent-more'));
+  }
+  results.replaceChildren(...nodes);
+  if (focusedId) results.querySelector<HTMLElement>(`[data-recent-id="${focusedId}"]`)?.focus();
+}
+
+function recentCard(card: RecentCard, from: { id: string; name: string } | null): HTMLElement {
+  const title = card.title.trim() || sessionCardTitle(card);
+  const el = document.createElement('div');
+  el.className = 'card recent-card';
+  el.tabIndex = 0;
+  el.draggable = true;
+  el.setAttribute('role', 'button');
+  el.dataset.recentId = String(card.session_db_id);
+  el.title = [title, card.last_line, card.cwd].filter(Boolean).join('\n');
+  const meta = [card.folder, card.activity_at ? formatLastOutputAt(card.activity_at) : ''].filter(Boolean).join(' · ');
+  const skip = card.skips_confirmation
+    ? `<span class="stopped-card-skip" title="${escapeHtml(t('session_cards_skip_tooltip'))}">${escapeHtml(t('session_cards_skip_badge'))}</span>`
+    : '';
+  const mark = from
+    ? `<span class="recent-card-from" title="${escapeHtml(t('recent_from_tab', { name: from.name }))}">${escapeHtml(tabMark(from.name))}</span>`
+    : '';
+  el.innerHTML =
+    `<span class="recent-card-icon">${card.provider ? providerIconHtml(card.provider, 14) : ''}</span>`
+    + `<span class="recent-card-text"><span class="recent-card-title">${escapeHtml(title)}</span>`
+    + `<span class="recent-card-meta"><span>${escapeHtml(meta)}</span>${skip}</span>`
+    + (card.last_line ? `<span class="recent-card-last">${escapeHtml(card.last_line)}</span>` : '')
+    + `</span>${mark}`;
+  const pin = document.createElement('button');
+  pin.type = 'button';
+  pin.className = `${uiButtonClass('quiet', 'compact', { icon: true })} recent-card-pin`;
+  pin.textContent = '📌';
+  pin.title = t(card.pinned ? 'recent_unpin' : 'recent_pin');
+  pin.setAttribute('aria-label', pin.title);
+  pin.setAttribute('aria-pressed', String(card.pinned));
+  pin.addEventListener('click', event => { event.stopPropagation(); void pinRecent(card); });
+  pin.addEventListener('keydown', event => event.stopPropagation());
+  el.appendChild(pin);
+  el.addEventListener('click', () => { void openRecent(card, '', el); });
+  el.addEventListener('keydown', event => {
+    if (event.target !== el || !['Enter', ' ', 'Spacebar'].includes(event.key)) return;
+    event.preventDefault();
+    void openRecent(card, '', el);
+  });
+  el.addEventListener('dragstart', event => {
+    if (!event.dataTransfer) return;
+    recentDragged = card;
+    // 本文を text/plain で載せない（端末や入力欄へ落ちて文字が入るのを避ける）。
+    event.dataTransfer.setData(RECENT_DRAG, String(card.session_db_id));
+    event.dataTransfer.effectAllowed = 'move';
+    el.classList.add('recent-card--dragging');
+    document.getElementById('session-list-tabs')?.classList.add('recent-drop-ready');
+  });
+  el.addEventListener('dragend', () => {
+    el.classList.remove('recent-card--dragging');
+    endRecentDrag();
+  });
+  return el;
+}
+
+function clearRecentDropMarks(): void {
+  document.querySelectorAll('#session-list-tabs .drop-session').forEach(tab => tab.classList.remove('drop-session'));
+}
+function endRecentDrag(): void {
+  if (!recentDragged) return;
+  recentDragged = null;
+  clearRecentDropMarks();
+  document.getElementById('session-list-tabs')?.classList.remove('recent-drop-ready');
+  renderRecent();
+}
+
+async function pinRecent(card: RecentCard): Promise<void> {
+  try {
+    const res = await apiFetch('/api/session-cards/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ db_session_id: card.session_db_id, pinned: !card.pinned }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (_) {
+    showToast(t('recent_pin_failed'));
+  }
+  await loadRecent();
+}
+
+/**
+ * カードを続きから開く。tabId はドラッグで落としたタブ。空なら前に居たタブ、記録が無いか
+ * 消えていれば直前に開いていた作業のタブ。続きから開けない物は前の画面（要約で始める）へ進む。
+ */
+async function openRecent(card: RecentCard, tabId: string, origin: HTMLElement | null): Promise<void> {
+  if (recentOpening) return;
+  const target = tabId
+    || sessionListTabsOfConversations([card]).get(card.session_db_id)?.id
+    || selectedSessionListTabId();
+  const goToTarget = () => { setRecentOpen(false); showSessionListTab(target); };
+  const showSummaryView = (from: SessionCard) => openSessionCardView(from, origin, { beforeSummary: goToTarget });
+  if (!card.resumable) { showSummaryView(card); return; }
+  recentOpening = true;
+  try {
+    const requestId = beginTrackedSpawn(1, target);
+    const outcome = await resumeSessionCard(card, { requestId });
+    if (outcome.started) {
+      goToTarget();
+      showToast(t('recent_opened_in_tab', { name: sessionListTabName(target) }));
+    } else if (outcome.close) {
+      // もう動いている会話は、そのセッションが居るタブが開く。
+      setRecentOpen(false);
+    } else if (outcome.refused) {
+      showSummaryView({ ...card, resumable: false, resume_blocker: outcome.refused });
+    } else if (outcome.message) {
+      showToast(outcome.message, undefined, 4000);
+    }
+  } catch (error) {
+    showToast(String(error instanceof Error ? error.message : error));
+  } finally {
+    recentOpening = false;
+  }
+}
+
+// 配線。要素を探して listener を付けるだけで、他のモジュールの値は読まない（循環 import の TDZ）。
+if (typeof document !== 'undefined') {
+  document.getElementById('session-list-recent')?.addEventListener('click', () => setRecentOpen(true));
+  // 名前は相手のモジュールの定数だが、読み込みの瞬間に読むと TDZ になりうるので 1 拍遅らせる。
+  queueMicrotask(() => {
+    document.addEventListener(SESSION_LIST_TAB_CHOSEN_EVENT, () => setRecentOpen(false));
+    document.addEventListener(SESSION_CARDS_REFETCHED_EVENT, () => scheduleRecent(100));
+  });
+  document.addEventListener('i18n-ready', () => {
+    document.getElementById('session-list-recent')?.setAttribute('aria-label', t('session_cards_heading'));
+    const panel = recentPanel();
+    if (!panel) return;
+    panel.replaceChildren();
+    if (recentOpen) { buildRecentShell(panel); recentSignature = ''; renderRecent(); }
+  });
+  const strip = document.getElementById('session-list-tabs');
+  const tabUnder = (event: Event) => (event.target as Element).closest<HTMLElement>('[data-session-list-tab]');
+  strip?.addEventListener('dragover', (event: DragEvent) => {
+    if (!recentDragged || !event.dataTransfer?.types.includes(RECENT_DRAG)) return;
+    clearRecentDropMarks();
+    const tab = tabUnder(event);
+    if (!tab) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    tab.classList.add('drop-session');
+  });
+  strip?.addEventListener('dragleave', (event: DragEvent) => {
+    if (!strip.contains(event.relatedTarget as Node)) clearRecentDropMarks();
+  });
+  strip?.addEventListener('drop', (event: DragEvent) => {
+    const card = recentDragged;
+    const tab = tabUnder(event);
+    if (!card || !tab || !event.dataTransfer?.types.includes(RECENT_DRAG)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = tab.dataset.sessionListTab!;
+    endRecentDrag();
+    void openRecent(card, id, null);
+  });
+}

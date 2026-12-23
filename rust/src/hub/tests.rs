@@ -677,6 +677,26 @@ fn service_settings_first_value_case_fold_null_unknown_and_reload() {
 }
 /// The number of session cards: 20 until chosen, then one of 10/20/30 only.
 #[test]
+fn saving_conversation_lines_is_off_until_turned_on() {
+    let (_dir, router) = router();
+    let mut r = request();
+    r.path = "/api/save-conversation-lines".into();
+    r.method = "GET".into();
+    let got = router.handle(&r, 1000).response;
+    assert_eq!(got.status, 200);
+    assert_eq!(json_response(&got)["save_conversation_lines"], false);
+    r.method = "POST".into();
+    r.body = br#"{"save_conversation_lines":true}"#.to_vec();
+    assert_eq!(router.handle(&r, 1000).response.status, 200);
+    r.method = "GET".into();
+    r.body = vec![];
+    assert_eq!(
+        json_response(&router.handle(&r, 1000).response)["save_conversation_lines"],
+        true
+    );
+}
+
+#[test]
 fn session_card_limit_offers_three_choices_and_saves_only_those() {
     let (_dir, router) = router();
     let mut r = request();

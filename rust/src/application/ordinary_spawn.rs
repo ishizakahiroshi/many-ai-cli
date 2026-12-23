@@ -21,8 +21,13 @@ use std::{
     sync::Arc,
 };
 mod chrome;
+pub mod conversations;
+#[cfg(test)]
+mod conversations_tests;
 mod request;
 pub mod resume;
+#[cfg(test)]
+mod stores_tests;
 pub use request::{LaunchSpec, OrdinarySpawnRequest};
 #[cfg(test)]
 mod resume_tests;
@@ -149,6 +154,13 @@ pub struct OrdinarySpawnService {
     orchestration: Option<Arc<OrchestrationProgram>>,
     /// Stopped rows whose ［続ける］ is being handled (see `resume`).
     resuming: std::sync::Mutex<std::collections::BTreeSet<DbSessionId>>,
+    /// The records of the listed conversations are being read (see
+    /// `conversations`).
+    digesting: std::sync::atomic::AtomicBool,
+    /// The conversation lines read so far, when they are not saved.
+    digests: std::sync::Mutex<
+        std::collections::BTreeMap<DbSessionId, crate::proto::core::SessionCardDigest>,
+    >,
 }
 pub struct OrdinarySpawnDependencies {
     pub core: Arc<SessionEngine>,
@@ -225,6 +237,8 @@ impl OrdinarySpawnService {
             tasks: deps.tasks,
             orchestration: deps.orchestration,
             resuming: Default::default(),
+            digesting: Default::default(),
+            digests: Default::default(),
         })
     }
     pub async fn spawn(

@@ -39,6 +39,9 @@ struct Inner {
     path: PathBuf,
     directory: Arc<Dir>,
     fts: bool,
+    /// The conversation lines of the cards may be written (the person's
+    /// setting).
+    keep_card_lines: AtomicBool,
     query_timeout: Duration,
     history: RwLock<()>,
     generation: AtomicU64,

@@ -96,7 +96,7 @@ impl GoWire for Active {
         ],
     }];
 }
-fn message(raw: &[u8]) -> Option<Message> {
+pub(super) fn message(raw: &[u8]) -> Option<Message> {
     let mut record = wire::decode::<Record>(raw).ok()?;
     let fields = wire::decode_go_json_members(raw).ok().flatten()?;
     record.content =

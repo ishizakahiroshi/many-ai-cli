@@ -223,6 +223,13 @@ impl HubComposition {
                 .close_stale_sessions(Timestamp::now(), "hub_restart")
                 .err()
         });
+        // Conversation lines are written only while the person asks for it;
+        // turned off, the ones saved before are removed.
+        let lines_error = storage.as_ref().and_then(|storage| {
+            storage
+                .set_session_card_lines_kept(config.hub.save_conversation_lines)
+                .err()
+        });
         let logger = super::logger::HubLogger::new(
             paths.resource(Resource::Logs).as_path(),
             config.log.clone(),
@@ -250,6 +257,9 @@ impl HubComposition {
                 "stale history cleanup unavailable",
                 "history remains open",
             );
+        }
+        if lines_error.is_some() {
+            logger.write("WARN", "conversation lines setting not applied", "");
         }
         if secret_error.is_some() {
             logger.write(
@@ -1169,6 +1179,8 @@ impl HubComposition {
             },
         );
         let settings_core = core.clone();
+        let lines_storage = storage.clone();
+        let lines_warning = logger.clone();
         let settings_journal = journal.clone();
         let slash = crate::application::slash_commands::SlashCommands::new(
             context.config.clone(),
@@ -1363,6 +1375,18 @@ impl HubComposition {
         ))
         .with_memos(memos)
         .with_settings_published(Arc::new(move |path, config| {
+            if path == "/api/save-conversation-lines"
+                && let Some(storage) = &lines_storage
+            {
+                let (storage, kept) = (storage.clone(), config.hub.save_conversation_lines);
+                let warning = lines_warning.clone();
+                // Removing rewrites the file: off the request.
+                std::thread::spawn(move || {
+                    if storage.set_session_card_lines_kept(kept).is_err() {
+                        warning.write("WARN", "conversation lines setting not applied", "");
+                    }
+                });
+            }
             if path == "/api/idle-timeout" {
                 settings_core.restart_ui_idle_timer();
             }

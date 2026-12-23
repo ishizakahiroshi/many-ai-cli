@@ -12,6 +12,16 @@ Release artifacts are published at
 
 ### Changed
 
+- **Recent conversations moved to its own 🕘 tab and keeps every closed
+  conversation.** One click switches to the tab it was in and continues it;
+  drag a card onto another tab to open it there. Search by name or repository,
+  choose how many to show, and pin the ones you return to.
+- Antigravity, OpenCode, Grok Build, GitHub Copilot CLI and Cursor Agent
+  conversations can now be continued too.
+- Those cards show two short lines per conversation (the first request and the
+  last message), read from each AI CLI's own records and held in memory only.
+  Turn on **Save the card lines** in Settings to also keep them, with known
+  secret formats masked, in the history database (off by default).
 - A single approval question with four or more choices now lists them in one
   column (at most 640px wide) on wide screens, so the pointer travels less.
 - The approval rules handed to every AI CLI are about 3.4 KB shorter (now version

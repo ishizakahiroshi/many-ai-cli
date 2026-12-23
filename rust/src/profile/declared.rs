@@ -461,6 +461,49 @@ fn fold_slash_suggestion_popup(out: &mut Definition) {
     }
 }
 
+/// What the Hub knows about a CLI a person added, by the program it starts:
+/// how to open one of its earlier conversations. Data, keyed by executable name.
+const EXECUTABLE_DECLARATIONS: &[u8] =
+    include_bytes!("../../assets/provider/executable-declarations.json");
+
+#[derive(serde::Deserialize)]
+struct ExecutableDeclaration {
+    resume_args: Vec<String>,
+    resume_source: String,
+}
+
+/// Gives an added terminal CLI the way to continue a conversation when its own
+/// definition says nothing about it, so a definition written before the Hub
+/// knew works without being edited.
+fn fill_by_executable(out: &mut Definition) {
+    if connects_over_acp(out) {
+        return;
+    }
+    let Some(launch) = out.launch.as_mut() else {
+        return;
+    };
+    if !launch.resume_args.is_empty() || !launch.resume_source.is_empty() {
+        return;
+    }
+    static KNOWN: OnceLock<BTreeMap<String, ExecutableDeclaration>> = OnceLock::new();
+    let known =
+        KNOWN.get_or_init(|| serde_json::from_slice(EXECUTABLE_DECLARATIONS).unwrap_or_default());
+    let name = launch
+        .executable
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = [".exe", ".cmd", ".bat"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .unwrap_or(&name);
+    if let Some(found) = known.get(name) {
+        launch.resume_args = found.resume_args.clone();
+        launch.resume_source = found.resume_source.clone();
+    }
+}
+
 fn pick<T: Clone>(own: &Option<T>, fallback: &Option<T>) -> Option<T> {
     own.clone().or_else(|| fallback.clone())
 }
@@ -475,6 +518,7 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     fold_launch_permission_args(&mut out);
     fold_slash_suggestion_popup(&mut out);
     let Some(b) = builtin else {
+        fill_by_executable(&mut out);
         return out;
     };
     // A built-in always connects the way it shipped (a PTY). An override that
@@ -512,6 +556,7 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
         // How a built-in opens an earlier conversation is what shipped: the
         // arguments reach the CLI when a person continues a stopped session.
         launch.resume_args = bl.resume_args.clone();
+        launch.resume_source = bl.resume_source.clone();
     }
     // The command the Hub runs on its own to read the model list (the built-in
     // executable with `models.list` args, no session and no person in the loop)
@@ -1376,14 +1421,38 @@ mod tests {
         };
         assert_eq!(args("claude"), Some(vec!["--resume".into(), ID.into()]));
         assert_eq!(args("codex"), Some(vec!["resume".into(), ID.into()]));
-        for id in BUILTIN_PROVIDER_IDS
-            .iter()
-            .filter(|id| !matches!(**id, "claude" | "codex"))
-        {
-            assert_eq!(args(id), None, "{id}");
-            assert!(!declares_resume(id), "{id}");
-        }
+        assert_eq!(args("opencode"), Some(vec!["--session".into(), ID.into()]));
+        assert_eq!(args("grok"), Some(vec!["--resume".into(), ID.into()]));
+        assert_eq!(args("copilot"), Some(vec![format!("--resume={ID}")]));
+        assert_eq!(args("cursor-agent"), Some(vec![format!("--resume={ID}")]));
+        assert_eq!(args("command-code"), None);
+        assert!(!declares_resume("command-code"));
         assert!(declares_resume("claude") && declares_resume("codex"));
+        // An added CLI known by its program gets the way to continue without
+        // its definition saying so; one reached over ACP does not.
+        let added = |executable: &str, connection: &str| {
+            resolve(
+                &Definition {
+                    id: "synthetic-added".into(),
+                    connection: connection.into(),
+                    launch: Some(LaunchDefinition {
+                        executable: executable.into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .launch
+            .unwrap()
+        };
+        for executable in ["agy", "C:\\synthetic\\bin\\AGY.EXE"] {
+            let launch = added(executable, "");
+            assert_eq!(launch.resume_args, ["--conversation", "{session_id}"]);
+            assert_eq!(launch.resume_source, "antigravity_summaries");
+        }
+        assert!(added("agy", "acp").resume_args.is_empty());
+        assert!(added("synthetic-bin", "").resume_args.is_empty());
         assert_eq!(
             resume_args("claude", ID),
             Some(vec!["--resume".into(), ID.into()])

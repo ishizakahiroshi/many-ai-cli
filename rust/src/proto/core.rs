@@ -424,6 +424,22 @@ pub struct SessionCardRow {
     pub orchestration_id: OrchestrationId,
     /// Taken off the session cards with ×; the history still lists it.
     pub card_dismissed: bool,
+    /// Kept at the top of the recent conversations.
+    pub card_pinned: bool,
+    pub card_digest: SessionCardDigest,
+}
+
+/// Rust only: what the recent-conversations list keeps of the AI CLI's own
+/// record, so it is not read on every listing. Masked, one line each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionCardDigest {
+    /// The state of the row it was read for; another one means read again.
+    pub key: String,
+    pub first_request: String,
+    pub last_line: String,
+    /// `talk` (something was said), `silent` (the record holds only
+    /// commands) or empty (no record was readable).
+    pub record: String,
 }
 
 /// `end_reason` of a session stopped by ［すべて終了］ (`/api/kill-all`). It is
@@ -1153,6 +1169,52 @@ pub trait SessionStorage: Send + Sync {
         Err(StorageError {
             kind: StorageErrorKind::Query,
             detail: "session cards unavailable".into(),
+        })
+    }
+    /// Rust only: every row a person started themselves, running, stopped or
+    /// taken off the cards, newest first (the recent-conversations list).
+    fn session_conversation_rows(&self) -> StorageResult<Vec<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "recent conversations unavailable".into(),
+        })
+    }
+    /// Rust only: every row of every kind, the ones that are never cards
+    /// included: any of them may own a conversation of a folder.
+    fn session_all_rows(&self) -> StorageResult<Vec<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "sessions unavailable".into(),
+        })
+    }
+    /// Rust only: pins or unpins the rows of one conversation.
+    fn set_session_cards_pinned(
+        &self,
+        _sessions: &[DbSessionId],
+        _pinned: bool,
+    ) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "session card update unavailable".into(),
+        })
+    }
+    /// Rust only: whether `update_session_card_digest` writes anything (off
+    /// until set). Turning it off removes the lines kept so far from the
+    /// database file.
+    fn set_session_card_lines_kept(&self, _kept: bool) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "session card update unavailable".into(),
+        })
+    }
+    fn update_session_card_digest(
+        &self,
+        _session: DbSessionId,
+        _digest: &SessionCardDigest,
+    ) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "session card update unavailable".into(),
         })
     }
     /// Rust only: one row as the session cards read it, whatever its state.

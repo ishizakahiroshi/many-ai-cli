@@ -445,6 +445,7 @@ impl Decoder<'_> {
                 .integer_value()
                 .map(Value::from)
                 .unwrap_or_else(|| Value::from(-1)),
+            "LenientBool" => Value::Bool(scalar.boolean_value().unwrap_or(false)),
             _ => scalar
                 .string_value()?
                 .map(Value::String)

@@ -385,7 +385,7 @@ fn a_continued_session_opens_its_conversation_with_the_declared_arguments_last()
     for (provider, tail) in [
         ("claude", Some(["--resume", ID])),
         ("codex", Some(["resume", ID])),
-        ("copilot", None),
+        ("command-code", None),
     ] {
         let mut req = request(
             &t,

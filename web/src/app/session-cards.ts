@@ -1,6 +1,8 @@
-// session-cards.ts — 止まった会話のカード（「最近の会話」）の置き場と、一覧への描き方。
+// session-cards.ts — 止まった会話のカード（「最近の会話」）の置き場と、スマホの一覧への描き方。
+// PC のサイドバーは専用の 🕘 タブ（session-card-view.ts）が全部の会話を出す。ここの写しは、
+// スマホと、今の一覧に残る止まった × のカードが使う。
 //
-// 目指す形（plan_session-cards-resume-many-ai-cli.md の C3）:
+// スマホの形（plan_session-cards-resume-many-ai-cli.md の C3）:
 //   - 閉じても落ちても、直近の会話（設定で 10・20・30 本、既定 20）がカードで一覧に残る
 //   - カードを押すと前の画面が出る（session-card-view.ts）。AI はまだ立てない
 //   - × を押したカードは一覧から外れる（履歴には残る）。Hub は AI を止めない
@@ -26,6 +28,8 @@ import {
   sessionCardTitle,
   type SessionCard,
 } from './session-cards-model.js';
+
+export const SESSION_CARDS_REFETCHED_EVENT = 'many-session-cards-refetched';
 
 let cards: SessionCard[] = [];
 let limit = SESSION_CARD_LIMIT_DEFAULT;
@@ -72,6 +76,8 @@ async function fetchCards(): Promise<void> {
     limit = parsed.limit;
     loaded = true;
     if (!unchanged) notify();
+    // 取り直しのきっかけ（終了・登録・固定など）は、🕘 タブも取り直す合図にする。
+    if (typeof document !== 'undefined') document.dispatchEvent(new CustomEvent(SESSION_CARDS_REFETCHED_EVENT));
   } catch (_) {
     // Hub に届かない間は前の写しのまま（つながったときの snapshot で取り直す）。
   }
@@ -156,12 +162,6 @@ export function isStoppedLiveState(state: unknown): boolean {
 // ---- 一覧（サイドバー・スマホ）に描く ------------------------------------------
 
 export interface StoppedCardsSectionOptions {
-  /** 'sidebar' は PC のサイドバーのカード、'mobile' はスマホのホームとドロワーの行。 */
-  variant: 'sidebar' | 'mobile';
-  /** 器を畳んでいるか（sidebar のみ）。 */
-  collapsed?: boolean;
-  /** 畳む・開くを押したとき（sidebar のみ）。 */
-  onToggleCollapsed?: () => void;
   /** カードを押したとき（前の画面を開く）。 */
   onOpen: (card: SessionCard, origin: HTMLElement) => void;
 }
@@ -180,12 +180,10 @@ function providerIconFor(card: SessionCard, size: number): string {
   return card.provider ? providerIconHtml(card.provider, size) : '';
 }
 
-function dismissButton(card: SessionCard, variant: 'sidebar' | 'mobile'): HTMLButtonElement {
+function dismissButton(card: SessionCard): HTMLButtonElement {
   const x = document.createElement('button');
   x.type = 'button';
-  x.className = variant === 'sidebar'
-    ? 'ui-button ui-button--quiet ui-button--compact ui-button--icon dismiss-btn'
-    : `${uiButtonClass('quiet', 'regular', { icon: true })} stopped-card-row-dismiss`;
+  x.className = `${uiButtonClass('quiet', 'regular', { icon: true })} stopped-card-row-dismiss`;
   x.textContent = t('remove');
   const label = t('session_cards_dismiss');
   x.title = t('session_cards_dismiss_tooltip');
@@ -196,39 +194,6 @@ function dismissButton(card: SessionCard, variant: 'sidebar' | 'mobile'): HTMLBu
     void dismissSessionCard(card);
   });
   return x;
-}
-
-function sidebarCard(card: SessionCard, onOpen: StoppedCardsSectionOptions['onOpen']): HTMLElement {
-  const title = sessionCardTitle(card);
-  const folder = sessionCardFolderName(card.cwd);
-  const provider = providerDisplayName(card.provider) || card.provider;
-  const el = document.createElement('div');
-  el.className = 'card stopped-card';
-  el.tabIndex = 0;
-  el.setAttribute('role', 'button');
-  el.dataset.cardDbId = String(card.session_db_id);
-  const tooltip = [title, card.cwd, t('session_cards_open_tooltip')].filter(Boolean).join('\n');
-  el.dataset.tooltip = tooltip;
-  el.setAttribute('aria-label', `${title} · ${provider} · ${t('session_cards_open_tooltip')}`);
-  const meta = [folder && folder !== title ? folder : '', cardTimeText(card)].filter(Boolean).join(' · ');
-  el.innerHTML =
-    `<div class="card-title-row"><span class="card-provider-model">${providerIconFor(card, 14)}</span>` +
-    `<span class="card-label">${escapeHtml(title)}</span></div>` +
-    `<div class="card-meta-row"><span class="card-meta-content"><span class="stopped-card-meta">${escapeHtml(meta)}</span>${skipBadgeHtml(card)}</span></div>`;
-  const actions = document.createElement('div');
-  actions.className = 'card-actions';
-  actions.appendChild(dismissButton(card, 'sidebar'));
-  el.appendChild(actions);
-  const open = () => onOpen(card, el);
-  el.addEventListener('click', (event) => {
-    if ((event.target as Element | null)?.closest('.card-actions')) return;
-    open();
-  });
-  el.addEventListener('keydown', (event) => {
-    if (event.target !== el) return;
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') { event.preventDefault(); open(); }
-  });
-  return el;
 }
 
 function mobileRow(card: SessionCard, onOpen: StoppedCardsSectionOptions['onOpen']): HTMLElement {
@@ -246,68 +211,25 @@ function mobileRow(card: SessionCard, onOpen: StoppedCardsSectionOptions['onOpen
     `<span class="stopped-card-row-meta">${escapeHtml(meta)}${skipBadgeHtml(card)}</span>`;
   open.setAttribute('aria-label', `${title} · ${t('session_cards_open_tooltip')}`);
   open.addEventListener('click', () => onOpen(card, open));
-  row.append(open, dismissButton(card, 'mobile'));
+  row.append(open, dismissButton(card));
   return row;
 }
 
 /**
- * 「最近の会話」の器を作る。止まったカードが 1 枚も無ければ null（器ごと出さない）。
+ * スマホの「最近の会話」の器を作る。止まったカードが 1 枚も無ければ null（器ごと出さない）。
  * 動いている物の印（状態の記号）は付けない。止まった物は印を持たない。
  */
 export function buildStoppedCardsSection(options: StoppedCardsSectionOptions): HTMLElement | null {
   const list = stoppedCardsForList();
   if (list.length === 0) return null;
-  const heading = t('session_cards_heading');
-  if (options.variant === 'mobile') {
-    const section = document.createElement('section');
-    section.className = 'mh-section stopped-cards stopped-cards--mobile';
-    const h = document.createElement('h3');
-    h.className = 'mh-project-header';
-    h.textContent = `${heading} · ${list.length}`;
-    section.appendChild(h);
-    for (const card of list) section.appendChild(mobileRow(card, options.onOpen));
-    return section;
-  }
-  const collapsed = !!options.collapsed;
-  const group = document.createElement('div');
-  group.className = 'project-group stopped-cards';
-  const header = document.createElement('div');
-  header.className = 'project-group-header stopped-cards-header' + (collapsed ? ' project-group-header--collapsed' : '');
-  const titleEl = document.createElement('span');
-  titleEl.className = 'project-group-title';
-  const chevron = document.createElement('span');
-  chevron.className = 'project-group-chevron';
-  chevron.textContent = '▼';
-  chevron.setAttribute('role', 'button');
-  chevron.tabIndex = 0;
-  const chevronTip = collapsed ? t('project_group_expand') : t('project_group_collapse');
-  chevron.dataset.tooltip = chevronTip;
-  chevron.setAttribute('aria-label', chevronTip);
-  chevron.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  const toggle = (event: Event) => {
-    event.stopPropagation();
-    event.preventDefault();
-    options.onToggleCollapsed?.();
-  };
-  chevron.addEventListener('click', toggle);
-  chevron.addEventListener('keydown', (event: KeyboardEvent) => {
-    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') toggle(event);
-  });
-  const name = document.createElement('span');
-  name.className = 'project-group-name';
-  name.textContent = heading;
-  name.title = t('session_cards_heading_tooltip');
-  titleEl.append(chevron, name);
-  const count = document.createElement('span');
-  count.className = 'project-group-meta stopped-cards-count';
-  count.textContent = String(list.length);
-  header.append(titleEl, count);
-  header.addEventListener('click', toggle);
-  const body = document.createElement('div');
-  body.className = 'project-group-body' + (collapsed ? ' hidden' : '');
-  for (const card of list) body.appendChild(sidebarCard(card, options.onOpen));
-  group.append(header, body);
-  return group;
+  const section = document.createElement('section');
+  section.className = 'mh-section stopped-cards stopped-cards--mobile';
+  const h = document.createElement('h3');
+  h.className = 'mh-project-header';
+  h.textContent = `${t('session_cards_heading')} · ${list.length}`;
+  section.appendChild(h);
+  for (const card of list) section.appendChild(mobileRow(card, options.onOpen));
+  return section;
 }
 
 // ---- 設定: 一覧に残す本数（10・20・30） --------------------------------------------
@@ -355,11 +277,54 @@ export function resetSessionCardLimitSetting(): void {
   if (select) select.value = String(SESSION_CARD_LIMIT_DEFAULT);
 }
 
+// ---- 設定: カードの 2 行を保存するか（既定は保存しない） ------------------------------
+
+function saveLinesInput(): HTMLInputElement | null {
+  return document.getElementById('save-conversation-lines') as HTMLInputElement | null;
+}
+
+export async function loadSaveConversationLinesSetting(): Promise<void> {
+  const input = saveLinesInput();
+  if (!input) return;
+  try {
+    const res = await apiFetch('/api/save-conversation-lines');
+    if (!res.ok) return;
+    const data = await res.json();
+    input.checked = data?.save_conversation_lines === true;
+  } catch (_) { /* 読めなければ前の値のまま */ }
+}
+
+export async function saveSaveConversationLinesSetting(): Promise<void> {
+  const input = saveLinesInput();
+  if (!input) return;
+  try {
+    const res = await apiFetch('/api/save-conversation-lines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ save_conversation_lines: input.checked }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (_) {
+    showToast(t('settings_save_conversation_lines_failed'));
+    void loadSaveConversationLinesSetting();
+  }
+}
+
+/** 設定の「すべて既定に戻す」で、切り替えだけを既定（保存しない）へ戻す。 */
+export function resetSaveConversationLinesSetting(): void {
+  const input = saveLinesInput();
+  if (input) input.checked = false;
+}
+
 // 設定の選択の配線。要素を探して listener を付けるだけで、他のモジュールの値は読まない。
 if (typeof document !== 'undefined') {
   limitSelect()?.addEventListener('change', () => { void saveSessionCardLimitSetting(); });
+  saveLinesInput()?.addEventListener('change', () => { void saveSaveConversationLinesSetting(); });
   document.getElementById('settings-btn')?.addEventListener('click', () => {
     const panel = document.getElementById('settings-panel');
-    if (panel && !panel.hidden) void loadSessionCardLimitSetting();
+    if (panel && !panel.hidden) {
+      void loadSessionCardLimitSetting();
+      void loadSaveConversationLinesSetting();
+    }
   });
 }

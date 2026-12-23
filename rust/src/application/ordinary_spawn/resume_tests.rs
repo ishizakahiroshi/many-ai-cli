@@ -18,9 +18,9 @@ use crate::{
 };
 use std::{sync::Mutex, time::Duration};
 
-const CONVERSATION: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+pub(super) const CONVERSATION: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
 
-fn now() -> Timestamp {
+pub(super) fn now() -> Timestamp {
     UNIX_EPOCH + Duration::from_secs(1767323045)
 }
 
@@ -116,21 +116,26 @@ impl crate::application::host_actions::HostDispatch for NoHostActions {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     http: SessionCardHttp,
-    service: Arc<OrdinarySpawnService>,
-    storage: Arc<SqliteSessionStorage>,
+    pub(super) service: Arc<OrdinarySpawnService>,
+    pub(super) storage: Arc<SqliteSessionStorage>,
     capture: Arc<Capture>,
-    project: PathBuf,
-    home: PathBuf,
-    rows: std::cell::Cell<i64>,
+    pub(super) project: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) rows: std::cell::Cell<i64>,
+    pub(super) history: Arc<crate::application::agent_history::AgentHistory>,
     _tasks: crate::hub::task_owner::HubTaskOwner,
     // Last: on Windows the folder cannot be removed while a field above still
     // holds a file inside it.
     root: tempfile::TempDir,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        Self::with_added(vec![])
+    }
+    /// With AI CLIs a person added.
+    pub(super) fn with_added(added: Vec<crate::proto::provider::Definition>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         let trial = root.path().join("trial");
@@ -168,6 +173,7 @@ impl Fixture {
         let registry = Registry::build(
             Layers {
                 embedded: Some(embedded_definitions().unwrap()),
+                user: Some(added),
                 ..Default::default()
             },
             &default_adapters(),
@@ -206,7 +212,7 @@ impl Fixture {
             Some(storage.clone() as Arc<dyn SessionStorage>),
             config,
         )
-        .with_history(history);
+        .with_history(history.clone());
         Self {
             http,
             service,
@@ -215,13 +221,19 @@ impl Fixture {
             project,
             home,
             rows: std::cell::Cell::new(0),
+            history,
             _tasks: tasks,
             root,
         }
     }
     /// A row the Hub recorded for an ordinary start, then closed (a Hub
     /// restart unless `reason` says otherwise).
-    fn stopped(&self, provider: &str, conversation: &str, settings: &LaunchSpec) -> DbSessionId {
+    pub(super) fn stopped(
+        &self,
+        provider: &str,
+        conversation: &str,
+        settings: &LaunchSpec,
+    ) -> DbSessionId {
         self.row(
             provider,
             conversation,
@@ -230,7 +242,7 @@ impl Fixture {
             Some("hub_restart"),
         )
     }
-    fn row(
+    pub(super) fn row(
         &self,
         provider: &str,
         conversation: &str,
@@ -276,7 +288,7 @@ impl Fixture {
         VerifiedConfirmationRequest::after_server_authentication(epoch)
             .with_ui_origin(from_ui.then(|| VerifiedUiOrigin::after_server_verification(epoch)))
     }
-    async fn call(
+    pub(super) async fn call(
         &self,
         method: &str,
         path: &str,
@@ -310,7 +322,7 @@ impl Fixture {
             serde_json::from_slice(&response.body).unwrap(),
         )
     }
-    async fn cards(&self) -> Vec<serde_json::Value> {
+    pub(super) async fn cards(&self) -> Vec<serde_json::Value> {
         let (status, body) = self
             .call("GET", "/api/session-cards", serde_json::Value::Null, true)
             .await;
@@ -326,7 +338,7 @@ impl Fixture {
         )
         .await
     }
-    fn started(&self) -> Vec<WrappedStartRequest> {
+    pub(super) fn started(&self) -> Vec<WrappedStartRequest> {
         std::mem::take(&mut *self.capture.0.lock().unwrap())
     }
     /// The wrapper the captured start launched registers, as it would.
@@ -360,13 +372,13 @@ impl Fixture {
         registration.binding
     }
 }
-fn ids(cards: &[serde_json::Value]) -> Vec<i64> {
+pub(super) fn ids(cards: &[serde_json::Value]) -> Vec<i64> {
     cards
         .iter()
         .map(|c| c["session_db_id"].as_i64().unwrap())
         .collect()
 }
-fn settings() -> LaunchSpec {
+pub(super) fn settings() -> LaunchSpec {
     LaunchSpec {
         model: "synthetic-model".into(),
         permission_mode: "acceptEdits".into(),
@@ -537,7 +549,7 @@ async fn a_stopped_session_is_a_card_continues_once_and_leaves_the_cards_with_x(
 async fn rows_that_cannot_continue_name_the_reason_and_start_nothing() {
     let f = Fixture::new();
     let no_id = f.stopped("claude", "", &settings());
-    let undeclared = f.stopped("copilot", CONVERSATION, &settings());
+    let undeclared = f.stopped("command-code", CONVERSATION, &settings());
     let gone = f.row(
         "codex",
         CONVERSATION,

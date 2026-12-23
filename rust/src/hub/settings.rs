@@ -21,6 +21,7 @@ request_type!(Reconnect { wrapper_reconnect_grace_sec:i64=>"int" });
 request_type!(Input { deferred_enter_ms:i64=>"int" });
 request_type!(IdleTimeout { idle_timeout_min:i64=>"int" });
 request_type!(SessionCardLimit { session_card_limit:i64=>"int" });
+request_type!(SaveConversationLines { save_conversation_lines:bool=>"bool" });
 request_type!(Orchestration { board_notify_mode:String=>"string",spawn_confirm_mode:String=>"string",spawn_confirm_providers:Option<Vec<String>> =>"[]string",child_timeout_seconds:i64=>"int",timeout_respawn:bool=>"bool",max_children_per_parent:Option<i64> =>"*int" });
 impl GoWire for LogConfig {
     const GO_TYPE: &'static str = "ServiceLogConfig";
@@ -81,6 +82,7 @@ pub const PATHS: &[&str] = &[
     "/api/input-config",
     "/api/orchestration-config",
     "/api/session-card-limit",
+    "/api/save-conversation-lines",
 ];
 fn shell_availability(mode: &str, resolver: &Resolver<'_>) -> serde_json::Value {
     if mode == "auto" {
@@ -203,6 +205,9 @@ pub fn handle_with_published(
                 "session_card_limit": config::session_card_limit(c.hub.session_card_limit),
                 "choices": config::SESSION_CARD_LIMITS,
             }),
+            "/api/save-conversation-lines" => {
+                json!({"save_conversation_lines":c.hub.save_conversation_lines})
+            }
             "/api/log-config" => {
                 let mut v = serde_json::to_value(&c.log).expect("log config");
                 v["log_dir"] = c.hub.log_dir.clone().into();
@@ -283,6 +288,11 @@ pub fn handle_with_published(
             }
             snap.config.hub.session_card_limit = body.session_card_limit;
             json!({"ok":true,"session_card_limit":body.session_card_limit})
+        }
+        "/api/save-conversation-lines" => {
+            let body = body!(SaveConversationLines);
+            snap.config.hub.save_conversation_lines = body.save_conversation_lines;
+            json!({"ok":true,"save_conversation_lines":body.save_conversation_lines})
         }
         "/api/log-config" => {
             let mut b = body!(LogConfig);

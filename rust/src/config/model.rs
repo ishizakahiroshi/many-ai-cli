@@ -567,6 +567,16 @@ pub struct HubConfig {
         deserialize_with = "deserialize_lenient_int"
     )]
     pub session_card_limit: i64,
+    /// Whether the two lines a recent-conversations card shows (the first
+    /// request and the last message) are kept in the history database
+    /// (`save_conversation_lines`). Off unless the person turns it on: they
+    /// are then read from the AI CLI's record and held in memory only. A value
+    /// written by hand that is not true reads as off. Rust only.
+    #[serde(
+        rename = "save_conversation_lines",
+        deserialize_with = "deserialize_lenient_bool"
+    )]
+    pub save_conversation_lines: bool,
 }
 /// The numbers of stopped sessions the session cards may keep.
 pub const SESSION_CARD_LIMITS: [i64; 3] = [10, 20, 30];
@@ -586,6 +596,20 @@ fn deserialize_lenient_int<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<i64, D::Error> {
     Ok(lenient_int(&Value::deserialize(deserializer)?))
+}
+/// A yes or no a person may write by hand: only true (or the text "true") is
+/// yes; anything else never fails the file.
+fn deserialize_lenient_bool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    Ok(lenient_bool(&Value::deserialize(deserializer)?))
+}
+fn lenient_bool(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        Value::String(s) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
 }
 fn lenient_int(value: &Value) -> i64 {
     match value {
@@ -614,6 +638,7 @@ impl Default for HubConfig {
             terminal_color: String::new(),
             ai_launch_shell: "auto".into(),
             session_card_limit: 0,
+            save_conversation_lines: false,
         }
     }
 }
@@ -2251,6 +2276,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 yomit: true,
                 jomit: true,
             },
+            Field {
+                yaml: "save_conversation_lines",
+                json: "save_conversation_lines",
+                kind: "LenientBool",
+                yomit: true,
+                jomit: true,
+            },
         ],
         "InputConfig" => &[Field {
             yaml: "deferred_enter_ms",
@@ -3159,7 +3191,7 @@ fn zero(kind: &str) -> Value {
         return Value::Object(Map::new());
     }
     match kind {
-        "bool" => Value::Bool(false),
+        "bool" | "LenientBool" => Value::Bool(false),
         "int" | "LenientInt" => Value::from(0),
         _ => Value::String(String::new()),
     }
@@ -3187,6 +3219,9 @@ fn normalize_node(
     // file still loads (see `lenient_int`; `warnings` names a bad value).
     if kind == "LenientInt" {
         return Ok(Value::from(lenient_int(&value)));
+    }
+    if kind == "LenientBool" {
+        return Ok(Value::Bool(lenient_bool(&value)));
     }
     if kind == "SubscriptionProfiles" {
         let mut out = Map::new();
