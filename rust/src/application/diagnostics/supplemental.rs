@@ -270,6 +270,19 @@ pub(super) async fn subscriptions(
                 ));
                 continue;
             }
+            if provider == crate::application::owners::transcripts::CLAUDE
+                && !owner.deps.paths.is_trial()
+            {
+                use crate::application::chrome_profile::{Registration, inspect};
+                let (level, message) = match inspect(&owner.deps.home, &path) {
+                    Registration::Matches => ("OK", "登録先が一致しています（接続は未確認）"),
+                    Registration::Different => ("WARN", "別の設定ディレクトリが登録されています"),
+                    Registration::Missing => ("WARN", "登録または起動ファイルが見つかりません"),
+                    Registration::Unknown => ("WARN", "登録先を確認できません"),
+                };
+                out.push(Check::new("Claude in Chrome", level, format!("{name}: {message}"),
+                    if level == "OK" { "" } else { "同じ profile で /chrome を確認し、必要なら --chrome --resume で開き直してください" }));
+            }
             let task = TaskCancellation::default();
             let status =
                 owner
@@ -468,9 +481,20 @@ async fn git(
         .ok()?;
     out.success.then_some(out.bytes)
 }
+/// The blanket level an `opencode.json` sets: OpenCode 1's `permission` map
+/// `"*"` entry, else the last rule of OpenCode 2's `permissions` list that
+/// covers every action and resource (the later rule wins there).
 fn permission(bytes: &[u8]) -> Option<String> {
-    serde_json::from_slice::<serde_json::Value>(bytes).ok()?["permission"]["*"]
-        .as_str()
+    let doc = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    if let Some(level) = doc["permission"]["*"].as_str() {
+        return Some(level.to_string());
+    }
+    doc["permissions"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|rule| rule["action"] == "*" && rule["resource"] == "*")
+        .and_then(|rule| rule["effect"].as_str())
         .map(str::to_string)
 }
 fn generated(bytes: &[u8]) -> bool {

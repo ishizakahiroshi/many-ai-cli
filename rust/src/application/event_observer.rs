@@ -306,9 +306,8 @@ impl ApplicationEventObserver {
         else {
             return;
         };
-        let Ok(since) = parse_rfc3339(&snapshot.started_at)
-            .and_then(crate::proto::time::utc)
-            .map(std::time::SystemTime::from)
+        let Ok(since) =
+            parse_rfc3339(&snapshot.started_at).and_then(|started| started.to_system_time_exact())
         else {
             return;
         };

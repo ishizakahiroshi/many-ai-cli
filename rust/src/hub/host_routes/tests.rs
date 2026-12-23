@@ -457,25 +457,18 @@ async fn logical_remote_pin_scope_and_physical_open_guards_stay_distinct() {
     };
     let local_cookie = login_cookie("127.0.0.1:1234");
     let remote_cookie = login_cookie("203.0.113.1:1234");
+    // A request the reverse proxy relayed is logically remote even when the
+    // browser behind it holds the local PIN proof: nothing that opens a window
+    // or starts a program on this machine's desktop runs for it.
     forwarded.headers.push(("Cookie".into(), local_cookie));
-    assert_eq!(owned_response(&router, &forwarded).await.status, 200);
-    assert_eq!(dispatch.opened.lock().unwrap().len(), 1);
+    assert_eq!(owned_response(&router, &forwarded).await.status, 403);
     forwarded.body = serde_json::to_vec(&serde_json::json!({"path":f._installed.path()})).unwrap();
     assert_eq!(owned_response(&router, &forwarded).await.status, 403);
-    assert_eq!(dispatch.opened.lock().unwrap().len(), 1);
     forwarded.path = "/api/agent-log/open".into();
     forwarded.query.push_str("&session_id=bad");
-    assert_eq!(owned_response(&router, &forwarded).await.status, 400);
+    assert_eq!(owned_response(&router, &forwarded).await.status, 403);
     forwarded.query = format!("token=synthetic&session_id={}", binding.session.0);
-    assert_eq!(owned_response(&router, &forwarded).await.status, 200);
-    assert_eq!(
-        dispatch.opened.lock().unwrap()[1],
-        (
-            OpenKind::Directory,
-            paths.root().to_path_buf(),
-            String::new()
-        )
-    );
+    assert_eq!(owned_response(&router, &forwarded).await.status, 403);
     let mut remote = forwarded.clone();
     remote.remote_addr = "203.0.113.1:1234".into();
     remote.headers.last_mut().unwrap().1 = remote_cookie;
@@ -483,7 +476,7 @@ async fn logical_remote_pin_scope_and_physical_open_guards_stay_distinct() {
     remote.path = "/api/open-folder".into();
     remote.body = serde_json::to_vec(&serde_json::json!({"path":paths.root()})).unwrap();
     assert_eq!(owned_response(&router, &remote).await.status, 403);
-    assert_eq!(dispatch.opened.lock().unwrap().len(), 2);
+    assert!(dispatch.opened.lock().unwrap().is_empty());
     forwarded.path = "/api/net-hint".into();
     forwarded.body = br#"{"ssh":true,"host_label":"synthetic","env_kind":"remote"}"#.to_vec();
     assert_eq!(owned_response(&router, &forwarded).await.status, 403);
@@ -494,21 +487,181 @@ async fn logical_remote_pin_scope_and_physical_open_guards_stay_distinct() {
     assert!(!crate::hub::auth::logically_remote(&forwarded));
     assert_eq!(owned_response(&router, &forwarded).await.status, 200);
     assert!(hints.snapshot().ssh);
+    // A foreign Host name makes it logically remote as well.
     forwarded.host = "synthetic.test:49297".into();
+    // The page is served from the name it addressed: an http origin of another
+    // authority is another program's page (audit C04).
+    for (name, value) in &mut forwarded.headers {
+        if name == "Origin" {
+            *value = "http://synthetic.test:49297".into();
+        }
+    }
     forwarded.body = br#"{"ssh":false}"#.to_vec();
     assert!(crate::hub::auth::logically_remote(&forwarded));
     assert_eq!(owned_response(&router, &forwarded).await.status, 403);
     assert!(hints.snapshot().ssh);
     forwarded.path = "/api/open-folder".into();
     forwarded.body = serde_json::to_vec(&serde_json::json!({"path":paths.root()})).unwrap();
+    assert_eq!(owned_response(&router, &forwarded).await.status, 403);
+    assert!(dispatch.opened.lock().unwrap().is_empty());
+    // The user at this PC (loopback peer, local Host, no forwarding header)
+    // still opens folders and the raw log.
+    // A browser here sends the Origin of the page it loaded from this Host.
+    forwarded.host = "127.0.0.1:49297".into();
+    for (name, value) in &mut forwarded.headers {
+        if name == "Origin" {
+            *value = "http://127.0.0.1:49297".into();
+        }
+    }
+    assert!(!crate::hub::auth::logically_remote(&forwarded));
     assert_eq!(owned_response(&router, &forwarded).await.status, 200);
-    assert_eq!(dispatch.opened.lock().unwrap().len(), 3);
+    assert_eq!(dispatch.opened.lock().unwrap().len(), 1);
+    forwarded.path = "/api/agent-log/open".into();
+    forwarded.query = format!("token=synthetic&session_id={}", binding.session.0);
+    assert_eq!(owned_response(&router, &forwarded).await.status, 200);
+    assert_eq!(
+        dispatch.opened.lock().unwrap()[1],
+        (
+            OpenKind::Directory,
+            paths.root().to_path_buf(),
+            String::new()
+        )
+    );
+    // The pickers and the terminal setting go through the same router.
+    for (path, body) in [
+        ("/api/pick-directory", "{}"),
+        ("/api/pick-file", "{}"),
+        ("/api/terminal-app", r#"{"terminal_app":"synthetic.exe"}"#),
+    ] {
+        let mut proxied = forwarded.clone();
+        proxied.path = path.into();
+        proxied.query = "token=synthetic".into();
+        proxied.body = body.as_bytes().to_vec();
+        proxied
+            .headers
+            .push(("X-Forwarded-For".into(), "203.0.113.10".into()));
+        assert_eq!(
+            owned_response(&router, &proxied).await.status,
+            403,
+            "{path}"
+        );
+        assert!(dispatch.picked.lock().unwrap().is_empty(), "{path}");
+    }
     assert_eq!(
         std::fs::read(paths.resource(Resource::Config)).unwrap(),
         before
     );
     assert!(dispatch.picked.lock().unwrap().is_empty());
 }
+#[tokio::test]
+async fn open_dir_path_refuses_other_machines_and_opens_only_what_exists() {
+    let f = fixture();
+    let root = f.http.paths.root().to_path_buf();
+    let log = root.join("synthetic.log");
+    std::fs::write(&log, b"fixture").unwrap();
+    // Another machine, a device or a stream is refused before the file system
+    // or the OS is touched.
+    for bad in [
+        r"\\attacker.example\share\x.log",
+        "//attacker.example/share/x.log",
+        r"\\.\pipe\x",
+    ] {
+        let (status, _) = open_dir_path(&f, bad).await;
+        // Windows names the spelling; elsewhere `\\` is not even absolute.
+        assert!(matches!(status, 400 | 403), "{bad}: {status}");
+    }
+    // A name that does not exist is never handed to the OS, whatever it
+    // contains (a quote would end the quoted argument given to explorer).
+    let missing = root.join("a\"b.log");
+    let (status, _) = open_dir_path(&f, &missing.to_string_lossy()).await;
+    // Windows cannot even resolve such a name (403); elsewhere it is missing.
+    assert!(matches!(status, 403 | 404), "{status}");
+    let (status, _) = open_dir_path(&f, &root.join("missing.log").to_string_lossy()).await;
+    assert_eq!(status, 404);
+    assert!(f.dispatch.opened.lock().unwrap().is_empty());
+    // The ordinary case: the raw log of a conversation is shown in its folder.
+    let (status, body) = open_dir_path(&f, &log.to_string_lossy()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        *f.dispatch.opened.lock().unwrap(),
+        vec![(OpenKind::Reveal, canonical(&log), String::new())]
+    );
+    // Not for a proxied caller, even one that holds a valid session.
+    let mut proxied = request(
+        "/api/open-dir",
+        serde_json::json!({"kind":"path","path":log}),
+    );
+    proxied.host = "synthetic.test".into();
+    assert_eq!(
+        f.http.handle_authenticated(&proxied).await.unwrap().status,
+        403
+    );
+    assert_eq!(f.dispatch.opened.lock().unwrap().len(), 1);
+}
+async fn open_dir_path(f: &Fixture, path: &str) -> (u16, serde_json::Value) {
+    let response = f
+        .http
+        .handle_authenticated(&request(
+            "/api/open-dir",
+            serde_json::json!({"kind":"path","path":path}),
+        ))
+        .await
+        .unwrap();
+    (response.status, value(response))
+}
+
+#[tokio::test]
+async fn path_exists_and_list_subdirs_refuse_unc_and_limit_remote_callers() {
+    let f = fixture();
+    let root = f.http.paths.root().to_path_buf();
+    // The Hub's own folder is `inside`; `other` is a sibling no session uses.
+    let inside = root.join("inside");
+    let other = root.join("other");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let http = HostHttp::new(
+        f.http.paths.clone(),
+        f.http.config.clone(),
+        f.http.core.clone(),
+        Arc::new(FilesService::new(inside.clone(), f.http.paths.clone())),
+        f.dispatch.clone(),
+        None,
+    );
+    let inside_raw = inside.to_string_lossy().into_owned();
+    let other_raw = other.to_string_lossy().into_owned();
+    let unc = r"\\attacker.example\share".to_owned();
+    let slashes = "//attacker.example/share".to_owned();
+    let body = serde_json::json!({"paths":[inside_raw, other_raw, unc, slashes]});
+    // The user at this PC: folders are reported, a UNC spelling never.
+    let local = value(
+        http.handle_authenticated(&request("/api/path-exists", body.clone()))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(local["results"][&inside_raw], true);
+    assert_eq!(local["results"][&other_raw], true);
+    assert_eq!(local["results"][&unc], false);
+    assert_eq!(local["results"][&slashes], false);
+    // A proxied caller learns only about folders it could list anyway.
+    let mut proxied = request("/api/path-exists", body);
+    proxied.host = "synthetic.test".into();
+    let remote = value(http.handle_authenticated(&proxied).await.unwrap());
+    assert_eq!(remote["results"][&inside_raw], true);
+    assert_eq!(remote["results"][&other_raw], false);
+    assert_eq!(remote["results"][&unc], false);
+    // list-subdirs also refuses the spelling instead of connecting.
+    for bad in [&unc, &slashes] {
+        let response = http
+            .handle_authenticated(&request(
+                "/api/list-subdirs",
+                serde_json::json!({ "path": bad }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 400, "{bad}");
+    }
+}
+
 #[tokio::test]
 async fn default_open_judges_the_canonical_name_and_shows_other_types_in_their_folder() {
     let f = fixture();

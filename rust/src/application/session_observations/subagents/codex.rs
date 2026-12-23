@@ -3,11 +3,11 @@ use crate::{
     config::RuntimePaths,
     proto::{
         self, SubagentNode, SubagentTree,
-        time::{Timestamp, parse_rfc3339, utc},
+        time::{Timestamp, local_date, parse_rfc3339},
         wire::{Field, GoWire, Schema},
     },
 };
-use chrono::{Datelike, Local};
+use jiff::ToSpan;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -302,17 +302,15 @@ fn scan_days(
     now: Timestamp,
     state: &mut State,
 ) {
-    let (Ok(from), Ok(now)) = (utc(from), utc(now)) else {
+    let (Ok(mut start), Ok(today)) = (local_date(from), local_date(now)) else {
         return;
     };
-    let mut start = from.with_timezone(&Local).date_naive();
-    let mut end = now.with_timezone(&Local).date_naive();
+    let mut end = today;
     if end < start {
         std::mem::swap(&mut start, &mut end)
     }
-    let today = now.with_timezone(&Local).date_naive();
     for i in 0..32 {
-        let Some(day) = start.checked_add_days(chrono::Days::new(i)) else {
+        let Ok(day) = start.checked_add(i.days()) else {
             break;
         };
         if day > end {
@@ -410,12 +408,10 @@ fn signals(
         let signal = signals.entry(id).or_default();
         match meta.payload.item.kind.as_str() {
             "started" => signal.started = true,
-            "completed" | "interrupted" => {
-                if !signal.terminal {
-                    signal.terminal = true;
-                    signal.failed = meta.payload.item.kind == "interrupted";
-                    signal.finished = meta.payload.completed_at_ms
-                }
+            "completed" | "interrupted" if !signal.terminal => {
+                signal.terminal = true;
+                signal.failed = meta.payload.item.kind == "interrupted";
+                signal.finished = meta.payload.completed_at_ms
             }
             _ => {}
         }

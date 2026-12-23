@@ -147,7 +147,6 @@ fn trial_discovery_thread_follow_and_parser_refuse_outside_directory_alias() {
 }
 #[test]
 fn codex_thread_follow_rejects_subagent_and_parallel_peer_then_selects_latest_user_thread() {
-    use chrono::{Datelike, Local};
     let root = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::trial(
         root.path(),
@@ -156,9 +155,7 @@ fn codex_thread_follow_rejects_subagent_and_parallel_peer_then_selects_latest_us
     )
     .unwrap();
     let start = parse_rfc3339("2026-10-05T00:00:00Z").unwrap();
-    let day = crate::proto::time::utc(start)
-        .unwrap()
-        .with_timezone(&Local);
+    let day = crate::proto::time::local_date(start).unwrap();
     let dir = root
         .path()
         .join("sessions")
@@ -228,7 +225,6 @@ fn codex_thread_follow_rejects_subagent_and_parallel_peer_then_selects_latest_us
 /// rollout that began later in the same directory is not its next thread.
 #[test]
 fn codex_thread_follow_reads_the_last_record_when_the_modification_time_stands_still() {
-    use chrono::{Datelike, Local};
     let root = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::trial(
         root.path(),
@@ -237,9 +233,7 @@ fn codex_thread_follow_reads_the_last_record_when_the_modification_time_stands_s
     )
     .unwrap();
     let start = parse_rfc3339("2026-10-05T00:00:00Z").unwrap();
-    let day = crate::proto::time::utc(start)
-        .unwrap()
-        .with_timezone(&Local);
+    let day = crate::proto::time::local_date(start).unwrap();
     let dir = root
         .path()
         .join("sessions")
@@ -367,4 +361,21 @@ fn intent_line_keeps_next_and_unverified_and_leaves_the_board_tails_out() {
     );
     assert_eq!(intent_text("done. 計画: docs/plan_x.md"), None);
     assert_eq!(intent_text("done."), None);
+}
+
+/// A transcript the session switched to (`/clear`, `/new`) is read from its
+/// start as live when it was written moments ago, so a turn that ended in a
+/// DONE block before the switch was noticed is not lost to the prime (which
+/// reads only the last entry). A resumed, older conversation is still primed.
+#[test]
+fn a_switched_transcript_is_read_from_its_start_only_when_it_is_new() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("new.jsonl");
+    fs::write(&path, "{}\n").unwrap();
+    assert!(super::file_is_fresh(&fs::File::open(&path).unwrap()));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    assert!(!super::file_is_fresh(&fs::File::open(&path).unwrap()));
 }

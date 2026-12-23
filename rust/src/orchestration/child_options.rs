@@ -32,6 +32,9 @@ pub struct RegisteredProviders {
     /// path gives: never a child, a relay role, a routine or the parent of
     /// either.
     human_only: BTreeMap<String, &'static str>,
+    /// Whether the definition's own launch arguments contain a bypass flag (it then
+    /// runs unattended whatever tier the Hub shows).
+    launch_bypass: BTreeMap<String, bool>,
 }
 
 impl RegisteredProviders {
@@ -40,6 +43,7 @@ impl RegisteredProviders {
         let mut takes_model = BTreeMap::new();
         let mut takes_effort = BTreeMap::new();
         let mut human_only = BTreeMap::new();
+        let mut launch_bypass = BTreeMap::new();
         for summary in registry.list() {
             // A provider that only a person drives (this is checked for the
             // built-in ids too, whatever a layer wrote).
@@ -64,6 +68,17 @@ impl RegisteredProviders {
             };
             takes_model.insert(summary.id.clone(), !launch.model_args.is_empty());
             takes_effort.insert(summary.id.clone(), !launch.effort_args.is_empty());
+            let own: Vec<String> = launch
+                .args
+                .iter()
+                .chain(launch.model_args.iter())
+                .chain(launch.effort_args.iter())
+                .cloned()
+                .collect();
+            launch_bypass.insert(
+                summary.id.clone(),
+                crate::hub::provider_confirmations::args_bypass(&own),
+            );
             headless.insert(summary.id, launch.headless.is_some());
         }
         Self {
@@ -71,7 +86,12 @@ impl RegisteredProviders {
             takes_model,
             takes_effort,
             human_only,
+            launch_bypass,
         }
+    }
+    /// Whether a registered provider's own launch arguments bypass approvals.
+    pub fn launch_bypass(&self, provider: &str) -> bool {
+        self.launch_bypass.get(provider).copied().unwrap_or(false)
     }
     /// Whether only a person drives `provider` (reached over ACP, or a terminal
     /// provider declared `human_only`); no automation may use it.
@@ -222,7 +242,7 @@ const FALLBACK: Row = Row {
 };
 
 /// Neither a built-in child provider nor the shell: a registered AI CLI.
-fn is_registered_child_provider(provider: &str) -> bool {
+pub(crate) fn is_registered_child_provider(provider: &str) -> bool {
     let provider = provider.trim();
     !provider.is_empty() && provider != "shell" && !ORCHESTRATION_PROVIDERS.contains(&provider)
 }
@@ -280,6 +300,15 @@ pub fn permission_preset_approval(
     requested: &str,
     cfg: &OrchestrationConfig,
 ) -> ChildApproval {
+    // A registered AI CLI is not in the table, so it would fall to `FALLBACK`
+    // and a `bounded` request would become `bypassPermissions`. It gets no
+    // built-in permission flags whatever the caller asked for.
+    if is_registered_child_provider(provider) {
+        return ChildApproval {
+            tier: config::PERMISSION_PRESET_ATTENDED.into(),
+            ..Default::default()
+        };
+    }
     let row = TABLE
         .iter()
         .find(|row| row.provider == provider.trim())
@@ -294,7 +323,10 @@ pub fn permission_preset_approval(
                 config::PERMISSION_PRESET_BOUNDED,
             ),
         },
-        _ => (row.full, config::PERMISSION_PRESET_FULL, ""),
+        config::PERMISSION_PRESET_FULL => (row.full, config::PERMISSION_PRESET_FULL, ""),
+        // A value the schema does not know never widens access (callers
+        // validate it first; this is the last line of defence).
+        _ => (EMPTY, config::PERMISSION_PRESET_ATTENDED, ""),
     };
     ChildApproval {
         permission_mode: fields.permission_mode.into(),
@@ -363,6 +395,9 @@ fn drop_requested_mode_when_children_are_attended(
     if is_human || cfg.child_full_bypass_enabled() {
         return;
     }
+    drop_widening_modes(body);
+}
+fn drop_widening_modes(body: &mut ChildSpawnRequest) {
     body.permission_mode.clear();
     if body.sandbox.trim() != "read-only" {
         body.sandbox.clear();
@@ -370,6 +405,48 @@ fn drop_requested_mode_when_children_are_attended(
     if !matches!(body.ask_for_approval.trim(), "untrusted" | "on-request") {
         body.ask_for_approval.clear();
     }
+}
+/// Orders the permission tiers: attended < bounded < full. A value the schema
+/// does not know counts as the widest, so it never passes a ceiling check.
+pub fn tier_rank(tier: &str) -> u8 {
+    match tier.trim() {
+        config::PERMISSION_PRESET_ATTENDED => 0,
+        config::PERMISSION_PRESET_BOUNDED => 1,
+        _ => 2,
+    }
+}
+/// The widest tier a request that no person verified may ask for:
+/// `child_permission_default`, or attended while `child_full_bypass` is off.
+pub fn autonomous_tier_ceiling(cfg: &OrchestrationConfig) -> String {
+    if cfg.child_full_bypass_enabled() {
+        cfg.child_permission_default_tier()
+    } else {
+        config::PERMISSION_PRESET_ATTENDED.to_owned()
+    }
+}
+/// A spawn-child request from a session's own credential (no verified person)
+/// cannot widen what the Hub is configured to allow: a tier above the
+/// ceiling is lowered to it, and the raw approval fields (`permission_mode`,
+/// codex `sandbox` / `ask_for_approval`) it could use to step around the tier
+/// are dropped except for codex's restrictive values. A registered AI CLI has
+/// no tier table and keeps its own mode handling. A person's later decision in
+/// the confirmation dialog can still raise the tier.
+pub fn confine_autonomous_request(
+    body: &mut ChildSpawnRequest,
+    cfg: &OrchestrationConfig,
+    ai_wrote_tier: bool,
+) {
+    if is_registered_child_provider(&body.provider) {
+        return;
+    }
+    let ceiling = autonomous_tier_ceiling(cfg);
+    let preset = body.permission_preset.trim();
+    // Only a tier the AI wrote is lowered; one a person remembered for the role
+    // ("next time too") was filled in by the Hub and is theirs.
+    if ai_wrote_tier && !preset.is_empty() && tier_rank(preset) > tier_rank(&ceiling) {
+        body.permission_preset = ceiling;
+    }
+    drop_widening_modes(body);
 }
 /// `child_full_bypass: false` holds a built-in child to the attended tier. A
 /// registered CLI has no tier table, and its definition maps every approval
@@ -714,7 +791,8 @@ mod tests {
             actual.allowed_tools = prepared.grants().allowed_tools().to_vec();
             // U49 changed the built-in bounded lists on purpose for Copilot and
             // where Claude Code has no sandbox (config's tests pin them). Where
-            // it has one, Claude's list is still the Go version's.
+            // it has one, Claude's list is still the Go version's, apart from
+            // the `git commit` forms (below).
             let mut expected = case["approval"].clone();
             if input["tools"].is_null()
                 && input["existing_tools"].as_array().is_none_or(Vec::is_empty)
@@ -725,7 +803,29 @@ mod tests {
                 )
                 .unwrap();
                 if body.provider == "claude" && config::CLAUDE_SANDBOX {
-                    assert_eq!(expected["allowed_tools"], built_in, "unchanged {name}");
+                    // The one deliberate change since the Go version (2026-12-16,
+                    // followups plan B): `git commit` only as `-m` / `-am`, so a
+                    // bounded child cannot commit a message read from a file.
+                    let go_with_commit_forms: Vec<serde_json::Value> = expected["allowed_tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|tool| {
+                            if tool == "Bash(git commit *)" {
+                                vec![
+                                    "Bash(git commit -m *)".into(),
+                                    "Bash(git commit -am *)".into(),
+                                ]
+                            } else {
+                                vec![tool.clone()]
+                            }
+                        })
+                        .collect();
+                    assert_eq!(
+                        serde_json::Value::Array(go_with_commit_forms),
+                        built_in,
+                        "unchanged {name}"
+                    );
                 }
                 expected["allowed_tools"] = built_in;
             }
@@ -823,7 +923,7 @@ mod tests {
                     prepared
                         .grants()
                         .allowed_tools()
-                        .contains(&"Bash(git commit *)".into())
+                        .contains(&"Bash(git commit -m *)".into())
                 );
             } else {
                 assert_eq!(prepared.grants().allowed_tools(), tools);
@@ -831,6 +931,30 @@ mod tests {
             let wire = serde_json::to_value(prepared.request()).unwrap();
             assert!(wire.get("allowed_tools").is_none());
             assert!(wire.get("grant_folder_trust").is_none());
+        }
+    }
+
+    /// A registered AI CLI is not in the table: a preset for it (an ordinary
+    /// start passes one straight in) must not fall to the full-access row.
+    #[test]
+    fn a_registered_provider_never_gets_full_access_from_a_preset() {
+        let cfg = OrchestrationConfig::default();
+        for preset in [
+            config::PERMISSION_PRESET_BOUNDED,
+            config::PERMISSION_PRESET_FULL,
+            config::PERMISSION_PRESET_ATTENDED,
+            "unknown",
+        ] {
+            let approval = permission_preset_approval("synthetic-custom", preset, &cfg);
+            assert_eq!(
+                approval.tier,
+                config::PERMISSION_PRESET_ATTENDED,
+                "{preset}"
+            );
+            assert!(approval.permission_mode.is_empty(), "{preset}");
+            assert!(approval.sandbox.is_empty(), "{preset}");
+            assert!(!approval.risk_confirmed, "{preset}");
+            assert!(approval.allowed_tools.is_empty(), "{preset}");
         }
     }
 
@@ -1381,5 +1505,93 @@ mod tests {
             crate::orchestration::headless::build_argv(&headless, &[], "1+1"),
             vec!["-p".to_owned(), "1+1".to_owned()]
         );
+    }
+
+    #[test]
+    fn an_unknown_preset_never_widens_access() {
+        let cfg = OrchestrationConfig::default();
+        for provider in ["claude", "codex", "copilot", "opencode", "grok"] {
+            for preset in ["yolo", "FULL", "none", "full;"] {
+                let approval = permission_preset_approval(provider, preset, &cfg);
+                assert_eq!(
+                    approval.tier,
+                    config::PERMISSION_PRESET_ATTENDED,
+                    "{provider} {preset}"
+                );
+                assert!(approval.permission_mode.is_empty(), "{provider} {preset}");
+                assert!(approval.sandbox.is_empty(), "{provider} {preset}");
+                assert!(!approval.risk_confirmed, "{provider} {preset}");
+            }
+            assert_eq!(
+                permission_preset_approval(provider, "full", &cfg).tier,
+                config::PERMISSION_PRESET_FULL
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_nobody_verified_cannot_exceed_the_ceiling_or_bring_its_own_mode() {
+        let mut cfg = OrchestrationConfig {
+            child_permission_default: "bounded".into(),
+            ..Default::default()
+        };
+        let asked = ChildSpawnRequest {
+            provider: "codex".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        let mut body = asked.clone();
+        confine_autonomous_request(&mut body, &cfg, true);
+        assert_eq!(body.permission_preset, "bounded");
+        assert!(body.permission_mode.is_empty());
+        assert!(body.sandbox.is_empty());
+        assert!(body.ask_for_approval.is_empty());
+        // What asks for no more than attended is kept.
+        let mut careful = ChildSpawnRequest {
+            provider: "codex".into(),
+            permission_preset: "attended".into(),
+            sandbox: "read-only".into(),
+            ask_for_approval: "on-request".into(),
+            ..Default::default()
+        };
+        confine_autonomous_request(&mut careful, &cfg, true);
+        assert_eq!(careful.permission_preset, "attended");
+        assert_eq!(careful.sandbox, "read-only");
+        assert_eq!(careful.ask_for_approval, "on-request");
+        // No ceiling configured (full by default): the tier stays, raw modes go.
+        cfg.child_permission_default.clear();
+        let mut open = asked.clone();
+        confine_autonomous_request(&mut open, &cfg, true);
+        assert_eq!(open.permission_preset, "full");
+        assert!(open.permission_mode.is_empty());
+        // `child_full_bypass: false` holds everything to attended.
+        cfg.child_full_bypass = Some(false);
+        let mut held = asked;
+        confine_autonomous_request(&mut held, &cfg, true);
+        assert_eq!(held.permission_preset, "attended");
+        // A registered AI CLI keeps its own mode handling.
+        let mut registered = ChildSpawnRequest {
+            provider: "fixture-plain".into(),
+            permission_mode: "acceptEdits".into(),
+            ..Default::default()
+        };
+        confine_autonomous_request(&mut registered, &cfg, true);
+        // A tier that was not the AI's own (filled in from what the person
+        // remembered) is not lowered, but the raw modes still go.
+        cfg.child_full_bypass = None;
+        cfg.child_permission_default = "bounded".into();
+        let mut remembered = ChildSpawnRequest {
+            provider: "codex".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            ..Default::default()
+        };
+        confine_autonomous_request(&mut remembered, &cfg, false);
+        assert_eq!(remembered.permission_preset, "full");
+        assert!(remembered.permission_mode.is_empty());
+        assert_eq!(registered.permission_mode, "acceptEdits");
     }
 }

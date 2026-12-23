@@ -282,6 +282,54 @@ fn credential_settings_failed(
         _ => error,
     }
 }
+/// A bounded child without a sandbox runs Git with the hooks and filters its
+/// repository's config names switched off (audit C09). Those names are the
+/// repository's own, so they are read first, with the environment the child
+/// gets, and each is overridden in `process.env`; `disable_hooks` then adds
+/// the fixed settings after them. Git that is not installed has nothing to run.
+async fn disable_repository_programs(
+    context: &WrapperContext<'_>,
+    process: &mut ProcessPlan,
+    cancel: &Cancellation,
+) -> io::Result<()> {
+    let lookup = crate::process::git::named_programs_lookup(
+        crate::files::resolve_git(),
+        context.cwd.to_path_buf(),
+        process.env.clone(),
+    );
+    let listed = match crate::process::run_capped(&lookup, cancel).await {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    crate::process::git::disable_named_programs(&mut process.env, &listed)
+}
+/// What `NAME=value` entries a PowerShell launch must restore after the
+/// profiles ran: the provider environment, plus the variables the hooks added
+/// to the plan (the Git settings of a bounded child, the Go cache), which the
+/// payload built before the hooks ran cannot know (audit C09).
+fn payload_environment(
+    child: &[String],
+    env: &BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>>,
+) -> Vec<String> {
+    let names: Vec<String> = env
+        .iter()
+        .filter(|(_, value)| value.is_some())
+        .filter_map(|(name, _)| name.to_str())
+        .filter(|name| {
+            let upper = name.to_ascii_uppercase();
+            upper.starts_with("GIT_CONFIG_")
+                || matches!(
+                    upper.as_str(),
+                    "GIT_NO_LAZY_FETCH" | "GIT_ALLOW_PROTOCOL" | "GOCACHE"
+                )
+        })
+        .map(str::to_owned)
+        .collect();
+    let mut environment = child.to_vec();
+    environment.push(super::launch_payload::protected_names_entry(child, &names));
+    environment
+}
 #[allow(clippy::too_many_arguments)]
 fn apply_hooks(
     context: &WrapperContext<'_>,
@@ -500,6 +548,65 @@ async fn launch_version(
     })
     .await
 }
+/// A provider that declares version variants, run with a subscription profile,
+/// is not started when its version could not be read (a timeout, a failing
+/// `--version`): "unknown" would follow the definition as written, as a CLI of
+/// the older version does, and the folders and service file that keep the
+/// profile apart from the person's own settings would be left out (audit C22).
+/// Without a profile an unknown version still launches as written.
+fn require_readable_version(
+    context: &WrapperContext<'_>,
+    provider: &str,
+    version: Option<&str>,
+) -> io::Result<()> {
+    if version.is_some_and(|line| !line.trim().is_empty()) {
+        return Ok(());
+    }
+    if crate::profile::subscriptions::session_profile(
+        context.paths,
+        context.home_dir,
+        context.config,
+        provider,
+        context.environment,
+    )
+    .is_none()
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "the version of this AI CLI could not be read, so the subscription profile cannot be kept apart from your own settings and the CLI was not started",
+    ))
+}
+/// A version that was read but that no variant matches, and that is not an old
+/// one either, is not run with a subscription profile as if it were the older
+/// version: the profile's folders and service file would be left out (audit
+/// C22). `matched` is what the launch selected for `version`.
+fn require_matched_version(
+    context: &WrapperContext<'_>,
+    provider: &str,
+    version: Option<&str>,
+    launch: &LaunchPlan,
+) -> io::Result<()> {
+    let Some(line) = version.filter(|line| !line.trim().is_empty()) else {
+        return Ok(());
+    };
+    if !launch.version_variant.is_empty()
+        || crate::profile::version_variant::names_an_old_version(line)
+        || crate::profile::subscriptions::session_profile(
+            context.paths,
+            context.home_dir,
+            context.config,
+            provider,
+            context.environment,
+        )
+        .is_none()
+    {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "the version of this AI CLI is not one this tool knows how to keep a subscription profile apart in, so the CLI was not started",
+    ))
+}
 /// What this launch sets in the provider's own environment, and the restart
 /// a subscription profile needs before it starts.
 struct ProviderEnvironment {
@@ -583,7 +690,11 @@ pub async fn run_cli(
     // has its CLI's version read first: it decides how the model, the effort
     // and the login are passed. An unknown version launches as written.
     let version = match launch::version_probe(context.config, provider, &provider_registry) {
-        Some(probe) => launch_version(&context, provider, &probe, cancel).await,
+        Some(probe) => {
+            let version = launch_version(&context, provider, &probe, cancel).await;
+            require_readable_version(&context, provider, version.as_deref())?;
+            Some(version)
+        }
         None => None,
     };
     let mut launch = launch::prepare_launch_with_registry_for_version(
@@ -591,10 +702,13 @@ pub async fn run_cli(
         provider,
         WrapperArgs::parse(args),
         &provider_registry,
-        version.as_deref(),
+        version.as_ref().and_then(|line| line.as_deref()),
         context.environment,
     )
     .map_err(io::Error::other)?;
+    if let Some(line) = &version {
+        require_matched_version(&context, provider, line.as_deref(), &launch)?;
+    }
     if !launch.version_variant.is_empty() {
         // Why a chosen model or effort did not reach this version of the CLI
         // (for example a config environment the user set that is not a JSON
@@ -686,6 +800,11 @@ pub async fn run_cli(
         )?;
         install_shell_bootstrap(&mut process, &context, mode, shell_executable, &payload)?;
         prepared_payload = Some(payload);
+    }
+    if launch.required_hooks.contains(&LaunchHook::NoGitHooks) {
+        // Before registration: a bounded child whose repository config cannot
+        // be read for the programs it names does not start (audit C09).
+        disable_repository_programs(&context, &mut process, cancel).await?;
     }
     let session_shell = registration_shell(provider, selected_shell.as_ref(), command.as_ref());
     let registration = registration(&context, &launch, &session_shell, &provider_revision)?;
@@ -794,7 +913,8 @@ pub async fn run_cli(
                     &command,
                     context.cwd,
                     launch.required_hooks.contains(&LaunchHook::Utf8Console),
-                    &child,
+                    // What the hooks added to the plan is protected too.
+                    &payload_environment(&child, &process.env),
                 )?;
                 install_shell_bootstrap(process, &context, mode, shell_executable, &payload)?;
                 prepared_payload = Some(payload);
@@ -984,7 +1104,7 @@ async fn run_headless(
             prefix: std::path::PathBuf::from("headless").join(format!(
                 "{}_{}",
                 launch.provider.replace(['/', '\\'], "_"),
-                chrono::Local::now().format("%Y%m%d-%H%M%S.%3f")
+                jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S.%3f")
             )),
         }),
         event_capacity: 1024,
@@ -1668,6 +1788,141 @@ mod tests {
         };
         assert!(!failed_path.exists());
         assert!(process.env.contains_key(std::ffi::OsStr::new(PAYLOAD_ENV)));
+    }
+
+    /// Audit C09 (D03): the payload a PowerShell launch restores from protects
+    /// the Git settings the hooks put in the plan, not only what the provider
+    /// environment held before the hooks ran. Synthetic folders only.
+    #[test]
+    fn the_powershell_payload_protects_what_the_hooks_added_to_the_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        let installed = temp.path().join("installed");
+        std::fs::create_dir(&installed).unwrap();
+        let paths = RuntimePaths::trial(&runtime, 49441, &installed).unwrap();
+        let child = vec!["SYNTHETIC_PLAIN=kept".to_owned()];
+        let names_of = |environment: &[String]| -> Vec<String> {
+            let payload = PreparedLaunchPayload::create(
+                &paths,
+                &ResolvedCommand {
+                    executable: "synthetic-provider".into(),
+                    args: vec![],
+                    shell_shim: None,
+                },
+                temp.path(),
+                false,
+                environment,
+            )
+            .unwrap();
+            let decoded: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(payload.path()).unwrap()).unwrap();
+            decoded["protected_environment_names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        };
+        // What the payload was made from before the hooks: no Git setting.
+        let before = names_of(&child);
+        assert!(!before.iter().any(|n| n.starts_with("GIT_")));
+        // The hooks' environment: protected.
+        let mut env = BTreeMap::new();
+        crate::process::git::disable_hooks(&mut env);
+        env.insert("SYNTHETIC_PLAIN".into(), Some("changed".into()));
+        let after = names_of(&payload_environment(&child, &env));
+        for name in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_NO_LAZY_FETCH",
+            "GIT_ALLOW_PROTOCOL",
+        ] {
+            assert!(after.iter().any(|n| n == name), "{name}: {after:?}");
+        }
+        // A variable the hooks did not add is not newly protected.
+        assert!(!after.iter().any(|n| n == "SYNTHETIC_PLAIN"));
+    }
+
+    /// Audit C22: a version that cannot be read does not start a CLI with a
+    /// subscription profile as if it were the older version.
+    #[test]
+    fn an_unreadable_version_stops_a_profile_launch_but_not_a_plain_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        let installed = temp.path().join("installed");
+        let home = runtime.join("home");
+        let cwd = runtime.join("project");
+        for directory in [&runtime, &installed, &home, &cwd] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let paths = RuntimePaths::trial(&runtime, 49443, &installed).unwrap();
+        let mut config = Config::defaults(&paths);
+        config.subscriptions.insert(
+            "opencode".into(),
+            vec![crate::config::SubscriptionProfile {
+                id: "work".into(),
+                ..Default::default()
+            }],
+        );
+        let (environment, _) = crate::profile::subscriptions::SubscriptionLauncher::new(
+            paths.clone(),
+            home.clone(),
+            runtime.clone(),
+        )
+        .launch(&config, "opencode", "work", &[])
+        .unwrap();
+        let executable = temp.path().join("synthetic-runner.exe");
+        let context = |environment: &'static [String]| WrapperContext {
+            config: &config,
+            paths: &paths,
+            cwd: &cwd,
+            executable: &executable,
+            environment,
+            shell: "synthetic-shell",
+            terminal_size: TerminalSize { cols: 80, rows: 24 },
+            home_dir: &home,
+        };
+        let with_profile: &'static [String] = Box::leak(environment.into_boxed_slice());
+        let profile = context(with_profile);
+        assert!(require_readable_version(&profile, "opencode", None).is_err());
+        assert!(require_readable_version(&profile, "opencode", Some("  ")).is_err());
+        assert!(require_readable_version(&profile, "opencode", Some("opencode v2.5.1")).is_ok());
+        assert!(require_readable_version(&profile, "opencode", Some("1.19.5")).is_ok());
+        // No profile in the environment: an unknown version launches as written.
+        let plain = context(&[]);
+        assert!(require_readable_version(&plain, "opencode", None).is_ok());
+        // A version that was read: v2 (a variant matches) and v1 pass; a line that
+        // no variant matches and that is no old version does not run a profile.
+        let registry = launch::provider_registry_for_config(&config).unwrap();
+        let planned = |line: &str| {
+            launch::prepare_launch_with_registry_for_version(
+                &config,
+                "opencode",
+                WrapperArgs::parse(&[]),
+                &registry,
+                Some(line),
+                with_profile,
+            )
+            .unwrap()
+        };
+        for (line, allowed) in [
+            ("opencode v2.5.1", true),
+            ("1.19.5", true),
+            ("opencode v0.9.0", true),
+            ("nightly-build", false),
+            ("opencode", false),
+        ] {
+            let plan = planned(line);
+            assert_eq!(
+                require_matched_version(&profile, "opencode", Some(line), &plan).is_ok(),
+                allowed,
+                "{line}"
+            );
+            // Without a profile every version launches as before.
+            assert!(require_matched_version(&plain, "opencode", Some(line), &plan).is_ok());
+        }
     }
 
     /// OpenCode v2 with a subscription profile: the interactive session, a

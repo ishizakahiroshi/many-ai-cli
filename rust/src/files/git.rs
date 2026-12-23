@@ -139,6 +139,11 @@ impl<'a> Git<'a> {
         if timeout.is_zero() {
             return Err("git command timed out".into());
         }
+        if super::git_lock::refuses_git(cwd) {
+            return Err(
+                "git was not started: the repository names a network share or device".into(),
+            );
+        }
         let mut all = vec![
             "-C".into(),
             cwd.as_os_str().into(),

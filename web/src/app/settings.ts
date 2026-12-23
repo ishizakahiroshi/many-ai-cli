@@ -7,6 +7,7 @@ import { confirmationLabels, type ConfirmationAction } from './confirmation-labe
 import { uiButtonClass, uiIconHtml, uiModalClass } from './ui-components.js';
 import { getNotificationVolume, setNotificationVolume, STORAGE_NOTIFY_SOUND_VOLUME_KEY } from './notification-volume.js';
 import { apiFetch, escapeHtml, showToast, ti18n, token, withAssetTicket } from './util.js';
+import { hostActionsAvailable } from './host-actions.js';
 import { httpsUrlOrEmpty } from './url-detect.js';
 import { DEFAULT_USAGE_LINKS, DEFAULT_VOICE_GRACE_SEC, FONTSIZE_MAP, STORAGE_DESKTOP_NOTIFY_ENABLED_KEY, STORAGE_DISPLAY_LOCKED_MODE_KEY, STORAGE_FONTSIZE_KEY, STORAGE_SIDEBAR_DENSITY_KEY, STORAGE_LANG_KEY, STORAGE_MOBILE_INPUT_TOOLS_KEY, STORAGE_PC_INPUT_TOOLS_KEY, STORAGE_NOTIFY_SOUND_CUSTOM_KEY, STORAGE_NOTIFY_SOUND_ENABLED_KEY, STORAGE_NOTIFY_SOUND_TYPE_KEY, STORAGE_PUSH_NOTIFY_ENABLED_KEY, STORAGE_QUICK_CMD_1_KEY, STORAGE_QUICK_CMD_2_KEY, STORAGE_QUICK_CMD_3_KEY, STORAGE_QUICK_CMD_4_KEY, STORAGE_QUICK_CMD_5_KEY, STORAGE_QUICK_CMD_6_KEY, STORAGE_QUICK_CMD_7_KEY, STORAGE_QUICK_CMD_8_KEY, STORAGE_QUICK_CMD_9_KEY, STORAGE_QUICK_CMD_10_KEY, STORAGE_QUICK_CMD_1_SHOW_KEY, STORAGE_QUICK_CMD_2_SHOW_KEY, STORAGE_QUICK_CMD_3_SHOW_KEY, STORAGE_QUICK_CMD_4_SHOW_KEY, STORAGE_QUICK_CMD_5_SHOW_KEY, STORAGE_QUICK_CMD_6_SHOW_KEY, STORAGE_QUICK_CMD_7_SHOW_KEY, STORAGE_QUICK_CMD_8_SHOW_KEY, STORAGE_QUICK_CMD_9_SHOW_KEY, STORAGE_QUICK_CMD_10_SHOW_KEY, STORAGE_THEME_KEY, STORAGE_TRIGGER_ENABLED_KEY, STORAGE_TRIGGER_PHRASE_KEY, STORAGE_USAGE_LINK_CLAUDE_KEY, STORAGE_USAGE_LINK_CODEX_KEY, STORAGE_USAGE_LINK_COPILOT_KEY, STORAGE_USAGE_LINK_CURSOR_AGENT_KEY, STORAGE_USAGE_LINK_OLLAMA_KEY, STORAGE_USAGE_LINK_LM_STUDIO_KEY, STORAGE_USAGE_LINK_OPENCODE_KEY, STORAGE_USAGE_LINK_GROK_KEY, STORAGE_USAGE_LINK_COMMAND_CODE_KEY, STORAGE_USAGE_LINK_DEVIN_CLI_KEY, STORAGE_USAGE_PROBE_MODEL_KEY, STORAGE_VOICE_GRACE_KEY, STORAGE_WAKE_WORD_ENABLED_KEY, STORAGE_WAKE_WORD_PHRASE_KEY, _putUserPrefsNow, _setNestedValue, getDefaultTriggerPhrase, getDefaultWakeWordPhrase, getVoiceEngine, isTurnEndNotifyEnabled, setTurnEndNotifyEnabled, setUserPref, setVoiceEngine } from './user-prefs.js';
 import { activeSessionId, deriveProjectKeyFromCwd, maybeAutoSwitchToNextApproval, openProjectKey, sessions, terminals } from './state.js';
@@ -3185,11 +3186,66 @@ export function refreshLazyTabClasses(sid) {
 }
 
 // D11: タブバー左端のセッション情報チップを描画 (セッションカード相当)
+let chromeKey = '';
+let chromeRefreshAt = 0;
+let chromePending = false;
+let chromeProbe = 0;
+
+function renderChromeNotice(s: ReturnType<typeof sessions.get> | null) {
+  const bar = document.getElementById('chrome-profile-notice');
+  const label = bar?.querySelector('span');
+  const button = bar?.querySelector('button');
+  if (!bar || !label || !button) return;
+  const key = s?.subscription_profile_id && s.started_at && s.execution_mode !== 'headless'
+    ? JSON.stringify([s.id, s.started_at, s.subscription_profile_id, s.state]) : '';
+  if (key === chromeKey && Date.now() < chromeRefreshAt) return;
+  if (key !== chromeKey) bar.hidden = true;
+  const probe = ++chromeProbe;
+  chromeKey = key;
+  chromeRefreshAt = Date.now() + 30000;
+  if (!key || !s) return;
+  const request = (reopen: boolean) => apiFetch('/api/spawn/chrome', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session: s.id, started_at: s.started_at, reopen }),
+  });
+  void request(false).then(async response => {
+    const result = response.ok ? await response.json() : null;
+    if (probe !== chromeProbe) return;
+    if (result?.status === 'unsupported') chromeRefreshAt = Infinity;
+    bar.hidden = !result || result.status === 'matches' || result.status === 'unsupported';
+    if (bar.hidden) return;
+    label.textContent = t(result.status === 'different' ? 'chrome_other' :
+      result.status === 'missing' ? 'chrome_missing' : 'chrome_unknown');
+    button.hidden = !result.ready;
+    button.disabled = chromePending;
+    button.textContent = t('chrome_reopen');
+    button.onclick = async () => {
+      if (chromePending || chromeKey !== key) return;
+      chromePending = true;
+      button.disabled = true;
+      try {
+        if (!await appConfirm({ title: t('chrome_reopen'), message: t('chrome_fork'), action: 'launch' })
+            || chromeKey !== key || activeSessionId !== s.id) return;
+        const res = await request(true);
+        if (!res.ok) throw new Error();
+        showToast(t('chrome_started'), button);
+      } catch {
+        showToast(t('chrome_failed'), button);
+      } finally {
+        chromePending = false;
+        button.disabled = false;
+        chromeRefreshAt = 0;
+      }
+    };
+  }).catch(() => { if (probe === chromeProbe) bar.hidden = true; });
+}
+
 export function renderSessionInfoChip() {
   const chip = document.getElementById('session-info-chip');
   if (!chip) return;
   const sid = activeSessionId;
   const s = (sid !== null && sid !== undefined) ? sessions.get(sid) : null;
+  renderChromeNotice(s);
   if (!s) {
     chip.hidden = true;
     chip.innerHTML = '';
@@ -4183,6 +4239,8 @@ window.addEventListener('files-tab-state-changed', () => {
   }
 
   async function saveTerminalApp() {
+    // 離れた画面ではこの欄を出さず（data-host-only）、Hub も変更を断るので送らない。
+    if (!hostActionsAvailable()) return;
     try {
       const res = await apiFetch('/api/terminal-app', {
         method: 'POST',

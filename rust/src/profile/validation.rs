@@ -96,6 +96,39 @@ fn args(field: &str, values: &[String], placeholders: bool) -> Vec<Diagnostic> {
     }
     out
 }
+/// `launch.resume_args` opens an earlier conversation of the CLI: it names that
+/// conversation (`{session_id}`, and no other placeholder), and it never
+/// carries an argument that approves every tool call on its own (a session
+/// opened again keeps the permission mode the person chose for it).
+fn resume_args(values: &[String]) -> Vec<Diagnostic> {
+    const FIELD: &str = "launch.resume_args";
+    if values.is_empty() {
+        return vec![];
+    }
+    let mut out = args(FIELD, values, true);
+    let id = crate::core_provider_launch::RESUME_ID_PLACEHOLDER;
+    let named = values.iter().any(|v| v.contains(id));
+    let other = values
+        .iter()
+        .any(|v| v.replace(id, "").contains(['{', '}']));
+    if out.is_empty() && (!named || other) {
+        out.push(diag(
+            "invalid_resume_args",
+            "error",
+            FIELD,
+            "launch.resume_args must name the conversation with {session_id} and use no other placeholder",
+        ));
+    }
+    if crate::profile::declared::auto_approve_arg(values).is_some() {
+        out.push(diag(
+            "invalid_resume_args",
+            "error",
+            FIELD,
+            "launch.resume_args cannot carry an argument that approves every tool call on its own",
+        ));
+    }
+    out
+}
 fn launch(launch: &LaunchDefinition) -> Vec<Diagnostic> {
     let mut out = vec![];
     let candidates: Vec<_> = std::iter::once(&launch.executable)
@@ -127,6 +160,7 @@ fn launch(launch: &LaunchDefinition) -> Vec<Diagnostic> {
     out.extend(args("launch.args", &launch.args, false));
     out.extend(args("launch.model_args", &launch.model_args, true));
     out.extend(args("launch.effort_args", &launch.effort_args, true));
+    out.extend(resume_args(&launch.resume_args));
     for (mode, values) in &launch.permission_args {
         let field = format!("launch.permission_args.{mode}");
         if !PERMISSION_ARG_MODES.contains(&mode.as_str()) {
@@ -436,6 +470,7 @@ pub fn validate_definition(
                 "update",
                 "connection",
                 "human_only",
+                "unattended_board_runs",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -636,6 +671,16 @@ fn declared_sections(def: &Definition) -> Vec<Diagnostic> {
     one_of(&def.connection, "connection", &["pty", "acp"], &mut out);
     if def.human_only {
         out.extend(human_only_problems(def));
+    }
+    if def.human_only || def.connection == "acp" {
+        out.extend(always_on_auto_approve_problems(def));
+    }
+    if def.unattended_board_runs {
+        out.extend(unattended_board_runs_problems(def));
+    }
+    // A built-in's permission flags are its own (an override cannot remap them).
+    if !crate::profile::store::is_builtin(&def.id) {
+        out.extend(auto_approve_only_under_bypass_problems(def));
     }
     if let Some(s) = &def.slash_commands {
         if !s.source.is_empty() && !https_url(&s.source) {
@@ -895,6 +940,91 @@ fn human_only_problems(def: &Definition) -> Vec<Diagnostic> {
         refuse("routines", "routines");
     }
     out
+}
+
+/// `unattended_board_runs` lets the Hub open a conversation of an ACP agent for
+/// work the board's owner handed over, with no person at the screen. Only an
+/// ACP definition the person added may carry it: a terminal provider is started
+/// for board work through its own path, a `human_only` one is driven by a
+/// person only, and a built-in keeps what it shipped with.
+fn unattended_board_runs_problems(def: &Definition) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut refuse = |message: &str| {
+        out.push(diag(
+            "invalid_declaration",
+            "error",
+            "unattended_board_runs",
+            message,
+        ));
+    };
+    if def.connection != "acp" {
+        refuse(
+            "only an ACP provider (connection: acp) can be opened for board work with no person at the screen",
+        );
+    }
+    if def.human_only {
+        refuse(
+            "a human_only provider is driven by a person only and cannot be opened for board work on its own",
+        );
+    }
+    if crate::profile::store::is_builtin(&def.id) {
+        refuse(
+            "a built-in provider keeps what it shipped with and cannot be opened for board work on its own",
+        );
+    }
+    out
+}
+
+/// A provider only a person drives (`human_only`, or reached over ACP) never
+/// carries an argument that approves every tool call on its own in the
+/// arguments every launch passes (`launch.args`, `model_args`, `effort_args`):
+/// those would skip the confirmation. A person picks the CLI's own permission
+/// mode through `permissions.modes`, where the dashboard asks first.
+fn always_on_auto_approve_problems(def: &Definition) -> Vec<Diagnostic> {
+    let Some(launch) = &def.launch else {
+        return vec![];
+    };
+    [
+        ("launch.args", &launch.args),
+        ("launch.model_args", &launch.model_args),
+        ("launch.effort_args", &launch.effort_args),
+    ]
+    .into_iter()
+    .filter(|(_, args)| crate::profile::declared::auto_approve_arg(args).is_some())
+    .map(|(field, _)| {
+        diag(
+            "invalid_declaration",
+            "error",
+            field,
+            "an argument that approves every tool call on its own cannot be fixed here for a provider only a person drives; declare it as a permission mode (permissions.modes) so the dashboard asks first",
+        )
+    })
+    .collect()
+}
+
+/// An argument that approves every tool call on its own is declared only under
+/// the `bypassPermissions` mode, where the dashboard asks for confirmation. A
+/// mode called anything else (or the `*` entry) would give it without one.
+fn auto_approve_only_under_bypass_problems(def: &Definition) -> Vec<Diagnostic> {
+    let Some(permissions) = &def.permissions else {
+        return vec![];
+    };
+    permissions
+        .modes
+        .iter()
+        .filter(|(name, args)| {
+            name.as_str() != "bypassPermissions"
+                && crate::profile::declared::auto_approve_arg(args).is_some()
+        })
+        .map(|(name, _)| {
+            diag(
+                "invalid_declaration",
+                "error",
+                &format!("permissions.modes.{name}"),
+                "an argument that approves every tool call on its own can be declared only under the bypassPermissions mode, so the dashboard asks first",
+            )
+        })
+        .collect()
 }
 
 /// Environment names a `model_env` may not take: the Hub's own session and

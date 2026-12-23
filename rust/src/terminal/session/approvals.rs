@@ -4,6 +4,32 @@ use crate::approval::{
     shell_authority::{self, CommandAuthority},
 };
 impl Session {
+    /// Whether the last transcript read shows the CLI waiting on one of its own
+    /// tool calls (audit N2a, 2026-12-16): only for a provider whose transcript
+    /// the Hub reads for approvals. A prompt drawn without one is text on the
+    /// screen (the model's words, a file being shown), not the CLI's own.
+    pub(super) fn transcript_call_pending(&self) -> bool {
+        crate::approval::marker::transcript_approvals(&self.snapshot.provider)
+            && self
+                .pending_shell
+                .as_ref()
+                .is_some_and(|pending| !pending.is_empty())
+    }
+    /// The native prompt on `lines`, read the same way wherever this session's
+    /// screen is read (open, re-check at send, input guards): more lines under
+    /// the options count while the transcript backs the prompt (audit N3).
+    pub(super) fn detect_native(
+        &self,
+        lines: &[String],
+        phrases: &[String],
+    ) -> Option<detect::NativeApproval> {
+        detect::detect_native_backed(
+            &self.snapshot.provider,
+            lines,
+            phrases,
+            self.transcript_call_pending(),
+        )
+    }
     /// Applies the last transcript read to a freshly detected native prompt
     /// (audit U23). Pure: the transcript was read outside the lock.
     pub(super) fn authorize_native(
@@ -61,11 +87,8 @@ impl ApprovalActions for SessionEngine {
                     return None;
                 }
                 let phrases = self.approval_phrases_for(&session.snapshot.provider);
-                let (live, _) = session.authorize_native(detect::detect_native(
-                    &session.snapshot.provider,
-                    &session.vt.lines(),
-                    &phrases,
-                )?);
+                let (live, _) =
+                    session.authorize_native(session.detect_native(&session.vt.lines(), &phrases)?);
                 if live.sig != record.sig {
                     return None;
                 }
@@ -140,7 +163,7 @@ impl ApprovalActions for SessionEngine {
                 // immediately before reserving; never send against stale UI text.
                 let phrases = self.approval_phrases_for(&s.snapshot.provider);
                 let (live, authority) = s.authorize_native(
-                    detect::detect_native(&s.snapshot.provider, &s.vt.lines(), &phrases)
+                    s.detect_native(&s.vt.lines(), &phrases)
                         .ok_or(ApprovalActionError::StaleCandidate)?,
                 );
                 let candidate = identity::candidate(
@@ -191,6 +214,17 @@ impl ApprovalActions for SessionEngine {
                                 request.origin,
                                 NativeActionOrigin::User | NativeActionOrigin::ApproveAll
                             )
+                        {
+                            return Err(ApprovalActionError::UnverifiedCommand);
+                        }
+                        // Audit N2a (2026-12-16): text on the screen alone (the
+                        // model's words, a file being shown) can draw numbered
+                        // options. Where the transcript is read, "approve all"
+                        // answers only while it shows the CLI waiting on one of
+                        // its own calls; the caller reads it just before.
+                        if matches!(request.origin, NativeActionOrigin::ApproveAll)
+                            && crate::approval::marker::transcript_approvals(&s.snapshot.provider)
+                            && !s.transcript_call_pending()
                         {
                             return Err(ApprovalActionError::UnverifiedCommand);
                         }
@@ -302,6 +336,9 @@ impl ApprovalActions for SessionEngine {
             .approval
             .consume(&action.binding, &action.selected_text, now)?;
         s.approval_reservation = None;
+        // Audit C27: the transcript read belonged to the prompt just answered.
+        // Kept, it would vouch for the next prompt with this command's `Verified`.
+        s.pending_shell = None;
         s.refresh_awaiting();
         s.recompute_workflow_active(now);
         s.snapshot.activity.normalize();
@@ -368,9 +405,10 @@ fn keep_queued_after_automatic_approval(
     }
 }
 impl SessionEngine {
-    /// Re-reads the unanswered shell calls of a Claude session's transcript
-    /// (audit U23). The read runs through `EngineOptions::pending_shell` with the
-    /// state lock released; only the result is stored.
+    /// Re-reads the unanswered calls of a session's transcript: Claude's shell
+    /// calls (audit U23) and the calls of a Codex rollout (audit N2a). The read
+    /// runs through `EngineOptions::pending_shell` with the state lock released;
+    /// only the result is stored.
     async fn reload_pending_shell(&self, session: LiveSessionId) {
         let Some(lookup) = self.options.pending_shell.clone() else {
             return;
@@ -378,7 +416,9 @@ impl SessionEngine {
         let (binding, identity) = {
             let state = lock(&self.state);
             match state.sessions.get(&session) {
-                Some(s) if s.snapshot.provider == "claude" => (s.binding, s.transcript.clone()),
+                Some(s) if crate::approval::marker::transcript_approvals(&s.snapshot.provider) => {
+                    (s.binding, s.transcript.clone())
+                }
                 _ => return,
             }
         };
@@ -389,6 +429,39 @@ impl SessionEngine {
         {
             s.pending_shell = pending.map(Arc::from);
         }
+    }
+    /// Whether the last transcript read of the session shows the CLI waiting on
+    /// one of its own calls (audit N2a; `Session::transcript_call_pending`).
+    pub fn transcript_call_pending(&self, session: LiveSessionId) -> bool {
+        lock(&self.state)
+            .sessions
+            .get(&session)
+            .is_some_and(Session::transcript_call_pending)
+    }
+    /// Whether the session shows an approval whose command reads as high risk
+    /// (its record, or the prompt on the screen read now). A dashboard that
+    /// did not bring its proof may not answer such an approval, by a button or
+    /// by typing (followups stage 0). A prompt drawn inside the settle window
+    /// counts too: the unsettled screen is read first, as for the Hub's own
+    /// text (audit N1), so the window is not a way around the proof.
+    pub fn high_risk_approval_open(&self, session: LiveSessionId) -> bool {
+        let mut state = lock(&self.state);
+        let Some(s) = state.sessions.get_mut(&session) else {
+            return false;
+        };
+        self.read_unsettled_screen(s);
+        if s.approval
+            .record()
+            .is_some_and(|record| record.data().summary.risk == "high")
+        {
+            return true;
+        }
+        if s.approval_input_block().is_none() {
+            return false;
+        }
+        let phrases = self.approval_phrases_for(&s.snapshot.provider);
+        s.detect_native(&s.vt.lines(), &phrases)
+            .is_some_and(|native| s.authorize_native(native).0.summary.risk == "high")
     }
     /// Authority of a recorded prompt against the last transcript read. Pass the
     /// terminal-text summary (`detect::native_summary`), not a stored one.

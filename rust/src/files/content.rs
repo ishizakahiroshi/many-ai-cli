@@ -627,17 +627,25 @@ fn truncate_seconds(time: std::time::SystemTime) -> std::time::SystemTime {
 }
 fn http_date(value: std::time::SystemTime) -> Result<String> {
     time::format_utc(value)?;
-    let date: chrono::DateTime<chrono::Utc> = value.into();
-    Ok(date.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+    crate::proto::time::Timestamp::from_system_time(value)
+        .and_then(crate::proto::time::format_http_date)
+        .map_err(|_| {
+            super::err(
+                500,
+                "invalid_timestamp",
+                "file timestamp cannot be represented as RFC3339",
+            )
+        })
 }
 fn parse_http_date(value: &str) -> Option<std::time::SystemTime> {
     if value.is_empty() {
         return None;
     }
     httpdate::parse_http_date(value).ok().or_else(|| {
-        chrono::NaiveDateTime::parse_from_str(value, "%a, %d %b %Y %H:%M:%S GMT")
+        jiff::civil::DateTime::strptime("%a, %d %b %Y %H:%M:%S GMT", value)
+            .and_then(|d| d.to_zoned_datetime(jiff::tz::TimeZone::UTC))
             .ok()
-            .map(|d| d.and_utc().into())
+            .and_then(|d| std::time::SystemTime::try_from(d.timestamp()).ok())
     })
 }
 

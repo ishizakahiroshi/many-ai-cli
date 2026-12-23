@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 			note TEXT,
 			auto_title TEXT,
 			archived INTEGER NOT NULL DEFAULT 0,
+			-- Rust only: what opening a stopped session again needs (the AI CLI's
+			-- own conversation id, the start settings as JSON, the row it was
+			-- opened again from). Older databases get them from ensure_columns.
+			agent_session_id TEXT NOT NULL DEFAULT '',
+			launch_spec TEXT NOT NULL DEFAULT '',
+			resumed_from INTEGER,
+			-- Rust only: taken off the session cards with ×; the history keeps it.
+			card_dismissed INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL DEFAULT (datetime('now')),
 			updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 		);

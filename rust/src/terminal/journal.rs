@@ -412,6 +412,25 @@ impl SessionJournal {
                     self.warn(id, &SessionError::Storage(error));
                 }
             }
+            // Both are records for opening a stopped session again. A failed
+            // write warns; the session itself goes on (or stops) as asked.
+            PersistenceEffect::AgentSession {
+                session,
+                agent_session_id,
+            } => {
+                if let Some(s) = storage
+                    && let Err(error) = s.update_agent_session_id(session, &agent_session_id)
+                {
+                    self.warn(session, &SessionError::Storage(error));
+                }
+            }
+            PersistenceEffect::EndReasonMark { session, reason } => {
+                if let Some(s) = storage
+                    && let Err(error) = s.mark_session_end_reason(session, &reason)
+                {
+                    self.warn(session, &SessionError::Storage(error));
+                }
+            }
         }
         Ok(())
     }
@@ -486,7 +505,9 @@ pub(crate) fn persistence_session(effect: &PersistenceEffect) -> LiveSessionId {
         | PersistenceEffect::CardMeta { session, .. }
         | PersistenceEffect::CardMetaBestEffort { session, .. }
         | PersistenceEffect::SessionState { session, .. }
-        | PersistenceEffect::SessionMessages { session, .. } => *session,
+        | PersistenceEffect::SessionMessages { session, .. }
+        | PersistenceEffect::AgentSession { session, .. }
+        | PersistenceEffect::EndReasonMark { session, .. } => *session,
         PersistenceEffect::ApprovalDetected(d) => d.live_session_id,
         PersistenceEffect::EndSession { binding, .. } => binding.session,
         PersistenceEffect::ClearSessionHistory(session) => *session,

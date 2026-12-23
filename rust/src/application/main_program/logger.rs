@@ -34,7 +34,8 @@ impl HubLogger {
         let detail = crate::proto::go_quote::quote(&mask_secrets(detail));
         let line = format!(
             "time={} level={level} msg={message} detail={detail}\n",
-            chrono::Local::now().to_rfc3339()
+            crate::proto::time::format_local_rfc3339_log(crate::proto::time::Timestamp::now())
+                .unwrap_or_default()
         );
         if self.config.enabled
             && self

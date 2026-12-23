@@ -78,7 +78,7 @@ fn next_event<'a>(
 ) -> Result<Option<Event<'a>>, YamlDecodeError> {
     loop {
         match events.next() {
-            Some(Ok((Event::Comment(..), _))) => {}
+            Some(Ok((Event::Comment { .. }, _))) => {}
             Some(Ok((event, _))) => return Ok(Some(event)),
             Some(Err(error)) => return Err(parser_error(error)),
             None => return Ok(None),
@@ -98,39 +98,47 @@ impl Document {
         let index = self.nodes.len();
         self.nodes.push(Node::Pending);
         let anchor = match &first {
-            Event::Scalar(_, _, anchor, _)
-            | Event::SequenceStart(_, anchor, _)
-            | Event::MappingStart(_, anchor, _) => *anchor,
+            Event::Scalar { anchor_id, .. }
+            | Event::SequenceStart { anchor_id, .. }
+            | Event::MappingStart { anchor_id, .. } => *anchor_id,
             _ => 0,
         };
         if anchor != 0 {
             self.anchors.insert(anchor, index);
         }
         let node = match first {
-            Event::Scalar(text, style, _, tag) => Node::Scalar(Scalar {
+            Event::Scalar {
+                value: text,
+                style,
+                tag,
+                ..
+            } => Node::Scalar(Scalar {
                 text: text.into_owned(),
                 style,
                 tag: tag.map(|tag| format!("{}{}", tag.handle(), tag.suffix())),
             }),
-            Event::Alias(anchor) => {
-                Node::Alias(*self.anchors.get(&anchor).ok_or(YamlDecodeError::Syntax)?)
-            }
-            Event::SequenceStart(..) => {
+            Event::Alias { anchor_id, .. } => Node::Alias(
+                *self
+                    .anchors
+                    .get(&anchor_id)
+                    .ok_or(YamlDecodeError::Syntax)?,
+            ),
+            Event::SequenceStart { .. } => {
                 let mut children = Vec::new();
                 loop {
                     let event = next_event(events)?.ok_or(YamlDecodeError::Syntax)?;
-                    if matches!(event, Event::SequenceEnd) {
+                    if matches!(event, Event::SequenceEnd { .. }) {
                         break;
                     }
                     children.push(self.parse_node(event, events, depth + 1)?);
                 }
                 Node::Sequence(children)
             }
-            Event::MappingStart(..) => {
+            Event::MappingStart { .. } => {
                 let mut pairs = Vec::new();
                 loop {
                     let event = next_event(events)?.ok_or(YamlDecodeError::Syntax)?;
-                    if matches!(event, Event::MappingEnd) {
+                    if matches!(event, Event::MappingEnd { .. }) {
                         break;
                     }
                     let key = self.parse_node(event, events, depth + 1)?;
@@ -174,13 +182,13 @@ fn decode_counted(
     let mut document = Document::default();
     let root = loop {
         match next_event(&mut events)? {
-            Some(Event::StreamStart | Event::DocumentStart(..)) => {}
-            Some(Event::StreamEnd) | None => return Ok((Value::Null, 0)),
+            Some(Event::StreamStart { .. } | Event::DocumentStart { .. }) => {}
+            Some(Event::StreamEnd { .. }) | None => return Ok((Value::Null, 0)),
             Some(event) => break document.parse_node(event, &mut events, 0)?,
         }
     };
     // yaml.Unmarshal reads one document. Do not interpret later documents.
-    if !matches!(next_event(&mut events)?, Some(Event::DocumentEnd)) {
+    if !matches!(next_event(&mut events)?, Some(Event::DocumentEnd { .. })) {
         return Err(YamlDecodeError::Syntax);
     }
     let mut decoder = Decoder {
@@ -431,6 +439,12 @@ impl Decoder<'_> {
                 .map(Value::Bool)
                 .unwrap_or_else(|| self.incompatible(kind)),
             "any-session-id" => scalar.session_id_value(),
+            // A Rust-only number written by hand never fails the file: what is
+            // not an integer reads as -1 (see `model::lenient_int`).
+            "LenientInt" => scalar
+                .integer_value()
+                .map(Value::from)
+                .unwrap_or_else(|| Value::from(-1)),
             _ => scalar
                 .string_value()?
                 .map(Value::String)
@@ -452,19 +466,21 @@ impl Scalar {
     fn tag(&self) -> Option<&str> {
         self.tag.as_deref().filter(|tag| *tag != "!")
     }
+    /// Omitted nodes (key: with no value) are plain too, as in yaml.v3.
+    fn is_plain(&self) -> bool {
+        matches!(self.style, ScalarStyle::Plain { .. })
+    }
     fn is_null(&self) -> bool {
         matches!(self.resolve(), Resolved::Null)
     }
     fn is_merge(&self) -> bool {
         self.text == "<<"
             && (self.tag() == Some("tag:yaml.org,2002:merge")
-                || (self.tag().is_none() && self.style == ScalarStyle::Plain))
+                || (self.tag().is_none() && self.is_plain()))
     }
     fn resolve(&self) -> Resolved {
         let tag = self.tag();
-        if tag == Some("tag:yaml.org,2002:str")
-            || (tag.is_none() && self.style != ScalarStyle::Plain)
-        {
+        if tag == Some("tag:yaml.org,2002:str") || (tag.is_none() && !self.is_plain()) {
             return Resolved::String;
         }
         if tag.is_some_and(|tag| {

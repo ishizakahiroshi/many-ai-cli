@@ -282,7 +282,13 @@ async fn the_installed_version_picks_the_status_check_and_v1_is_unchanged() {
     std::fs::create_dir_all(&folder).unwrap();
 
     f.installed_version("1.19.5");
-    assert!(f.native.variant("opencode", &cancel).await.is_none());
+    assert!(
+        f.native
+            .variant("opencode", &cancel)
+            .await
+            .unwrap()
+            .is_none()
+    );
     // v1: the fixed arguments, the data folder only, the inherited settings
     // and state folders as before, and nothing created in the profile.
     let v1 = f
@@ -310,7 +316,12 @@ async fn the_installed_version_picks_the_status_check_and_v1_is_unchanged() {
     assert!(std::fs::read_dir(&folder).unwrap().next().is_none());
 
     f.installed_version("opencode v2.5.1");
-    let variant = f.native.variant("opencode", &cancel).await.unwrap();
+    let variant = f
+        .native
+        .variant("opencode", &cancel)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(variant.name, "v2");
     let folders = f
         .native
@@ -360,6 +371,27 @@ async fn the_installed_version_picks_the_status_check_and_v1_is_unchanged() {
     assert_eq!(service["port"], 28895);
 }
 
+/// Audit C22: a version that cannot be read is an error, not "no variant",
+/// which would run the check without the profile's own folders.
+#[tokio::test]
+async fn an_unreadable_version_is_an_error_not_the_older_check() {
+    let f = status_fixture(true);
+    // Nothing recorded for the synthetic executable, and it prints no version.
+    let result = f
+        .native
+        .variant("opencode", &TaskCancellation::default())
+        .await;
+    assert!(result.is_err());
+    // Read, but a line no variant describes and no old version either.
+    f.installed_version("nightly-build");
+    assert!(
+        f.native
+            .variant("opencode", &TaskCancellation::default())
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn without_the_hubs_profiles_the_status_check_gets_the_folders_only() {
     let f = status_fixture(false);
@@ -370,6 +402,7 @@ async fn without_the_hubs_profiles_the_status_check_gets_the_folders_only() {
         .native
         .variant("opencode", &TaskCancellation::default())
         .await
+        .unwrap()
         .unwrap();
     let folders = f
         .native

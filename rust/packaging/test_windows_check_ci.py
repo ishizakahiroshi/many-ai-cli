@@ -22,7 +22,7 @@ ENV = {"MANY_AI_REVIEW_HEAD_SHA": SHA, "RUNNER_OS": "Windows", "RUNNER_ARCH": "X
        "MANY_AI_WINDOWS_CHECK_CACHE_SOURCE": "restore-prefix",
        "GITHUB_WORKFLOW_REF": "synthetic/repo/.github/workflows/rust-windows-check.yml@refs/heads/check",
        "GITHUB_WORKFLOW_SHA": "b" * 40}
-VERSIONS = {"rustc": "rustc 1.90.0 (synthetic)\nhost: x86_64-pc-windows-msvc",
+VERSIONS = {"rustc": "rustc 1.100.1 (synthetic)\nhost: x86_64-pc-windows-msvc",
             "go": "go version go1.26.8 windows/amd64", "bun": "1.4.5", "node": "v22.23.5"}
 
 
@@ -120,8 +120,8 @@ class WindowsCheckTests(unittest.TestCase):
 
     def test_each_pinned_toolchain_is_required(self):
         ci.toolchain_gate(VERSIONS)
-        for key, value in (("rustc", "rustc 1.90.1 (synthetic)\nhost: x86_64-pc-windows-msvc"),
-                           ("rustc", "rustc 1.90.0 (synthetic)\nhost: x86_64-unknown-linux-gnu"),
+        for key, value in (("rustc", "rustc 1.100.10 (synthetic)\nhost: x86_64-pc-windows-msvc"),
+                           ("rustc", "rustc 1.100.1 (synthetic)\nhost: x86_64-unknown-linux-gnu"),
                            ("go", "go version go1.26.8 linux/amd64"),
                            ("go", "go version go1.26.9 windows/amd64"), ("bun", "1.3.15"),
                            ("node", "v22.23.3"), ("node", "v24.22.1"), ("node", "")):

@@ -51,6 +51,9 @@ mod workspace;
 /// (`wrapper::runtime`); waiting this long lets them rejoin the core before the
 /// retained-worktree recheck asks which trees live sessions use.
 const RETAINED_WORKTREE_RECHECK_DELAY: Duration = Duration::from_secs(60);
+/// How long a stopping Hub waits for running turns of board work to end. A
+/// service manager's stop timeout should be longer (plan C7).
+const BOARD_TURN_WAIT: Duration = Duration::from_secs(120);
 
 /// Actual constructed owners for further endpoint integrations. A caller can
 /// add routes with these same owners; it cannot substitute a second core/store.
@@ -84,6 +87,8 @@ pub struct HubCompositionDependencies {
     pub routines: Arc<crate::routine::runner::RoutineRunner>,
     pub routine_store: Arc<crate::routine::store::RoutineStore>,
     pub servers: Arc<crate::launcher::ConnectionManager>,
+    /// ACP conversations, shared by the dashboard and board runs.
+    pub acp_sessions: crate::application::acp_sessions::AcpSessions,
 }
 pub struct HubComposition {
     pub dependencies: HubCompositionDependencies,
@@ -160,6 +165,8 @@ impl HubComposition {
         // Hub restart. Saved through the store loaded from disk, before the
         // port override below replaces it, so the override is never written.
         // A failed save keeps the Hub running as before (set-pin creates it).
+        let config_permissions_repaired = context.config.config_permissions_repaired();
+        let config_permission_warning = context.config.config_permission_warning();
         let secret_error = context
             .config
             .ensure_auth_cookie_secret(|| {
@@ -221,6 +228,16 @@ impl HubComposition {
             config.log.clone(),
             options.debug,
         )?;
+        if config_permissions_repaired {
+            logger.write(
+                "INFO",
+                "config.yaml permissions repaired",
+                "it was readable by others and is now private",
+            );
+        }
+        if let Some(warning) = config_permission_warning {
+            logger.write("WARN", warning, "");
+        }
         if storage.is_none() {
             logger.write(
                 "WARN",
@@ -983,6 +1000,7 @@ impl HubComposition {
                 probe_hooks,
             },
         );
+        login_observer.bind_subscriptions(Arc::downgrade(&subscriptions))?;
         {
             let service = Arc::downgrade(&subscriptions);
             spawner.set_probe_start_observer(Arc::new(move |label, pid, identity| {
@@ -1230,6 +1248,30 @@ impl HubComposition {
             },
         );
         let hub_launch = crate::application::hub_launch::probe(&context);
+        // One store of ACP conversations: the dashboard sees and answers the
+        // ones opened for board work (permissions, prompts, end).
+        let acp_sessions = crate::application::acp_sessions::AcpSessions::new(
+            crate::application::acp_sessions::native_connector(context.environment.clone()),
+            Some(paths.resource(Resource::Logs).as_path()),
+            Some(context.vendor_home.as_path()),
+        );
+        let board_runs = Arc::new(crate::application::board_runs::BoardRuns::new(
+            board.clone(),
+            acp_sessions.clone(),
+            crate::orchestration::relay::worktree::RelayGit::new(
+                paths.clone(),
+                crate::orchestration::child_launch::worktree::WorktreeGit::new(
+                    files.git_executable.clone(),
+                    files.git_environment.clone(),
+                ),
+                context.cwd.clone(),
+            ),
+            Some(paths.root()),
+        ));
+        // A board run's permission request, turn end and used-up allowance go
+        // to ntfy and Web Push, without the conversation's words.
+        acp_sessions
+            .set_board_notices(board_runs.notice_sink(Some(notifications.clone()), push.clone()));
         let mut services = ServiceRouter::new(
             context.config.clone(),
             paths.clone(),
@@ -1255,14 +1297,10 @@ impl HubComposition {
             )),
         )))
         .with_agent_history(Arc::new(
-            crate::hub::agent_history_routes::AgentHistoryHttp::new(agent_history),
+            crate::hub::agent_history_routes::AgentHistoryHttp::new(agent_history.clone()),
         ))
-        .with_acp_sessions(crate::hub::acp_routes::AcpHttp::new(
-            crate::application::acp_sessions::AcpSessions::new(
-                crate::application::acp_sessions::native_connector(context.environment.clone()),
-                Some(paths.resource(Resource::Logs).as_path()),
-            ),
-        ))
+        .with_acp_sessions(crate::hub::acp_routes::AcpHttp::new(acp_sessions.clone()))
+        .with_board_runs(crate::hub::board_run_routes::BoardRunHttp::new(board_runs))
         .with_approval_patterns(
             crate::hub::approval_pattern_routes::ApprovalPatternHttp::new(
                 approval_patterns.clone(),
@@ -1428,8 +1466,20 @@ impl HubComposition {
                 crate::hub::spawn_routes::SpawnHttp::new(ordinary.clone())
                     .with_board(board.clone()),
             ),
-            Arc::new(|| chrono::Local::now().offset().local_minus_utc()),
-        );
+            Arc::new(|| {
+                crate::proto::time::local_offset_seconds(crate::proto::time::Timestamp::now())
+            }),
+        )
+        .with_session_cards(Arc::new(
+            crate::hub::session_card_routes::SessionCardHttp::new(
+                ordinary.clone(),
+                storage
+                    .clone()
+                    .map(|storage| storage as Arc<dyn SessionStorage>),
+                context.config.clone(),
+            )
+            .with_history(agent_history),
+        ));
         // An Iris configuration mistake disables only Iris; the Hub and every
         // AI session must keep starting. The message is a fixed text or code.
         match crate::hub::iris_execution::IrisExecutionHttp::from_local(paths.root(), bound_port) {
@@ -1480,6 +1530,7 @@ impl HubComposition {
                 routines,
                 routine_store,
                 servers,
+                acp_sessions,
             },
             services,
             sockets,
@@ -1719,6 +1770,21 @@ impl HubComposition {
             "MANY-AI-CLI stopping",
             &format!("reason={stop_reason}"),
         );
+        // A running turn of board work may finish before its agent stops (no
+        // new request reaches the Hub now). A turn waiting for a person's
+        // answer is not waited for.
+        let still = self
+            .dependencies
+            .acp_sessions
+            .wait_board_turns(BOARD_TURN_WAIT)
+            .await;
+        if still > 0 {
+            self.logger.write(
+                "WARN",
+                "board runs",
+                &format!("{still} turn(s) of board work were still running when the Hub stopped"),
+            );
+        }
         self.owner.stop_requests();
         self.dependencies.core.shutdown_confirmations();
         self.service_cancel.cancel();

@@ -1,4 +1,4 @@
-use super::{ServiceRouter, cli_version::*, task_owner::HubTaskOwner, transport};
+use super::{cli_version::*, task_owner::HubTaskOwner, transport};
 use crate::{
     application::spawn_policy::PathEnvironment,
     config::{Config, ConfigStore, RuntimePaths},
@@ -105,14 +105,13 @@ async fn served_versions_keep_owned_run_after_http_waiter_disappears_and_share_c
         clock: Arc::new(|| UNIX_EPOCH + Duration::from_secs(100)),
     }));
     let tasks = HubTaskOwner::new(tokio::runtime::Handle::current());
+    // Starting a version check needs the dashboard's proof, so the router has
+    // a live session core (which issues it).
+    let _ = (config, paths, store);
+    let super::provider_transport_tests::CoreRouter { _root, router, .. } =
+        super::provider_transport_tests::core_router(port, "synthetic-version-token");
     let router = Arc::new(
-        ServiceRouter::isolated_at_port(config, paths, port)
-            .unwrap()
-            .with_provider_routes(
-                store,
-                Arc::new(|_| true),
-                Arc::new(|_, _, _| panic!("unexpected store warning")),
-            )
+        router
             .with_cli_versions(versions.clone())
             .with_task_owner(tasks.handle()),
     );
@@ -140,10 +139,61 @@ async fn served_versions_keep_owned_run_after_http_waiter_disappears_and_share_c
         401
     );
     let authorized = format!("{base}?token=synthetic-version-token");
+    // The dashboard page hands the browser its signed cookie; a check carries
+    // it with the same-origin headers a browser sends.
+    let page = client
+        .get(format!(
+            "http://127.0.0.1:{port}/?token=synthetic-version-token"
+        ))
+        .send()
+        .await
+        .unwrap();
+    let cookie = page
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_owned();
+    let dashboard = move |request: reqwest::RequestBuilder| {
+        request
+            .header("Cookie", cookie.clone())
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Origin", format!("http://127.0.0.1:{port}"))
+    };
     assert_eq!(client.put(&authorized).send().await.unwrap().status(), 405);
+    // Only the Hub token: refused before anything runs.
+    let refused = client
+        .post(&authorized)
+        .json(&serde_json::json!({"providers":["codex"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    assert_eq!(executor.calls.load(Ordering::SeqCst), 0);
+    // An update runs a provider's own command with the Hub's environment: the
+    // Hub token alone is refused before the updater is consulted, and the
+    // dashboard's proof gets past (this router has no updater, so 503).
+    let updates = format!("http://127.0.0.1:{port}/api/cli-updates?token=synthetic-version-token");
+    let refused_update = client
+        .post(&updates)
+        .json(&serde_json::json!({"providers":["codex"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused_update.status(), 403);
+    assert!(refused_update.text().await.unwrap().contains("ui_required"));
+    let past_the_gate = dashboard(client.post(&updates))
+        .json(&serde_json::json!({"providers":["codex"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(past_the_gate.status(), 503);
+    assert_eq!(executor.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        client
-            .post(&authorized)
+        dashboard(client.post(&authorized))
             .body("{bad")
             .send()
             .await
@@ -162,10 +212,10 @@ async fn served_versions_keep_owned_run_after_http_waiter_disappears_and_share_c
         .unwrap();
     assert_eq!(empty, serde_json::json!({"checked_at":"", "results":[]}));
     let first_client = client.clone();
+    let first_dashboard = dashboard.clone();
     let first_url = authorized.clone();
     let first = tokio::spawn(async move {
-        first_client
-            .post(first_url)
+        first_dashboard(first_client.post(first_url))
             .json(&serde_json::json!({"providers":["codex"]}))
             .send()
             .await
@@ -176,10 +226,10 @@ async fn served_versions_keep_owned_run_after_http_waiter_disappears_and_share_c
     first.abort();
     let _ = first.await;
     let joined_client = client.clone();
+    let joined_dashboard = dashboard.clone();
     let joined_url = authorized.clone();
     let joined = tokio::spawn(async move {
-        joined_client
-            .post(joined_url)
+        joined_dashboard(joined_client.post(joined_url))
             .json(&serde_json::json!({"providers":["claude"]}))
             .send()
             .await

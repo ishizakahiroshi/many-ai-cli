@@ -220,6 +220,10 @@ impl RuntimePaths {
     pub fn root(&self) -> &Path {
         &self.root
     }
+    /// The root as it was chosen, before links were resolved (a trial root).
+    pub fn selected_root(&self) -> &Path {
+        &self.selected_root
+    }
     /// Only spellings of the root selected at construction are accepted. The
     /// target itself is never canonicalized: callers must walk this relative
     /// suffix through their held root capability and reject descendant aliases.

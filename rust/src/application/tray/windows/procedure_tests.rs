@@ -436,9 +436,11 @@ fn presence_copy_follows_the_four_primary_languages() {
     assert_eq!(japanese.cancel, "戻る");
     assert_eq!(japanese.confirm_accept, "すべて終了");
     assert_eq!(exit_heading(&japanese, 3), "実行中のAIが3件あります");
+    // ［すべて終了］のあとも会話はカードで残り、次に開いたときに続きから戻せる
+    // （ops の plan_session-cards-resume-many-ai-cli.md の A4）。
     assert_eq!(
         japanese.confirm_body,
-        "すべてのAIの作業を終了し、many-ai-cliを閉じます。"
+        "すべてのAIの作業を終了し、many-ai-cliを閉じます。\n次に開いたとき、続きから戻せます。"
     );
     let english = presence_copy(0x0409);
     assert_eq!(english.minimize, "Minimize");
@@ -449,7 +451,7 @@ fn presence_copy_follows_the_four_primary_languages() {
     assert_eq!(english.confirm_title, "Exit many-ai-cli");
     assert_eq!(
         english.confirm_body,
-        "All AI sessions will end and many-ai-cli will close."
+        "All AI sessions will end and many-ai-cli will close.\nNext time you open it, you can continue where you left off."
     );
     let vietnamese = presence_copy(0x042a);
     assert_eq!(vietnamese.minimize, "Thu nhỏ");
@@ -460,7 +462,7 @@ fn presence_copy_follows_the_four_primary_languages() {
     assert_eq!(vietnamese.confirm_title, "Thoát many-ai-cli");
     assert_eq!(
         vietnamese.confirm_body,
-        "Kết thúc tất cả phiên AI và đóng many-ai-cli."
+        "Kết thúc tất cả phiên AI và đóng many-ai-cli.\nLần mở sau, bạn có thể tiếp tục từ chỗ đã dừng."
     );
     let other = presence_copy(0x0407);
     assert_eq!(other.running, japanese.running);

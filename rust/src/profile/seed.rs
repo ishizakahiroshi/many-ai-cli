@@ -188,6 +188,8 @@ pub(crate) enum SettingsFormat {
 impl SettingsFormat {
     /// Only closed sets of scalar preferences may cross account boundaries.
     /// Environment blocks, server definitions and commands are profile-local.
+    /// Claude's reply language is the one name a person types freely, so it is
+    /// held to a short word grammar instead of a list.
     pub(crate) fn permits_string(self, key: &str, value: &str) -> bool {
         use std::sync::LazyLock;
         static MODEL: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -218,6 +220,18 @@ impl SettingsFormat {
                     | "auto"
             ),
             (Self::Claude, "autoUpdatesChannel") => matches!(value, "stable" | "latest"),
+            // `Japanese`, `日本語`, `pt-BR`, `Brazilian Portuguese`: letters and
+            // digits, with spaces or hyphens between them. Claude Code puts the
+            // value into its instructions, so punctuation and line breaks (a
+            // sentence) are not carried into another account.
+            (Self::Claude, "language") => {
+                value.chars().count() <= 32
+                    && value.starts_with(char::is_alphabetic)
+                    && value.ends_with(char::is_alphanumeric)
+                    && value
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == ' ' || c == '-')
+            }
             (Self::Claude, "effortLevel") => matches!(value, "low" | "medium" | "high" | "max"),
             (Self::Claude, "disableBypassPermissionsMode" | "disableAutoMode") => {
                 value == "disable"

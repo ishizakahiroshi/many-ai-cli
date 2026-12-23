@@ -56,13 +56,35 @@ pub const HUMAN_ONLY: &str = "this AI is declared human_only and is driven by a 
 /// of a terminal provider declared `human_only`.
 pub const HUMAN_ONLY_DASHBOARD: &str = "this AI is declared human_only and starts only from the signed-in dashboard; a request that carries only the Hub token, or a terminal that runs `many-ai-cli wrap` directly, cannot start it";
 
-/// Known arguments that make an AI CLI approve every tool call on its own. For
-/// an ACP provider (`acp::spawn`), a person answers the permission requests
+/// Known arguments that make an AI CLI approve every tool call on its own: the
+/// full-access arguments of the bundled providers (Claude Code's
+/// `--dangerously-skip-permissions`, Codex's
+/// `--dangerously-bypass-approvals-and-sandbox`, Copilot's `--allow-all` and
+/// `--allow-all-tools`, Cursor Agent's `--force`, OpenCode's `--auto`, which
+/// runs any command a deny rule does not name, and Command Code's `--yolo`).
+/// For an ACP provider (`acp::spawn`), a person answers the permission requests
 /// over ACP, so a launch whose arguments carry such a flag is refused. A
 /// terminal provider declared `human_only` starts interactively from the
 /// dashboard and may use its own permission modes (including
 /// `bypassPermissions`) when chosen by the person.
-pub const AUTO_APPROVE_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+pub const AUTO_APPROVE_ARGS: &[&str] = &[
+    "--dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--allow-all",
+    "--allow-all-tools",
+    "--force",
+    "--auto",
+    "--yolo",
+];
+
+/// Mode flags of the bundled providers that approve every tool call when they
+/// take this value (as the next argument or `flag=value`): the
+/// `bypassPermissions` permission mode (Claude Code, Grok) and Codex's
+/// full-access sandbox.
+pub const AUTO_APPROVE_MODES: &[(&str, &str)] = &[
+    ("--permission-mode", "bypassPermissions"),
+    ("--sandbox", "danger-full-access"),
+];
 
 /// Why an ACP launch stops when its arguments carry one of [`AUTO_APPROVE_ARGS`].
 pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only and a person answers its permission prompts; a launch argument that approves every tool call on its own (such as --dangerously-skip-permissions) cannot be passed to it";
@@ -73,17 +95,44 @@ pub const HUMAN_ONLY_AUTO_APPROVE: &str = "this AI is driven by a person only an
 pub const HUMAN_ONLY_NOT_RUN: &str = "not run: only a person starts this AI (it is reached over ACP or declared human_only), so the Hub does not run it on its own";
 
 /// The first of [`AUTO_APPROVE_ARGS`] that `args` carry, written alone or as
-/// `flag=value`.
+/// `flag=value`, or the flag of one of [`AUTO_APPROVE_MODES`] followed by its
+/// value (the next argument, or `flag=value`).
 pub fn auto_approve_arg<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
-    args.iter().find_map(|arg| {
+    args.iter().enumerate().find_map(|(at, arg)| {
         let arg = arg.as_ref();
-        AUTO_APPROVE_ARGS.iter().copied().find(|flag| {
-            arg == *flag
-                || arg
-                    .strip_prefix(flag)
-                    .is_some_and(|rest| rest.starts_with('='))
-        })
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        if let Some(found) = AUTO_APPROVE_ARGS.iter().copied().find(|f| *f == flag) {
+            return Some(found);
+        }
+        let value = value.or_else(|| args.get(at + 1).map(AsRef::as_ref))?;
+        AUTO_APPROVE_MODES
+            .iter()
+            .find(|(f, v)| *f == flag && value.trim().eq_ignore_ascii_case(v))
+            .map(|(f, _)| *f)
     })
+}
+
+/// [`auto_approve_arg`] over launch arguments that may hold a whole command
+/// line a shim was wrapped into (`"agent.cmd" --acp --yolo` after `cmd.exe /c`)
+/// or pass a flag on as a value (`--agent-args=--yolo`): every word of every
+/// argument, split at spaces, `=` and `,`, counts as an argument of its own,
+/// with quotes and `cmd.exe`'s `^` escapes removed. A flag is found inside such
+/// a line, but not inside another word.
+pub fn auto_approve_in_command_line<S: AsRef<str>>(args: &[S]) -> Option<&'static str> {
+    let words: Vec<String> = args
+        .iter()
+        .flat_map(|arg| {
+            arg.as_ref()
+                .split(|c: char| c.is_whitespace() || c == '=' || c == ',')
+                .map(|word| word.replace('^', "").trim_matches(['"', '\'']).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|word| !word.is_empty())
+        .collect();
+    auto_approve_arg(&words)
 }
 
 /// `Some(HUMAN_ONLY_AUTO_APPROVE)` when `def` is reached over ACP and the
@@ -284,6 +333,24 @@ pub fn with_declared<R>(id: &str, read: impl FnOnce(&Definition) -> R) -> Option
     builtin_cached().get(id).map(read)
 }
 
+/// The arguments that open conversation `id` of `provider` again
+/// (`launch.resume_args` with the id filled in). `None` when the provider
+/// declares none or the id could pass as an option or a path.
+pub fn resume_args(provider: &str, id: &str) -> Option<Vec<String>> {
+    with_declared(provider, |d| {
+        crate::core_provider_launch::resume_args(d.launch.as_ref(), id)
+    })
+    .flatten()
+}
+
+/// Whether `provider` declares how to open one of its earlier conversations.
+pub fn declares_resume(provider: &str) -> bool {
+    with_declared(provider, |d| {
+        d.launch.as_ref().is_some_and(|l| !l.resume_args.is_empty())
+    })
+    .unwrap_or(false)
+}
+
 /// Whether the CLI drops a quickly pasted body, so the Enter waits longer
 /// (`input.slow_paste`).
 pub fn slow_paste(id: &str) -> bool {
@@ -416,6 +483,8 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     // same holds for `human_only`.
     out.connection = b.connection.clone();
     out.human_only = b.human_only;
+    // Nor may an override let the Hub open a built-in for board work on its own.
+    out.unattended_board_runs = b.unattended_board_runs;
     out.slash_commands = pick(&def.slash_commands, &b.slash_commands);
     out.login = pick(&def.login, &b.login);
     out.links = pick(&def.links, &b.links);
@@ -436,10 +505,13 @@ pub fn resolve(def: &Definition, builtin: Option<&Definition>) -> Definition {
     // Which arguments, environment, model list and login a version of the CLI
     // gets decides what reaches it on a person's behalf too.
     out.version_variants = b.version_variants.clone();
-    if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref())
-        && launch.config_dir_env.is_empty()
-    {
-        launch.config_dir_env = bl.config_dir_env.clone();
+    if let (Some(launch), Some(bl)) = (out.launch.as_mut(), b.launch.as_ref()) {
+        if launch.config_dir_env.is_empty() {
+            launch.config_dir_env = bl.config_dir_env.clone();
+        }
+        // How a built-in opens an earlier conversation is what shipped: the
+        // arguments reach the CLI when a person continues a stopped session.
+        launch.resume_args = bl.resume_args.clone();
     }
     // The command the Hub runs on its own to read the model list (the built-in
     // executable with `models.list` args, no session and no person in the loop)
@@ -632,6 +704,40 @@ pub fn human_only_reason(def: &Definition) -> Option<&'static str> {
 /// Hub). Only a PTY provider that is not declared `human_only` may.
 pub fn automation_allowed(def: &Definition) -> bool {
     human_only_reason(def).is_none()
+}
+
+/// Why the Hub may not open a conversation of this provider for board work
+/// with no person at the screen (`AcpSessions::open_for_board`).
+pub const BOARD_RUN_NOT_MARKED: &str = "the Hub opens a conversation for board work with no person at the screen only for an AI reached over ACP that the person marked unattended_board_runs on the dashboard";
+
+/// Why a marked provider is not opened for board work right now.
+pub const BOARD_RUN_OFF: &str = "this AI is turned off or has no launch command";
+
+/// `None` when the Hub may open a conversation of this provider for work the
+/// board's owner handed over, with no person at the screen: an ACP provider
+/// the person added and marked `unattended_board_runs`, not `human_only`,
+/// enabled and with a launch command. This is the one exception to
+/// [`ACP_HUMAN_ONLY`], and it covers only that opening and its first prompt:
+/// [`human_only_reason`] and [`automation_refusal`] do not change, so every
+/// other automated path keeps refusing the provider.
+pub fn board_run_refusal(def: &Definition) -> Option<&'static str> {
+    if !connects_over_acp(def)
+        || !def.unattended_board_runs
+        || def.human_only
+        || BUILTIN_PROVIDER_IDS.contains(&def.id.as_str())
+    {
+        return Some(BOARD_RUN_NOT_MARKED);
+    }
+    if !def.enabled.unwrap_or(true) || def.launch.is_none() {
+        return Some(BOARD_RUN_OFF);
+    }
+    None
+}
+
+/// [`board_run_refusal`] for `id` in the running registry; an id nobody
+/// declares is refused.
+pub fn board_run_refusal_for(id: &str) -> Option<&'static str> {
+    with_declared(id, board_run_refusal).unwrap_or(Some(BOARD_RUN_NOT_MARKED))
 }
 
 /// The providers a session can be handed to: enabled PTY providers with a
@@ -925,6 +1031,94 @@ mod tests {
         assert!(!candidates.contains(&"synthetic-acp".to_string()));
     }
 
+    /// `unattended_board_runs` opens one door only: the Hub may open the marked
+    /// ACP provider for board work. Every other automated path still refuses it
+    /// with the same reason as before, and nothing else can pass the door.
+    #[test]
+    fn the_board_run_mark_opens_only_the_board_door_of_a_marked_acp_provider() {
+        let definition = |id: &str| Definition {
+            schema_version: 1,
+            id: id.into(),
+            display_name: "Synthetic".into(),
+            launch: Some(LaunchDefinition {
+                executable: format!("{id}-bin"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let marked = Definition {
+            connection: "acp".into(),
+            unattended_board_runs: true,
+            ..definition("synthetic-board")
+        };
+        let unmarked = Definition {
+            connection: "acp".into(),
+            ..definition("synthetic-acp")
+        };
+        let terminal = Definition {
+            unattended_board_runs: true,
+            ..definition("synthetic-terminal")
+        };
+        let off = Definition {
+            enabled: Some(false),
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&marked), None);
+        assert_eq!(board_run_refusal(&unmarked), Some(BOARD_RUN_NOT_MARKED));
+        assert_eq!(board_run_refusal(&terminal), Some(BOARD_RUN_NOT_MARKED));
+        assert_eq!(board_run_refusal(&off), Some(BOARD_RUN_OFF));
+        let person = Definition {
+            human_only: true,
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&person), Some(BOARD_RUN_NOT_MARKED));
+        let no_launch = Definition {
+            launch: None,
+            ..marked.clone()
+        };
+        assert_eq!(board_run_refusal(&no_launch), Some(BOARD_RUN_OFF));
+        // The mark changes nothing for the other automated paths.
+        assert_eq!(human_only_reason(&marked), Some(ACP_HUMAN_ONLY));
+        assert!(!automation_allowed(&marked));
+        assert!(!handoff_candidates_of(std::slice::from_ref(&marked)).contains(&marked.id));
+        // A built-in id never carries it, even through an override.
+        for id in BUILTIN_PROVIDER_IDS.iter().copied() {
+            let builtin = builtin(id).unwrap();
+            let own = Definition {
+                connection: "acp".into(),
+                unattended_board_runs: true,
+                ..definition(id)
+            };
+            let merged = resolve(&own, Some(&builtin));
+            assert!(!merged.unattended_board_runs, "{id}");
+            assert_eq!(
+                board_run_refusal(&merged),
+                Some(BOARD_RUN_NOT_MARKED),
+                "{id}"
+            );
+            assert_eq!(board_run_refusal(&own), Some(BOARD_RUN_NOT_MARKED), "{id}");
+        }
+        let _guard = install_test_registry(crate::profile::registry::Registry::build(
+            Layers {
+                embedded: Some(embedded_definitions().unwrap()),
+                user: Some(vec![marked, unmarked]),
+                ..Default::default()
+            },
+            &default_adapters(),
+        ));
+        assert_eq!(board_run_refusal_for("synthetic-board"), None);
+        assert_eq!(automation_refusal("synthetic-board"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(acp_refusal("synthetic-board"), Some(ACP_HUMAN_ONLY));
+        assert_eq!(
+            board_run_refusal_for("synthetic-acp"),
+            Some(BOARD_RUN_NOT_MARKED)
+        );
+        assert_eq!(
+            board_run_refusal_for("no-such-provider"),
+            Some(BOARD_RUN_NOT_MARKED)
+        );
+    }
+
     /// Subscription profiles: an added AI CLI has them once its definition
     /// names the variable for its config directory (the person's choice); one
     /// that names none has none, and a built-in keeps its shipped variable even
@@ -1040,7 +1234,7 @@ mod tests {
             );
         }
         // Without `human_only`, the same declarations stay accepted.
-        let raw = r#"{"schema_version":1,"id":"synthetic-plain","display_name":"Synthetic","launch":{"executable":"synthetic-plain-bin"},"permissions":{"modes":{"auto":["--auto"]}},"routines":{"enabled":true}}"#;
+        let raw = r#"{"schema_version":1,"id":"synthetic-plain","display_name":"Synthetic","launch":{"executable":"synthetic-plain-bin"},"permissions":{"modes":{"auto":["--mode","auto"]}},"routines":{"enabled":true}}"#;
         let (def, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
         assert!(
             diagnostics.iter().all(|d| d.severity.as_str() != "error"),
@@ -1064,6 +1258,7 @@ mod tests {
             for key in [
                 "connection",
                 "human_only",
+                "unattended_board_runs",
                 "slash_commands",
                 "permissions",
                 "login",
@@ -1144,7 +1339,7 @@ mod tests {
         }
         let good = format!(
             "{base}{}",
-            r#","connection":"acp","links":{"usage_url":"https://example.com/usage"},"slash_commands":{"items":[{"cmd":"/help","desc":"Help"}]},"input":{"interrupt_key":"ctrl-c"},"permissions":{"modes":{"auto":["--auto"]},"allowed_tools_args":["--allow","{tools}"]},"routines":{"enabled":false},"instructions":{"rules_file":"AGENTS.md"}}"#
+            r#","connection":"acp","links":{"usage_url":"https://example.com/usage"},"slash_commands":{"items":[{"cmd":"/help","desc":"Help"}]},"input":{"interrupt_key":"ctrl-c"},"permissions":{"modes":{"auto":["--mode","auto"]},"allowed_tools_args":["--allow","{tools}"]},"routines":{"enabled":false},"instructions":{"rules_file":"AGENTS.md"}}"#
         );
         let (def, diagnostics) = validate_definition(good.as_bytes(), &adapters).unwrap();
         assert!(
@@ -1154,6 +1349,86 @@ mod tests {
         );
         assert_eq!(def.connection, "acp");
         assert!(!automation_allowed(&def));
+    }
+
+    /// How a stopped session's conversation is opened again is declared, not
+    /// written in code: Claude and Codex ship theirs, the other built-ins none,
+    /// an override cannot change a built-in's, and an AI CLI the person added
+    /// may declare its own (naming the conversation, never auto-approving).
+    #[test]
+    fn opening_an_earlier_conversation_is_declared_per_provider() {
+        const ID: &str = "0a0b0c0d-0e0f-4a0b-8c0d-0e0f0a0b0c0d";
+        let builtins = builtin_declarations();
+        let args = |id: &str| {
+            crate::core_provider_launch::resume_args(
+                resolve(
+                    &crate::profile::registry::embedded_definitions()
+                        .unwrap()
+                        .into_iter()
+                        .find(|d| d.id == id)
+                        .unwrap(),
+                    builtins.get(id),
+                )
+                .launch
+                .as_ref(),
+                ID,
+            )
+        };
+        assert_eq!(args("claude"), Some(vec!["--resume".into(), ID.into()]));
+        assert_eq!(args("codex"), Some(vec!["resume".into(), ID.into()]));
+        for id in BUILTIN_PROVIDER_IDS
+            .iter()
+            .filter(|id| !matches!(**id, "claude" | "codex"))
+        {
+            assert_eq!(args(id), None, "{id}");
+            assert!(!declares_resume(id), "{id}");
+        }
+        assert!(declares_resume("claude") && declares_resume("codex"));
+        assert_eq!(
+            resume_args("claude", ID),
+            Some(vec!["--resume".into(), ID.into()])
+        );
+        for bad in ["", "--continue", "../x", "a b"] {
+            assert_eq!(resume_args("claude", bad), None, "{bad}");
+        }
+        // An override of a built-in keeps what shipped.
+        let mut claude = builtins.get("claude").unwrap().clone();
+        claude.launch.as_mut().unwrap().resume_args = vec!["--other".into()];
+        let merged = resolve(&claude, builtins.get("claude"));
+        assert_eq!(
+            merged.launch.unwrap().resume_args,
+            vec!["--resume".to_owned(), "{session_id}".into()]
+        );
+        // An added AI CLI declares its own; a bad declaration is refused.
+        let adapters = default_adapters();
+        let base = r#"{"schema_version":1,"id":"synthetic-resume","display_name":"Synthetic","launch":{"executable":"synthetic-bin""#;
+        let (def, diagnostics) = validate_definition(
+            format!(r#"{base},"resume_args":["--resume","{{session_id}}"]}}}}"#).as_bytes(),
+            &adapters,
+        )
+        .unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            crate::core_provider_launch::resume_args(def.launch.as_ref(), ID),
+            Some(vec!["--resume".into(), ID.into()])
+        );
+        for bad in [
+            r#"["--resume"]"#,
+            r#"["--resume","{model}"]"#,
+            r#"["--resume","{session_id}","--yolo"]"#,
+            r#"["--resume","{session_id};x"]"#,
+        ] {
+            let raw = format!(r#"{base},"resume_args":{bad}}}}}"#);
+            let (_, diagnostics) = validate_definition(raw.as_bytes(), &adapters).unwrap();
+            assert!(
+                diagnostics.iter().any(|d| d.severity.as_str() == "error"),
+                "accepted: {bad}"
+            );
+        }
     }
 
     /// The sample ACP definition users add with `provider add --definition`.
@@ -1178,6 +1453,45 @@ mod tests {
         );
         assert!(!automation_allowed(&def));
         assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+    }
+
+    /// The sample of an ACP agent marked for board work. It goes through the
+    /// same validation as a user-supplied file, may be opened for board work,
+    /// and stays out of every other automated path.
+    #[test]
+    fn the_board_agent_sample_validates_and_opens_only_the_board_door() {
+        let raw = include_str!("../../../docs/samples/board-agent-acp-sample.json");
+        let (def, diagnostics) = validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+        assert!(
+            diagnostics.iter().all(|d| d.severity.as_str() != "error"),
+            "{:?}",
+            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        assert!(connects_over_acp(&def) && def.unattended_board_runs);
+        assert_eq!(board_run_refusal(&def), None);
+        assert_eq!(human_only_reason(&def), Some(ACP_HUMAN_ONLY));
+        assert!(!automation_allowed(&def));
+        assert!(!BUILTIN_PROVIDER_IDS.contains(&def.id.as_str()));
+        // The mark on anything but an ACP definition the person added is refused.
+        for (raw, field) in [
+            (
+                r#"{"schema_version":1,"id":"board-terminal","display_name":"T","unattended_board_runs":true,"launch":{"executable":"t"}}"#,
+                "unattended_board_runs",
+            ),
+            (
+                r#"{"schema_version":1,"id":"board-person","display_name":"P","connection":"acp","human_only":true,"unattended_board_runs":true,"launch":{"executable":"p"}}"#,
+                "unattended_board_runs",
+            ),
+        ] {
+            let (_, diagnostics) =
+                validate_definition(raw.as_bytes(), &default_adapters()).unwrap();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.severity.as_str() == "error" && d.field == field),
+                "{raw}"
+            );
+        }
     }
 
     /// The sample terminal definition of the same CLI (`agy` in a terminal
@@ -1233,7 +1547,17 @@ mod tests {
             ["--dangerously-skip-permissions"]
         );
         assert!(def.routines.is_none());
-        assert!(def.version_variants.is_empty() && def.update.is_none());
+        assert!(def.version_variants.is_empty());
+        let update = def.update.as_ref().expect("opt-in dashboard update");
+        assert_eq!(update.enabled, Some(false));
+        assert_eq!(update.args, ["update"]);
+        assert!(!crate::update::plan::dashboard_maintenance_enabled(&def));
+        let mut opted_in = def.clone();
+        opted_in.update.as_mut().unwrap().enabled = Some(true);
+        assert!(crate::update::plan::dashboard_maintenance_enabled(
+            &opted_in
+        ));
+        assert_eq!(human_only_reason(&opted_in), Some(HUMAN_ONLY));
         assert_eq!(
             def.instructions.as_ref().map(|i| i.rules_file.as_str()),
             Some("AGENTS.md")
@@ -1285,6 +1609,94 @@ mod tests {
         assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
         def.human_only = false;
         assert_eq!(human_only_launch_refusal(&def, &[flag]), None);
+    }
+
+    /// Audit 2026-12-18 M3: the full-access arguments every bundled provider
+    /// passes count as auto-approve (the risk confirmation of an added AI CLI,
+    /// its validation, the ACP refusal and the add dialog all read the same
+    /// list), and their milder modes do not.
+    #[test]
+    fn every_bundled_full_access_argument_counts_as_auto_approve() {
+        let mut declared = 0;
+        for id in BUILTIN_PROVIDER_IDS {
+            let def = builtin(id).unwrap();
+            let (args, applied) = permission_args(Some(&def), "bypassPermissions");
+            if applied.is_empty() {
+                continue;
+            }
+            declared += 1;
+            assert!(auto_approve_arg(&args).is_some(), "{id}: {args:?}");
+            for mode in ["default", "plan", "acceptEdits", "dontAsk"] {
+                let (args, _) = permission_args(Some(&def), mode);
+                assert_eq!(auto_approve_arg(&args), None, "{id} {mode}: {args:?}");
+            }
+        }
+        // Claude Code, Grok, Copilot, Cursor Agent, OpenCode, Command Code.
+        assert_eq!(declared, 6);
+        // Codex takes full access through its own flags (`wrapper/launch.rs`),
+        // or the one that skips both.
+        for args in [
+            vec![
+                "--sandbox",
+                "danger-full-access",
+                "--ask-for-approval",
+                "never",
+            ],
+            vec!["--sandbox=danger-full-access"],
+            vec!["--dangerously-bypass-approvals-and-sandbox"],
+        ] {
+            assert!(auto_approve_arg(&args).is_some(), "{args:?}");
+        }
+        assert_eq!(
+            auto_approve_arg(&[
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never"
+            ]),
+            None
+        );
+        // A flag is a whole argument, not part of another word or a value.
+        for args in [
+            vec!["--autopilot"],
+            vec!["--auto-accept"],
+            vec!["--force-color"],
+            vec!["--allow-all-paths-x"],
+            vec!["--model", "--yolo-model"],
+            vec!["--permission-mode", "plan"],
+            vec!["--permission-mode"],
+        ] {
+            assert_eq!(auto_approve_arg(&args), None, "{args:?}");
+        }
+        // Inside a command line a shim was wrapped into, word by word.
+        assert_eq!(
+            auto_approve_in_command_line(&["\"synthetic-agent.cmd\" --acp \"--yolo\""]),
+            Some("--yolo")
+        );
+        assert_eq!(
+            auto_approve_in_command_line(&[
+                "synthetic-agent",
+                "--permission-mode",
+                "bypassPermissions"
+            ]),
+            Some("--permission-mode")
+        );
+        assert_eq!(
+            auto_approve_in_command_line(&["\"synthetic-agent.cmd\" --acp --autopilot"]),
+            None
+        );
+        for line in [
+            "synthetic-agent --agent-args=--yolo",
+            "synthetic-agent --args=--model,m,--force",
+            "synthetic-agent ^--dangerously-skip-permissions",
+            "synthetic-agent --permission-mode=bypassPermissions",
+        ] {
+            assert!(auto_approve_in_command_line(&[line]).is_some(), "{line}");
+        }
+        assert_eq!(
+            auto_approve_in_command_line(&["synthetic-agent --model=auto --mode=plan"]),
+            None
+        );
     }
 
     /// The values of the per-provider tables that C2 removed from the code,

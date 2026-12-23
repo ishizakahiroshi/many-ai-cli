@@ -43,12 +43,13 @@ export function switchPromptField(
   return { field: { fromMemory: false, draft }, value: field.fromMemory ? draft : current };
 }
 
-// ---- A4: 名前付きの起動プリセット（spawn.defaults['launch_presets'] へ保存） ----
+// ---- A4: 保存した設定（名前付きで覚えた起動の内容。spawn.defaults['launch_presets'] へ保存） ----
+// 画面では「保存した設定」と呼び、一番上の AI の一覧に並べる（spawn-provider-entries.ts）。
+// 「プリセット」は、別窓の並べ方（detached の Preset）だけに使う。
 // /api/user-prefs 経由で複数端末・スマホへ自動同期され、remember_approval_settings=false でも消えない。
 
 export const LAUNCH_PRESETS_KEY = 'launch_presets';
 export const MAX_LAUNCH_PRESETS = 20;
-export const LAUNCH_PRESETS_CHANGED_EVENT = 'launch-presets-changed';
 
 export interface LaunchPreset {
   id: string;
@@ -197,6 +198,21 @@ export function upsertLaunchPreset(
   return next;
 }
 
+/**
+ * 名前の欄に最初に入れておく名前。同じ名前で保存すると前の物を置き換えるので、
+ * 重なるときは番号を足す（別の内容を続けて保存しても、前の物が黙って消えない）。
+ */
+export function suggestLaunchPresetName(base: string, existing: readonly LaunchPreset[]): string {
+  const used = new Set(existing.map((p) => p.name.toLowerCase()));
+  const head = base.trim();
+  for (let i = 1; i <= existing.length + 1; i++) {
+    const suffix = i === 1 ? '' : ` ${i}`;
+    const name = head.slice(0, MAX_PRESET_NAME_LEN - suffix.length).trimEnd() + suffix;
+    if (!used.has(name.toLowerCase())) return name;
+  }
+  return head.slice(0, MAX_PRESET_NAME_LEN);
+}
+
 export function removeLaunchPreset(list: readonly LaunchPreset[], id: string): LaunchPreset[] {
   return list.filter((p) => p.id !== id);
 }
@@ -216,4 +232,20 @@ export function launchPresetSubtitle(preset: LaunchPreset): string {
   if (preset.sandbox && preset.sandbox !== 'workspace-write') parts.push(preset.sandbox);
   if (preset.ask_for_approval && preset.ask_for_approval !== 'on-request') parts.push(preset.ask_for_approval);
   return parts.filter(Boolean).join(' · ');
+}
+
+/**
+ * 2 つの起動の内容が同じか（id と名前は見ない）。選んだ設定が欄に全部入ったか、選んだ後に欄が
+ * 変わったかを見る。ignorePrompt は、メモなどが入れた最初の指示を残した画面で使う。
+ */
+export function sameLaunchSettings(a: LaunchPreset, b: LaunchPreset, ignorePrompt = false): boolean {
+  const key = (preset: LaunchPreset): string => {
+    const clean = normalizeLaunchPreset(preset);
+    if (!clean) return '';
+    const settings: Record<string, unknown> = { ...clean, id: '', name: '' };
+    if (ignorePrompt) delete settings.initial_prompt;
+    return JSON.stringify(Object.keys(settings).sort().map((k) => [k, settings[k]]));
+  };
+  const left = key(a);
+  return left !== '' && left === key(b);
 }

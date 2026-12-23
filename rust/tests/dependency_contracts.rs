@@ -11,5 +11,6 @@ fn bundled_sqlite_has_external_content_fts5() {
     let text: String = db.query_row("SELECT messages.text FROM messages_fts JOIN messages ON messages.id=messages_fts.rowid WHERE messages_fts MATCH 'searchable'", [], |r|r.get(0)).unwrap();
     assert_eq!(text, "synthetic searchable message");
     // 3.54.0 is the first SQLite with the fix for RUSTSEC-2026-0459 (audit DN1).
-    assert_eq!(rusqlite::version(), "3.54.1");
+    // Pinned exactly so a dependency bump that changes SQLite shows up here (rusqlite 0.44.0).
+    assert_eq!(rusqlite::version(), "3.55.0");
 }

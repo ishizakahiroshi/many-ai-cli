@@ -85,7 +85,19 @@ impl FilesService {
         r: &Request,
         core: &dyn SessionCore,
     ) -> Result<Response> {
-        // This GET starts ssh. A cross-site navigation carries the Lax UI
+        // This GET starts ssh on this machine and reads from another one. An
+        // asset ticket is a read-only credential that rides in URLs (history,
+        // proxy logs, Referer), so it must never reach this. The dashboard
+        // sends the Hub token in a header, and a request that presents a ticket
+        // is refused even if it also carries a token.
+        if !r.query("ticket").is_empty() {
+            return Err(err(
+                403,
+                "forbidden",
+                "an asset ticket cannot start a remote download",
+            ));
+        }
+        // A cross-site navigation carries the Lax UI
         // cookie, so refuse it the same way require_origin treats a request
         // without Origin: only an absent, "none" or "same-origin" fetch site.
         if !matches!(
@@ -362,10 +374,15 @@ impl FilesService {
         files.sort_by_key(|f| f.0);
         let mut total: u64 = files.iter().map(|f| f.1).sum();
         let mut count = 0;
-        let local: chrono::DateTime<chrono::Local> = now.into();
-        let cutoff: Option<SystemTime> = local
-            .checked_sub_days(chrono::Days::new(retention_days.max(0) as u64))
-            .map(Into::into);
+        // Calendar days back on the local clock (the same wall time, across DST).
+        let cutoff: Option<SystemTime> = jiff::Timestamp::try_from(now)
+            .ok()
+            .and_then(|now| {
+                now.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .checked_sub(jiff::Span::new().try_days(retention_days.max(0)).ok()?)
+                    .ok()
+            })
+            .and_then(|cutoff| SystemTime::try_from(cutoff.timestamp()).ok());
         for (mtime, size, session, name) in files {
             if ((retention_days > 0 && cutoff.is_some_and(|t| mtime < t))
                 || (max_bytes > 0 && total > max_bytes))

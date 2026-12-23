@@ -3,7 +3,7 @@
   many-ai-cli の Rust 候補を、手元でワンコマンドでビルドし、隔離（trial）で起動する。
 
 .DESCRIPTION
-  - 通常は修正元（develop を開いている作業フォルダ。ふだん使うリポジトリのフォルダ）をそのまま使い、未commit変更を含む画面資材（Bun）と Rust（cargo +1.90.0）をビルドする。
+  - 通常は修正元（develop を開いている作業フォルダ。ふだん使うリポジトリのフォルダ）をそのまま使い、未commit変更を含む画面資材（Bun）と Rust（cargo +1.100.1）をビルドする。
   - -Branch を明示した候補検査だけ、リモートから別フォルダへ取得する。
   - 起動は既定で trial モード（実際の ~/.many-ai-cli には触れない。ポートは 49400）。-Real は通常モードで、home を F:\build\rust-home に分け、ポートはリリース版と同じ 47777（-Port で変えられる）。
   - 既存の Go 版や実 home は変更しない。作るのは $Worktree と $TrialRoot の中だけ。
@@ -51,7 +51,7 @@ if ($Source) {
     $Worktree = (Resolve-Path -LiteralPath $Source).Path   # 以降のビルド・exe・-Stop は、すべてこのフォルダを使う
 }
 $TrialRoot = Join-Path $BuildRoot 'rust-accept-user'
-$Toolchain = '1.90.0'   # CI の固定版（scripts/rust-candidate-ci.py と .github/workflows と同じ）
+$Toolchain = '1.100.1'   # CI の固定版（scripts/rust-candidate-ci.py と .github/workflows と同じ）
 # 実際の home（読むだけ。ここへは書かない）。仮 home の Hub から起動した AI のセッションで実行すると
 # USERPROFILE は仮 home を指すので、OS のプロファイルの場所を使う（2026-10-29）
 $RealUserHome = [Environment]::GetFolderPath('UserProfile')

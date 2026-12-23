@@ -290,7 +290,7 @@ fn warm_reattach_preserves_and_history_reset_clears_both_fields() {
 
 #[test]
 fn go_display_layout_retains_extended_years_and_unusual_zone_offsets() {
-    use crate::proto::time::{format_go_rfc3339_layout, format_with_offset, from_utc};
+    use crate::proto::time::{Civil, format_go_rfc3339_layout, format_with_offset, from_civil};
 
     // Observed with pinned Go 1.26.8 using time_layout_oracle.go. Go Format is
     // less restrictive than RFC3339 parsing/serialization at these boundaries.
@@ -301,12 +301,16 @@ fn go_display_layout_retains_extended_years_and_unusual_zone_offsets() {
         (9999, "9999"),
         (10000, "10000"),
     ] {
-        let date = chrono::NaiveDate::from_ymd_opt(year, 1, 1)
-            .unwrap()
-            .and_hms_nano_opt(0, 0, 0, 123_400_000)
-            .unwrap()
-            .and_utc();
-        let stamp = from_utc(date).unwrap();
+        let date = Civil {
+            year,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            nanosecond: 123_400_000,
+        };
+        let stamp = from_civil(date, 0).unwrap();
         assert_eq!(
             format_go_rfc3339_layout(stamp, 0, false).unwrap(),
             format!("{text}-01-01T00:00:00Z")

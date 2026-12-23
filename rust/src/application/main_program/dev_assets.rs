@@ -231,24 +231,39 @@ impl DevAssets {
     }
 }
 fn date(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc2822(value)
+    // RFC 2822 (and its IMF-fixdate form), then the two obsolete HTTP forms.
+    let utc = |text: &str, layout: &str| {
+        jiff::civil::DateTime::strptime(layout, text)
+            .and_then(|time| time.to_zoned_datetime(jiff::tz::TimeZone::UTC))
+            .map(|time| time.timestamp().as_second())
+            .ok()
+    };
+    jiff::fmt::rfc2822::parse(value)
+        .map(|time| time.timestamp().as_second())
         .ok()
-        .map(|time| time.timestamp())
         .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(value, "%A, %d-%b-%y %H:%M:%S GMT")
-                .ok()
-                .map(|time| time.and_utc().timestamp())
+            rfc850_with_full_year(value).and_then(|text| utc(&text, "%A, %d-%b-%Y %H:%M:%S GMT"))
         })
-        .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(value, "%a %b %e %H:%M:%S %Y")
-                .ok()
-                .map(|time| time.and_utc().timestamp())
-        })
+        .or_else(|| utc(value, "%a %b %e %H:%M:%S %Y"))
+}
+/// An RFC 850 date (`Friday, 05-Apr-69 06:37:22 GMT`) with its two-digit year
+/// written out: 00-69 are 20xx and 70-99 are 19xx, as they have always been
+/// read here (jiff's own `%y` would make 69 into 1969).
+fn rfc850_with_full_year(value: &str) -> Option<String> {
+    let (weekday, rest) = value.split_once(' ')?;
+    let (date, clock) = rest.split_once(' ')?;
+    let (day_month, year) = date.rsplit_once('-')?;
+    if year.len() != 2 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: u16 = year.parse().ok()?;
+    let year = if year < 70 { 2000 + year } else { 1900 + year };
+    Some(format!("{weekday} {day_month}-{year} {clock}"))
 }
 fn http_date(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Utc>::from(time)
-        .format("%a, %d %b %Y %H:%M:%S GMT")
-        .to_string()
+    crate::proto::time::Timestamp::from_system_time(time)
+        .and_then(crate::proto::time::format_http_date)
+        .unwrap_or_default()
 }
 impl AssetSource for DevAssets {
     fn index_bytes(&self) -> io::Result<Vec<u8>> {
@@ -282,6 +297,22 @@ impl AssetSource for DevAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn http_dates_read_every_form_and_two_digit_years_up_to_69_as_20xx() {
+        let imf = date("Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(imf, Some(784_111_777));
+        assert_eq!(date("Sunday, 06-Nov-94 08:49:37 GMT"), imf);
+        assert_eq!(date("Sun Nov  6 08:49:37 1994"), imf);
+        assert_eq!(date("Sun, 06 Nov 1994 17:49:37 +0900"), imf);
+        assert_eq!(date("Friday, 05-Apr-69 06:37:22 GMT"), Some(3_132_369_442));
+        assert_eq!(date("Thursday, 01-Jan-70 00:00:00 GMT"), Some(0));
+        assert_eq!(date("Saturday, 05-Apr-69 06:37:22 GMT"), None);
+        assert_eq!(date("not a date"), None);
+        assert_eq!(
+            http_date(UNIX_EPOCH + std::time::Duration::from_secs(784_111_777)),
+            "Sun, 06 Nov 1994 08:49:37 GMT"
+        );
+    }
     #[test]
     fn trial_root_must_be_pinned_before_serving_and_rejects_component_aliases() {
         let root = tempfile::tempdir().unwrap();

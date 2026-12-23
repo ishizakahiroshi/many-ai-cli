@@ -15,7 +15,10 @@ function Invoke-RustLocalBuild {
         $argsForCargo = @("+$Toolchain", 'build', '--locked', '--manifest-path',
             (Join-Path $Worktree 'rust/Cargo.toml'), '--target-dir', $cache)
         if ($Release) { $argsForCargo += '--release' }
-        & cargo @argsForCargo
+        # 途中データ（incremental）を作らない。この置き場は 1 回の build ごとに 10 GB 級に増えるため（2026-12-14）。
+        $previousIncremental = $env:CARGO_INCREMENTAL
+        $env:CARGO_INCREMENTAL = '0'
+        try { & cargo @argsForCargo } finally { $env:CARGO_INCREMENTAL = $previousIncremental }
         if ($LASTEXITCODE -ne 0) { throw "cargo build が失敗しました（exit $LASTEXITCODE）" }
 
         foreach ($name in 'many-ai-cli', 'many-ai-cli-launcher') {

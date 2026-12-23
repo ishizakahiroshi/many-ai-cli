@@ -1,0 +1,14 @@
+/* provider-confirm.css — AI CLI の追加・削除の確認ダイアログ（app/provider-confirm.ts）。
+   枠・ボタンの見た目は ui-components.css と confirm-dialog を使う。ここは中身の並べ方と、
+   危険の印（既存の --danger 系の変数）だけ。 */
+.provider-confirm-dialog .provider-confirm-summary { margin-top: 10px; text-align: left; max-height: 50vh; overflow: auto; }
+.provider-confirm-row { display: grid; grid-template-columns: 9em 1fr; gap: 8px; padding: 4px 0; }
+.provider-confirm-label { opacity: .75; }
+.provider-confirm-value code { overflow-wrap: anywhere; }
+.provider-confirm-args { margin: 0; padding-left: 1.2em; }
+.provider-confirm-arg--danger code { color: var(--danger); font-weight: 600; }
+.provider-confirm-danger { color: var(--danger); background: var(--danger-bg); border: 1px solid var(--danger); border-radius: 4px; padding: 0 6px; font-weight: 700; }
+.provider-confirm-note { color: var(--danger); }
+.provider-confirm-none { opacity: .7; }
+.provider-confirm-banner { margin-top: 8px; padding: 6px 8px; background: var(--danger-bg); border: 1px solid var(--danger); border-radius: 4px; color: var(--danger); text-align: left; }
+.provider-confirm-expires { margin-top: 8px; opacity: .75; text-align: left; }

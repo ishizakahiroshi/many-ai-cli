@@ -101,6 +101,144 @@ fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
+/// The spelling two paths are compared by: lexically cleaned, without the
+/// `\\?\` verbatim prefix, and without regard to case on Windows (whose file
+/// names ignore it): `D:\Work` and `d:\work` name one folder.
+fn compare_form(path: &Path) -> String {
+    let cleaned = clean_path(path).to_string_lossy().into_owned();
+    let text = cleaned.strip_prefix(r"\\?\").unwrap_or(&cleaned);
+    if cfg!(windows) {
+        text.replace('/', r"\").to_lowercase()
+    } else {
+        text.to_owned()
+    }
+}
+fn same_folder(a: &Path, b: &Path) -> bool {
+    compare_form(a) == compare_form(b)
+}
+/// Whether `path` is `root` or lies below it, compared by whole components.
+/// Where a child of `requested` (a folder, relative to the parent's or
+/// absolute; empty is the parent's) will run if a person approves it, for the
+/// confirmation (followups F3-5). It follows `ChildPreparer::prepare`: no
+/// worktree when the request asks for the same tree or the setting is off, and
+/// none outside a Git repository.
+pub fn runs_in(
+    parent_cwd: &str,
+    requested: &str,
+    same_tree: Option<bool>,
+    cfg: &OrchestrationConfig,
+) -> crate::proto::core::ChildRunsIn {
+    let requested = requested.trim();
+    let folder = if requested.is_empty() {
+        PathBuf::from(parent_cwd)
+    } else {
+        let path = PathBuf::from(requested);
+        if path.is_absolute() || parent_cwd.is_empty() {
+            path
+        } else {
+            Path::new(parent_cwd).join(path)
+        }
+    };
+    let stays = |reason: &str| crate::proto::core::ChildRunsIn {
+        kind: "folder".into(),
+        folder: folder.to_string_lossy().into_owned(),
+        repository: String::new(),
+        reason: reason.into(),
+    };
+    if same_tree == Some(true) {
+        return stays("same_tree");
+    }
+    if !cfg.worktree_enabled() {
+        return stays("disabled");
+    }
+    match folder
+        .ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+    {
+        Some(repository) => crate::proto::core::ChildRunsIn {
+            kind: "worktree".into(),
+            folder: folder.to_string_lossy().into_owned(),
+            repository: repository.to_string_lossy().into_owned(),
+            reason: String::new(),
+        },
+        None => stays("not_git"),
+    }
+}
+pub(crate) fn within(path: &Path, root: &Path) -> bool {
+    let path = compare_form(path);
+    let root = compare_form(root);
+    let root = root.trim_end_matches(['\\', '/']);
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with(['\\', '/']))
+}
+/// Folders below the home directory that hold credentials or the tools' own
+/// settings. An unattended child never starts in one.
+const HOME_SECRET_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".many-ai-cli",
+    ".claude",
+    ".codex",
+    ".aws",
+    ".gnupg",
+    ".config",
+    ".docker",
+    ".kube",
+    ".azure",
+    ".gemini",
+    ".grok",
+    ".cursor",
+    ".copilot",
+    "AppData/Roaming/GitHub CLI",
+    "AppData/Roaming/gcloud",
+    "AppData/Local/Google/Chrome",
+    "AppData/Local/Microsoft/Edge",
+    "AppData/Roaming/Mozilla",
+    ".mozilla",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Firefox",
+    ".config/gcloud",
+];
+/// Every spelling of the credential folders below `home` that exist: the name
+/// they have, where they really are, and where one level of links inside them
+/// lead (a junction in `~/.claude` that points at a key folder elsewhere).
+fn secret_folder_forms(home: &Path) -> Vec<PathBuf> {
+    let mut forms = Vec::new();
+    for name in HOME_SECRET_FOLDERS {
+        let named = home.join(name);
+        let real = fs::canonicalize(&named).ok();
+        if let Some(real) = real.as_ref()
+            && let Ok(entries) = fs::read_dir(real)
+        {
+            for entry in entries.flatten().take(256) {
+                let path = entry.path();
+                if let Ok(target) = fs::canonicalize(&path)
+                    && !same_folder(&target, &path)
+                    && target.is_dir()
+                {
+                    forms.push(target);
+                }
+            }
+        }
+        forms.extend(real);
+        forms.push(named);
+    }
+    forms
+}
+/// `\\?\C:\x` is `C:\x`; a UNC or device spelling is left as it is.
+fn plain_disk_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy().into_owned();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest)
+            if rest.as_bytes().get(1) == Some(&b':')
+                && rest.as_bytes()[0].is_ascii_alphabetic() =>
+        {
+            PathBuf::from(rest)
+        }
+        _ => path,
+    }
+}
 pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     if cwd.as_os_str().is_empty() {
         return false;
@@ -110,16 +248,29 @@ pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
         return true;
     }
     if let Some(home) = home {
-        let home = clean_path(home);
-        if cwd == home || home.parent().is_some_and(|parent| cwd == parent) {
-            return true;
+        // Home as written (HOME / USERPROFILE) and as it really is: callers
+        // pass a resolved cwd, and a home reached through a link (a symlinked
+        // /home, a junction, an 8.3 name, macOS's /var -> /private/var) must
+        // still count as home.
+        let written = clean_path(home);
+        let resolved = fs::canonicalize(home).ok().map(plain_disk_path);
+        for home in std::iter::once(written).chain(resolved) {
+            if same_folder(&cwd, &home)
+                || home
+                    .parent()
+                    .is_some_and(|parent| same_folder(&cwd, parent))
+            {
+                return true;
+            }
         }
     }
-    let text = cwd.to_string_lossy();
+    let spelled = cwd.to_string_lossy();
+    // `\\?\C:\Windows` is `C:\Windows`.
+    let text = spelled.strip_prefix(r"\\?\").unwrap_or(&spelled);
     if [
         "/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/root", "/home", "/Users",
     ]
-    .contains(&text.as_ref())
+    .contains(&text)
     {
         return true;
     }
@@ -133,6 +284,15 @@ pub fn cwd_too_broad(cwd: &Path, home: Option<&Path>) -> bool {
     .any(|path| text.eq_ignore_ascii_case(path))
 }
 
+/// Where a requested child folder lies, resolved (see ChildPreparer::plan_cwd).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChildFolder {
+    Inside(PathBuf),
+    Outside {
+        canonical: PathBuf,
+        parent_broad: bool,
+    },
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildPreparation {
     pub orchestration: OrchestrationId,
@@ -186,6 +346,15 @@ impl ChildPreparer {
         requested: &str,
     ) -> Result<PathBuf, ChildLaunchError> {
         let requested = requested.trim();
+        // A network share or device path is refused before any file system
+        // call: even asking Windows about one makes it contact the host (U14).
+        if crate::files::scope::local_spelling(requested).is_err() {
+            return Err(ChildLaunchError::new(
+                400,
+                "bad_request",
+                "network share and device paths are not opened",
+            ));
+        }
         let cwd = if requested.is_empty() {
             if parent.cwd.is_empty() {
                 self.hub_cwd.clone()
@@ -209,14 +378,136 @@ impl ChildPreparer {
                 "cwd does not exist or is not a directory",
             ));
         }
-        if cwd_too_broad(&cwd, self.home.as_deref()) {
-            return Err(ChildLaunchError::new(
+        let too_broad = || {
+            ChildLaunchError::new(
                 400,
                 "bad_request",
-                "cwd is too broad (system root or home root)",
-            ));
+                "cwd is too broad (system root or home root); start the conductor in the project folder",
+            )
+        };
+        if cwd_too_broad(&cwd, self.home.as_deref()) {
+            return Err(too_broad());
+        }
+        // A link can name a broad folder under a harmless spelling.
+        if fs::canonicalize(&cwd).is_ok_and(|real| cwd_too_broad(&real, self.home.as_deref())) {
+            return Err(too_broad());
         }
         Ok(cwd)
+    }
+    /// Where a requested child folder lies: inside the parent's workspace
+    /// (the folder, or the Git repository around it), or outside it. Links are
+    /// resolved on both sides, so a link inside the workspace cannot lead out
+    /// of it. The workspace root is the Git root only when that root is not a
+    /// broad folder (a home directory that happens to be a repository), and a
+    /// parent running in a broad folder has no workspace at all.
+    ///
+    /// Refused whatever approval follows: a network share or device path, home
+    /// or a system root as the folder itself, and a credential folder below
+    /// home or anything in one, compared by the name it has and by where it
+    /// really is. (A parent already working inside such a folder may use it.)
+    pub fn plan_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<ChildFolder, ChildLaunchError> {
+        let cwd = self.resolve_cwd(parent, requested)?;
+        let base = if parent.cwd.is_empty() {
+            self.hub_cwd.clone()
+        } else {
+            PathBuf::from(&parent.cwd)
+        };
+        let refused = |detail: &str| ChildLaunchError::new(403, "cwd_outside_workspace", detail);
+        let unreadable = || refused("the folder could not be resolved");
+        let real_cwd = fs::canonicalize(&cwd).map_err(|_| unreadable())?;
+        let real_base = fs::canonicalize(&base).map_err(|_| unreadable())?;
+        let canonical = plain_disk_path(real_cwd.clone());
+        // A link can lead to a share or a device: judge where the folder is.
+        if crate::files::scope::local_spelling(&canonical.to_string_lossy()).is_err() {
+            return Err(refused("network share and device paths are not opened"));
+        }
+        if cwd_too_broad(&canonical, self.home.as_deref()) {
+            return Err(refused("cwd is too broad (system root or home root)"));
+        }
+        let mut root = real_base.clone();
+        for ancestor in real_base.ancestors() {
+            if ancestor.join(".git").exists() {
+                if !cwd_too_broad(ancestor, self.home.as_deref()) {
+                    root = ancestor.to_owned();
+                }
+                break;
+            }
+        }
+        let parent_broad = cwd_too_broad(&real_base, self.home.as_deref());
+        let inside = !parent_broad && within(&real_cwd, &root);
+        if let Some(home) = self.home.as_deref().and_then(|h| fs::canonicalize(h).ok()) {
+            for secret in secret_folder_forms(&home) {
+                // Both spellings of the requested folder: the one written
+                // (with its links) and the one it really is.
+                let hit = within(&real_cwd, &secret) || within(&cwd, &secret);
+                // A folder that contains a credential folder (the roaming
+                // settings folder) reaches it just the same.
+                let contains =
+                    secret.exists() && (within(&secret, &real_cwd) || within(&secret, &cwd));
+                if (hit && (!inside || !within(&real_base, &secret))) || contains {
+                    return Err(refused(
+                        "a credential or settings folder below the home folder is never a child's folder",
+                    ));
+                }
+            }
+        }
+        if inside {
+            Ok(ChildFolder::Inside(canonical))
+        } else {
+            Ok(ChildFolder::Outside {
+                canonical,
+                parent_broad,
+            })
+        }
+    }
+    /// The folder a child that no person confirmed may start in: inside the
+    /// parent's workspace (C26), as a resolved path (a link in the middle
+    /// cannot be pointed elsewhere between the check and the launch).
+    pub fn confine_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<PathBuf, ChildLaunchError> {
+        match self.plan_cwd(parent, requested)? {
+            ChildFolder::Inside(path) => Ok(path),
+            ChildFolder::Outside { parent_broad, .. } => Err(ChildLaunchError::new(
+                403,
+                "cwd_outside_workspace",
+                if parent_broad {
+                    "the parent session runs in a folder too broad to confine a child to (a system root or the home folder); start the conductor in the project folder, or ask for the project folder as the child's cwd and approve it in the dashboard"
+                } else {
+                    "cwd must be inside the parent session's folder or its Git repository, unless a person approves that folder in the dashboard"
+                },
+            )),
+        }
+    }
+    /// The folder a person approved in the dashboard (the dialog showed the
+    /// resolved path, which the request carries). It must still be that very
+    /// folder at launch, and still pass every refusal in [`Self::plan_cwd`].
+    pub fn approved_cwd(
+        &self,
+        parent: &SessionSnapshot,
+        approved: &str,
+    ) -> Result<PathBuf, ChildLaunchError> {
+        match self.plan_cwd(parent, approved)? {
+            // Inside the parent's workspace needs no approval.
+            ChildFolder::Inside(path) => Ok(path),
+            ChildFolder::Outside { canonical, .. } => {
+                if compare_form(&canonical) == compare_form(Path::new(approved.trim())) {
+                    Ok(canonical)
+                } else {
+                    Err(ChildLaunchError::new(
+                        403,
+                        "cwd_changed",
+                        "the folder is no longer the one that was approved",
+                    ))
+                }
+            }
+        }
     }
     /// mark_conductor is deliberately between board creation and worktree I/O,
     /// matching Go even when subsequent reuse validation fails.
@@ -235,6 +526,23 @@ impl ChildPreparer {
     {
         if cancel.token().is_cancelled() {
             return Err(SessionError::Cancelled);
+        }
+        let cwd = self.resolve_cwd(parent, &body.cwd)?;
+        // A folder outside the parent's own, approved by a person, is not turned
+        // into a worktree of whatever repository holds it when that repository
+        // is home or a drive root (a dotfiles repository): the worktree would
+        // carry the whole home folder.
+        if body.same_tree != Some(true)
+            && (parent.cwd.is_empty() || !within(&cwd, Path::new(&parent.cwd)))
+            && let Some(repository) = cwd.ancestors().find(|a| a.join(".git").exists())
+            && cwd_too_broad(repository, self.home.as_deref())
+        {
+            return Err(ChildLaunchError::new(
+                403,
+                "worktree_in_broad_repository",
+                "the repository around that folder is the home folder or a drive root; no worktree is made of it (use same_tree, or a project folder with its own repository)",
+            )
+            .into());
         }
         let cwd = self.resolve_cwd(parent, &body.cwd)?;
         let orchestration = orchestration_id(parent, now);
@@ -592,6 +900,32 @@ impl ChildLaunchExecutor {
         let prep = if let Some(preparation) = relay_preparation {
             preparation
         } else {
+            // Only a request sent from the dashboard may start a child outside
+            // the parent's workspace. A conductor's request (even one a person
+            // approved from the dialog, which shows the path as written) stays
+            // inside it.
+            // The folder that was checked is the one prepared: the request is
+            // rewritten to its absolute spelling, so a relative path is not
+            // resolved a second time after the awaits in `prepare`.
+            let confined;
+            let body = if matches!(resolved.origin(), VerifiedSpawnOrigin::HumanUi(_)) {
+                body
+            } else {
+                // A person who approved from the dashboard saw the resolved
+                // folder; it may be outside the parent's workspace, and it is
+                // launched only if it is still that folder.
+                let checked = match resolved.origin() {
+                    VerifiedSpawnOrigin::HumanConfirmation { request, .. } if request.from_ui() => {
+                        self.preparation.approved_cwd(&parent, &body.cwd)?
+                    }
+                    _ => self.preparation.confine_cwd(&parent, &body.cwd)?,
+                };
+                confined = ChildSpawnRequest {
+                    cwd: checked.to_string_lossy().into_owned(),
+                    ..body.clone()
+                };
+                &confined
+            };
             self.preparation
                 .prepare(
                     &parent,
@@ -888,6 +1222,28 @@ impl ChildLaunchExecutor {
         }
     }
 }
+/// The approval of a relay start is not a child to launch: it counts only when
+/// it came through the dashboard (`VerifiedUiOrigin`), and it launches nothing.
+fn relay_approval(request: &ConfirmedChildRequest) -> Result<ChildSpawnResult, SessionError> {
+    let from_dashboard = matches!(
+        request.body.origin(),
+        VerifiedSpawnOrigin::HumanConfirmation { request, .. } if request.from_ui()
+    );
+    if !from_dashboard {
+        return Err(ChildLaunchError::new(
+            403,
+            "relay_needs_dashboard",
+            "a relay is approved only from the dashboard",
+        )
+        .into());
+    }
+    Ok(ChildSpawnResult {
+        id: LiveSessionId(0),
+        board_path: String::new(),
+        cwd: String::new(),
+        worktree_branch: String::new(),
+    })
+}
 impl ConfirmationExecutor for ChildLaunchExecutor {
     fn presentation(&self) -> Result<ConfirmationPresentation, SessionError> {
         Ok(ConfirmationPresentation {
@@ -929,7 +1285,17 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         request: ConfirmedChildRequest,
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<ChildSpawnResult, SessionError>> {
+        if !request.body.request().relay_gate.is_empty() {
+            return Box::pin(async move { relay_approval(&request) });
+        }
         Box::pin(self.launch(request, cancel))
+    }
+    fn child_folder(
+        &self,
+        parent: &SessionSnapshot,
+        requested: &str,
+    ) -> Result<Option<ChildFolder>, SessionError> {
+        Ok(Some(self.preparation.plan_cwd(parent, requested)?))
     }
     fn record_refusal<'a>(
         &'a self,
@@ -939,6 +1305,10 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         Box::pin(async move {
             if cancel.token().is_cancelled() {
                 return Err(SessionError::Cancelled);
+            }
+            // A refused relay approval spawned nothing and has no child board.
+            if !pending.body.request().relay_gate.is_empty() {
+                return Ok(());
             }
             let engine = self.engine()?;
             let Some(parent) = engine.details(pending.parent) else {
@@ -981,6 +1351,9 @@ impl ConfirmationExecutor for ChildLaunchExecutor {
         cancel: TaskCancellation,
     ) -> CoreFuture<'a, Result<(), SessionError>> {
         Box::pin(async move {
+            if !pending.body.request().relay_gate.is_empty() {
+                return Ok(());
+            }
             let role = &pending.body.request().role;
             let text = match result {
                 Ok(child) => {

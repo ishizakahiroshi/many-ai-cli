@@ -163,7 +163,8 @@ where
     .await?;
     if registered.started_at.is_empty() {
         registered.started_at =
-            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            crate::proto::time::format_local_rfc3339_numeric(crate::proto::time::Timestamp::now())
+                .unwrap_or_default();
     }
     let mut raw_log = if let Some(policy) = &options.raw_log {
         let fallback = crate::terminal::journal::session_log_paths(

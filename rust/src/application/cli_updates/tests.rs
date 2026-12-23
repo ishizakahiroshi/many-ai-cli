@@ -96,6 +96,7 @@ impl CliVersionExecutor for Versions {
     }
 }
 struct Executor {
+    output: Mutex<Vec<u8>>,
     calls: Mutex<Vec<String>>,
     active: AtomicUsize,
     maximum: AtomicUsize,
@@ -105,6 +106,7 @@ struct Executor {
 impl Default for Executor {
     fn default() -> Self {
         Self {
+            output: Mutex::new(b"synthetic combined output".to_vec()),
             calls: Mutex::new(Vec::new()),
             active: AtomicUsize::new(0),
             maximum: AtomicUsize::new(0),
@@ -130,7 +132,7 @@ impl UpdateExecutor for Executor {
             self.entered.notify_one();
             let outcome = tokio::select! {_=cancel.cancelled()=>ExitOutcome::Cancelled,permit=self.gate.acquire()=>{permit.unwrap().forget();ExitOutcome::Exited{code:Some(0),signal:None}}};
             Ok(ProcessOutput {
-                stdout: b"synthetic combined output".to_vec(),
+                stdout: self.output.lock().unwrap().clone(),
                 stderr: Vec::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
@@ -403,6 +405,77 @@ async fn parallel_jobs_are_bounded_to_eight_and_serial_preserves_request_order()
         vec!["fixture-02", "fixture-00", "fixture-01"]
     );
 }
+#[tokio::test]
+async fn dashboard_updater_is_opt_in_and_limited_to_standalone_commands() {
+    let mut legacy = updatable("agy");
+    legacy.human_only = true;
+    legacy.update = Some(UpdateDefinition {
+        enabled: Some(false),
+        ..Default::default()
+    });
+    let off = Fixture::with(vec![legacy]);
+    let mut saved = off
+        .updates
+        .registry()
+        .unwrap()
+        .lookup("agy")
+        .unwrap()
+        .definition;
+    assert_eq!(saved.update.as_ref().unwrap().args, ["update"]);
+    let entries = off.updates.eligibility().unwrap();
+    let entry = entries.iter().find(|e| e.provider == "agy").unwrap();
+    assert!(!entry.eligible);
+    assert_eq!(entry.reason, "update_disabled");
+    off.updates
+        .dependencies
+        .versions
+        .check_one("agy", &saved)
+        .await
+        .unwrap();
+    assert!(off.versions.calls.lock().unwrap().is_empty());
+
+    saved.update.as_mut().unwrap().enabled = Some(true);
+    let on = Fixture::with(vec![saved.clone(), updatable("fixture-00")]);
+    let registry = on.updates.registry().unwrap();
+    let (plan, _) = on.updates.plan("agy", &registry).unwrap();
+    assert_eq!(plan.command.process.args, ["update"]);
+    assert_eq!(plan.version_args, ["--version"]);
+    assert_eq!(plan.command.process.executable, plan.launch_path);
+    on.create(vec!["agy".into(), "fixture-00".into()], false);
+    on.executor.gate.add_permits(2);
+    on.owner.drain_effects().await;
+    assert_eq!(on.executor.calls.lock().unwrap().len(), 2);
+    assert_eq!(on.versions.calls.lock().unwrap().values().sum::<usize>(), 4);
+
+    for change in [
+        |d: &mut Definition| d.update.as_mut().unwrap().args.push("--extra".into()),
+        |d: &mut Definition| d.update.as_mut().unwrap().version_args = vec!["run".into()],
+        |d: &mut Definition| d.update.as_mut().unwrap().executable = "other".into(),
+        |d: &mut Definition| {
+            d.launch
+                .as_mut()
+                .unwrap()
+                .executable_candidates
+                .push("other".into())
+        },
+        |d: &mut Definition| d.connection = "acp".into(),
+    ] {
+        let mut altered = saved.clone();
+        change(&mut altered);
+        assert!(matches!(
+            plan_update(&altered, on.paths.root(), |_| panic!("unexpected lookup")),
+            Err(crate::update::plan::Unavailable::HumanOnly)
+        ));
+        off.updates
+            .dependencies
+            .versions
+            .check_one("agy", &altered)
+            .await
+            .unwrap();
+    }
+    assert!(off.versions.calls.lock().unwrap().is_empty());
+}
+
 /// Only a person starts a provider that only a person drives: "update all"
 /// lists it as not updatable with its own reason, and a job that names it
 /// excludes it, so neither its updater nor its version command is run. An
@@ -726,6 +799,71 @@ fn native_updater_resolves_windows_shims_with_the_explicit_environment_and_keeps
     let direct = normalize_process(&plan, Platform::Unix, &Fs);
     assert_eq!(direct.executable, script);
     assert_eq!(direct.args, plan.args);
+}
+
+#[test]
+fn audit_c32_update_environment_drops_hub_and_ai_keys_but_keeps_proxy_and_registry_settings() {
+    let environment = [
+        "PATH=C:\\synthetic\\bin".to_owned(),
+        "HTTPS_PROXY=http://synthetic.example:3128".to_owned(),
+        "NPM_TOKEN=synthetic".to_owned(),
+        "GH_TOKEN=synthetic".to_owned(),
+        "MANY_AI_CLI_HUB_TOKEN=synthetic".to_owned(),
+        "many_ai_cli_auto=1".to_owned(),
+        "ANTHROPIC_API_KEY=synthetic".to_owned(),
+        "ARTIFACTORY_API_KEY=synthetic".to_owned(),
+        "openai_api_key=synthetic".to_owned(),
+        "CLAUDE_CODE_OAUTH_TOKEN=synthetic".to_owned(),
+        "HF_TOKEN=synthetic".to_owned(),
+    ];
+    let keys: Vec<_> = update_environment(&environment)
+        .keys()
+        .map(|k| k.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "ARTIFACTORY_API_KEY",
+            "GH_TOKEN",
+            "HTTPS_PROXY",
+            "NPM_TOKEN",
+            "PATH"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn audit_c32_update_log_is_masked_on_disk_and_when_read_back() {
+    let secret = "q7w9ze3rq7w9ze3rq7w9ze3rq7w9ze3r";
+    let fixture = Fixture::new(1);
+    *fixture.executor.output.lock().unwrap() = format!(
+        "proxy https://user:{secret}@proxy.example\nDB_PASS_PROD={secret}\n--password \"a b {secret}\"\n"
+    )
+    .into_bytes();
+    let id = fixture.create(vec!["fixture-00".into()], true);
+    fixture.executor.gate.add_permits(1);
+    fixture.owner.drain_effects().await;
+    let log = fixture.updates.log(&id, "fixture-00").unwrap();
+    assert!(
+        !log["content"].as_str().unwrap().contains(secret),
+        "{}",
+        log["content"]
+    );
+    let directory = fixture.directory.lock().unwrap().clone();
+    let file = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .unwrap();
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    assert!(!on_disk.contains(secret), "{on_disk}");
+    assert!(on_disk.contains("***"));
+    // A log written before masking existed is masked when it is read.
+    std::fs::write(&file, format!("old log NPM_AUTH_TOKEN={secret}\n")).unwrap();
+    let log = fixture.updates.log(&id, "fixture-00").unwrap();
+    let content = log["content"].as_str().unwrap();
+    assert!(!content.contains(secret), "{content}");
+    assert!(content.contains("***"));
 }
 
 #[test]

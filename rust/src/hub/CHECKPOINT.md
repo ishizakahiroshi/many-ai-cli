@@ -37,10 +37,11 @@ Existing Go application and Web TypeScript remain unchanged.
   cleanup.
 - Routine scheduling: one test exercises 223 synthetic results generated from the
   fixed Go nextRoutineTime helper. This does not establish all-zone equality:
-  the approved chrono-tz currently embeds 2025b, whereas pinned Go embeds 2025c.
-  The source data delta is historical Baja California DST in 1953 and 1961–75;
-  these modern/future samples are unaffected. Whole-database equality remains
-  unproved.
+  the zones come from jiff's bundled IANA database, 2026f since 2026-12-16
+  (chrono-tz with 2025b before), whereas pinned Go embeds 2025c. The 223
+  modern/future samples are unaffected; 2026f carries later rule changes
+  (British Columbia, Alberta, Manitoba, the territories, Morocco, Cuba) that
+  2025c lacks. Whole-database equality remains unproved.
 - Updater: eight tests, including real task-owned synthetic A/B child processes,
   absent B, secondary launch candidates, unchanged immutable plans after registry
   changes, classification, update/spawn admission, timeout and failed-start lease

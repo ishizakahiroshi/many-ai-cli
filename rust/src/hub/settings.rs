@@ -20,6 +20,7 @@ request_type!(HandoffMode { intent_mode:String=>"string" });
 request_type!(Reconnect { wrapper_reconnect_grace_sec:i64=>"int" });
 request_type!(Input { deferred_enter_ms:i64=>"int" });
 request_type!(IdleTimeout { idle_timeout_min:i64=>"int" });
+request_type!(SessionCardLimit { session_card_limit:i64=>"int" });
 request_type!(Orchestration { board_notify_mode:String=>"string",spawn_confirm_mode:String=>"string",spawn_confirm_providers:Option<Vec<String>> =>"[]string",child_timeout_seconds:i64=>"int",timeout_respawn:bool=>"bool",max_children_per_parent:Option<i64> =>"*int" });
 impl GoWire for LogConfig {
     const GO_TYPE: &'static str = "ServiceLogConfig";
@@ -79,6 +80,7 @@ pub const PATHS: &[&str] = &[
     "/api/reconnect-grace",
     "/api/input-config",
     "/api/orchestration-config",
+    "/api/session-card-limit",
 ];
 fn shell_availability(mode: &str, resolver: &Resolver<'_>) -> serde_json::Value {
     if mode == "auto" {
@@ -197,6 +199,10 @@ pub fn handle_with_published(
                 value
             }
             "/api/idle-timeout" => json!({"idle_timeout_min":c.hub.idle_timeout_min}),
+            "/api/session-card-limit" => json!({
+                "session_card_limit": config::session_card_limit(c.hub.session_card_limit),
+                "choices": config::SESSION_CARD_LIMITS,
+            }),
             "/api/log-config" => {
                 let mut v = serde_json::to_value(&c.log).expect("log config");
                 v["log_dir"] = c.hub.log_dir.clone().into();
@@ -265,6 +271,18 @@ pub fn handle_with_published(
             let body = body!(IdleTimeout);
             snap.config.hub.idle_timeout_min = body.idle_timeout_min.clamp(0, 1440);
             json!({"ok":true})
+        }
+        "/api/session-card-limit" => {
+            let body = body!(SessionCardLimit);
+            if !config::SESSION_CARD_LIMITS.contains(&body.session_card_limit) {
+                return Response::error(
+                    400,
+                    "invalid_session_card_limit",
+                    "session_card_limit must be 10, 20 or 30",
+                );
+            }
+            snap.config.hub.session_card_limit = body.session_card_limit;
+            json!({"ok":true,"session_card_limit":body.session_card_limit})
         }
         "/api/log-config" => {
             let mut b = body!(LogConfig);

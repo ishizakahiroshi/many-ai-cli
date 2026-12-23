@@ -2,7 +2,7 @@
 // 合成データだけ。
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyEventsResponse, diffLines, emptyState, permissionAnswer } from './agent-session-model.js';
+import { applyEventsResponse, diffLines, emptyState, liveOrder, permissionAnswer, waitingSessions } from './agent-session-model.js';
 import type { AgentEvent, PendingPermission } from './agent-session-model.js';
 
 let seq = 0;
@@ -161,4 +161,20 @@ test('diffLines folds identical head and tail and keeps a few lines of context',
   assert.deepEqual(lines.map((l) => l.op + l.text), ['…', ' d', '-e', '+E', ' f', '…']);
   assert.deepEqual(diffLines('', 'x\ny').map((l) => l.op), ['+', '+']);
   assert.deepEqual(diffLines('x', '').map((l) => l.op), ['-']);
+});
+
+test('the list puts conversations waiting for an answer first, then board work, in the order they opened', () => {
+  const sessions = [
+    { id: 1 },
+    { id: 2, board: { item_id: 'backlog/2' } },
+    { id: 3, waiting_permissions: 0, board: null },
+    { id: 4, waiting_permissions: 2 },
+    { id: 5, waiting_permissions: 1, board: { item_id: 'backlog/5' } },
+  ];
+  assert.deepEqual(liveOrder(sessions).map((s) => s.id), [4, 5, 2, 1, 3]);
+  // 並べ替えは写しの上で行い、元の並びは変えない。
+  assert.deepEqual(sessions.map((s) => s.id), [1, 2, 3, 4, 5]);
+  // 数えるのは待っている会話の数（要求が 2 つあっても 1 つ）。
+  assert.equal(waitingSessions(sessions), 2);
+  assert.equal(waitingSessions([]), 0);
 });

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "61f6dc748a291901aea129ddbdc47f3a0cc35667",
+    "commit": "c18a28ef764cc24a4c455c62882ce3b016489e44",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,11 +138,11 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2214,
-    "analyzed": 1748,
+    "discovered": 2219,
+    "analyzed": 1751,
     "unresolved": 18,
     "unknown": 0,
-    "unclaimed": 448,
+    "unclaimed": 450,
     "skipped_by_config": 0
   },
   "files": [
@@ -231,6 +231,22 @@
         }
       },
       "unresolved": []
+    },
+    {
+      "path": ".github/doxguard/package-lock.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
+    },
+    {
+      "path": ".github/doxguard/package.json",
+      "adapter": null,
+      "status": "unclaimed",
+      "fields": {},
+      "unresolved": [],
+      "reason": "no adapter claims '.json'"
     },
     {
       "path": ".github/workflows/backport-to-develop.yml",
@@ -22857,35 +22873,6 @@
       "unresolved": []
     },
     {
-      "path": "rust/src/application/cli_compatibility.rs",
-      "adapter": "rust",
-      "status": "analyzed",
-      "fields": {
-        "summary": {
-          "state": "value",
-          "value": "Non-interactive, zero-cost AI CLI update compatibility self-check (A3)."
-        },
-        "authentication": {
-          "state": "not_configured"
-        },
-        "authorization": {
-          "state": "not_configured"
-        },
-        "reads": {
-          "state": "none_observed",
-          "value": []
-        },
-        "writes": {
-          "state": "none_observed",
-          "value": []
-        },
-        "screen_to_api": {
-          "state": "out_of_scope"
-        }
-      },
-      "unresolved": []
-    },
-    {
       "path": "rust/src/application/cli_updates.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -32541,6 +32528,64 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/hub/provider_confirmations.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Adding or removing an AI CLI that a caller holding only the Hub token asks"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "rust/src/hub/provider_confirmations/tests.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/hub/provider_routes.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -36114,7 +36159,7 @@
       "fields": {
         "summary": {
           "state": "value",
-          "value": "Read-only seed metadata, profile capability inspection, and key-name drift."
+          "value": "Read-only seed metadata and key-name drift. Never returns credential values."
         },
         "authentication": {
           "state": "not_configured"
@@ -39433,35 +39478,6 @@
         "summary": {
           "state": "none_observed",
           "value": null
-        },
-        "authentication": {
-          "state": "not_configured"
-        },
-        "authorization": {
-          "state": "not_configured"
-        },
-        "reads": {
-          "state": "none_observed",
-          "value": []
-        },
-        "writes": {
-          "state": "none_observed",
-          "value": []
-        },
-        "screen_to_api": {
-          "state": "out_of_scope"
-        }
-      },
-      "unresolved": []
-    },
-    {
-      "path": "rust/tests/approval_provider_fixtures.rs",
-      "adapter": "rust",
-      "status": "analyzed",
-      "fields": {
-        "summary": {
-          "state": "value",
-          "value": "Provider-by-provider approval prompt fixture matrix (B5)."
         },
         "authentication": {
           "state": "not_configured"
@@ -48911,6 +48927,66 @@
       "unresolved": []
     },
     {
+      "path": "web/src/app/provider-confirm-model.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "AI CLI の追加・削除を、本人が画面で確認するための表示モデル（DOM に触れない部分）。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/app/provider-confirm.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "AI CLI の追加・削除の確認ダイアログ。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/app/provider-declarations-seed.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -52746,6 +52822,32 @@
       "unresolved": []
     },
     {
+      "path": "web/src/styles/provider-confirm.css",
+      "adapter": "css",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "out_of_scope"
+        },
+        "authentication": {
+          "state": "out_of_scope"
+        },
+        "authorization": {
+          "state": "out_of_scope"
+        },
+        "reads": {
+          "state": "out_of_scope"
+        },
+        "writes": {
+          "state": "out_of_scope"
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "web/src/styles/review.css",
       "adapter": "css",
       "status": "analyzed",
@@ -54023,36 +54125,6 @@
       "unresolved": []
     },
     {
-      "path": "web/tests/launch-presets.test.ts",
-      "adapter": "tsjs",
-      "status": "analyzed",
-      "fields": {
-        "summary": {
-          "state": "none_observed",
-          "value": null
-        },
-        "authentication": {
-          "state": "not_configured"
-        },
-        "authorization": {
-          "state": "not_configured"
-        },
-        "reads": {
-          "state": "none_observed",
-          "value": []
-        },
-        "writes": {
-          "state": "none_observed",
-          "value": []
-        },
-        "screen_to_api": {
-          "state": "none_observed",
-          "value": []
-        }
-      },
-      "unresolved": []
-    },
-    {
       "path": "web/tests/launcher-open.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
@@ -54324,6 +54396,36 @@
     },
     {
       "path": "web/tests/provider-capability-view.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/provider-confirm.test.ts",
       "adapter": "tsjs",
       "status": "analyzed",
       "fields": {

@@ -47,6 +47,13 @@ import { forwardDetachedActivate, isDetachedTabView } from './detached-view-mode
 // このファイルの内部でも使うので import し、既存の import 元のために再 export する。
 import { providerDisplayName, providerIconHtml, safeClassToken } from './provider-icon.js';
 import { onProviderDeclarationsChanged, providerBadgeLetter, providerSortOrder } from './provider-declarations.js';
+// 止まった会話のカード（「最近の会話」）。並べ方は sidebar-tree.ts の buildStoppedCardList、
+// 写しは session-cards.ts、前の画面と［続ける］は session-card-view.ts が持つ。
+// 知らせの名前と畳む印は何も import しない session-cards-model.ts から読む（読み込みの瞬間に
+// listener を付けるため。循環 import の TDZ を避ける）。
+import { SESSION_CARDS_CHANGED_EVENT, STOPPED_CARDS_COLLAPSE_KEY } from './session-cards-model.js';
+import { buildStoppedCardsSection, dismissCardOfStoppedLive, isStoppedLiveState, sessionCardForLive } from './session-cards.js';
+import { openSessionCardView } from './session-card-view.js';
 export { providerDisplayName, providerIconHtml, safeClassToken };
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.
@@ -622,8 +629,45 @@ export function cardSessionActions(s: any): CardSessionAction[] {
       run: () => { void setApproveAll(s.id, !on); },
     });
   }
+  // Hub が動いている間に止まったセッション（× のカード）で、続きから開けるカードがある物。
+  // カードを押したときと同じ前の画面を開く（multi 表示ではカードを押すとペインへ移るだけなので、
+  // その入口としても使う）。
+  const stoppedCard = isStoppedLiveState(s.state) ? sessionCardForLive(s.id) : null;
+  if (stoppedCard) {
+    items.unshift({ action: 'session-card', icon: '↩', label: t('card_menu_resume'), run: () => openSessionCardView(stoppedCard, sessionCardElementFor(s.id)) });
+  }
   items.push({ action: 'history-reset', icon: '↺', label: t('session_history_reset_tooltip'), run: () => requestSessionHistoryReset(s.id) });
   return items;
+}
+
+function sessionCardElementFor(id: number): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`#sessions .card[data-session-id="${Number(id)}"]`);
+}
+
+/**
+ * 一覧の × で外す。動いているセッションは今までどおり WebSocket の dismiss（AI も止まる）。
+ * Hub が動いている間に止まったセッション（× のカード）は、Hub の手元から外すだけでは
+ * 開き直したときにカードとして戻ってくるので、先にカードの側も外す（POST
+ * /api/session-cards/dismiss）。どちらも履歴には残る。
+ */
+export function dismissFromList(id: number): void {
+  const s: any = sessions.get(id);
+  if (!s) return;
+  if (!isStoppedLiveState(s.state)) { dismissSession(id); return; }
+  void dismissCardOfStoppedLive(id).finally(() => dismissSession(id));
+}
+
+/**
+ * 止まった × のカードを押したとき、続きから開けるカードがあれば前の画面を開く（true を返す）。
+ * AI はまだ立てない。カードが無い物（子・relay・shell・画面なしの実行）は今までどおり端末を開く。
+ */
+function openStoppedLiveCard(id: number): boolean {
+  const s: any = sessions.get(id);
+  if (!s || !isStoppedLiveState(s.state)) return false;
+  const card = sessionCardForLive(id);
+  if (!card) return false;
+  openSessionCardView(card, sessionCardElementFor(id));
+  return true;
 }
 
 // C9: 整列ロジックは state.js の orderSessions に集約。getOrderedSessions は後方互換の薄い委譲。
@@ -675,6 +719,26 @@ document.addEventListener('keydown', (e) => {
 // renderSessionList は関数宣言（hoisted）なので、この時点で参照しても TDZ にならない。
 window.addEventListener(MEMOS_CHANGED_EVENT, () => { renderSessionList(); });
 
+// 止まった会話のカードの写しが変わったら（取り直した・× で外した）一覧を描き直す。
+// renderSessionList は関数宣言（hoisted）。知らせの名前は何も import しない
+// session-cards-model.ts の定数なので、読み込みの瞬間に読んでも TDZ にならない。
+document.addEventListener(SESSION_CARDS_CHANGED_EVENT, () => { renderSessionList(); });
+
+/** サイドバーの「最近の会話」の器。止まったカードが無ければ null。 */
+function stoppedCardsSection(): HTMLElement | null {
+  return buildStoppedCardsSection({
+    variant: 'sidebar',
+    collapsed: collapsedGroups.has(STOPPED_CARDS_COLLAPSE_KEY),
+    onToggleCollapsed: () => {
+      if (collapsedGroups.has(STOPPED_CARDS_COLLAPSE_KEY)) collapsedGroups.delete(STOPPED_CARDS_COLLAPSE_KEY);
+      else collapsedGroups.add(STOPPED_CARDS_COLLAPSE_KEY);
+      saveCollapsedNodes();
+      renderSessionList();
+    },
+    onOpen: (card, origin) => openSessionCardView(card, origin),
+  });
+}
+
 // ─── C5: セッションカードクリック — マルチタブ時のフォーカス切替 ──────────
 export function onSessionCardActivate(id) {
   const multiView = document.getElementById('multi-view');
@@ -685,6 +749,9 @@ export function onSessionCardActivate(id) {
     !!isMultiOpen,
     sessions.values(),
   );
+  // 止まった × のカードは、押すと前の画面（［続ける］つき）を開く。multi 表示ではペインに
+  // 端末が出ているので、今までどおりフォーカスを移すだけにする（前の画面は ⋯ から開ける）。
+  if (!isMultiOpen && openStoppedLiveCard(id)) return;
   if (isMultiOpen) {
     // マルチタブが開いているとき: スロット内セッションへのフォーカス移動
     const mgr = window.multiPaneManager;
@@ -1179,10 +1246,15 @@ export function renderSessionList() {
   root.innerHTML = '';
   renderZeroSessionEmptyState(sessions.values());
   if (sessions.size === 0) {
-    const p = document.createElement('div');
-    p.className = 'no-sessions';
-    p.textContent = t('no_sessions');
-    root.appendChild(p);
+    // 動いている物が無くても、止まった会話のカードは残る（Hub を閉じた・落ちたあと）。
+    const stopped = stoppedCardsSection();
+    if (stopped) root.appendChild(stopped);
+    else {
+      const p = document.createElement('div');
+      p.className = 'no-sessions';
+      p.textContent = t('no_sessions');
+      root.appendChild(p);
+    }
     sessionListScrollAfterRender(scrollEl, prevScrollTop);
     return;
   }
@@ -1355,7 +1427,7 @@ export function renderSessionList() {
       projXBtn.disabled = groupHasPendingSpawnConfirm;
       projXBtn.onclick = (e) => {
         e.stopPropagation();
-        groupSessions.forEach(s => dismissSession(s.id));
+        groupSessions.forEach(s => dismissFromList(s.id));
       };
       projActions.appendChild(projXBtn);
     }
@@ -1625,7 +1697,7 @@ export function renderSessionList() {
       const hasPendingSpawnConfirm = pendingSpawnConfirmationCount(s.id) > 0;
       xBtn.title = hasPendingSpawnConfirm ? t('dismiss_disabled_pending_spawn_tooltip') : t('dismiss_session');
       xBtn.disabled = hasPendingSpawnConfirm;
-      xBtn.onclick = (e) => { e.stopPropagation(); dismissSession(s.id); };
+      xBtn.onclick = (e) => { e.stopPropagation(); dismissFromList(s.id); };
       actions.appendChild(xBtn);
 
       // D&Dドラッグ順序変更
@@ -1730,6 +1802,10 @@ export function renderSessionList() {
     groupEl.appendChild(body);
     root.appendChild(groupEl);
   });
+
+  // 木の後ろに「最近の会話」（止まった会話のカード）。どのタブでも同じ物を出す。
+  const stopped = stoppedCardsSection();
+  if (stopped) root.appendChild(stopped);
 
   sessionListScrollAfterRender(scrollEl, prevScrollTop);
 

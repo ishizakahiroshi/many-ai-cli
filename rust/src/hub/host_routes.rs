@@ -71,6 +71,12 @@ impl HostHttp {
         } else {
             return Ok(());
         }
+        // These start something on this machine's desktop (a dialog, the file
+        // manager, a terminal, a default app) or change what a later call
+        // starts. The Hub listens on loopback only, so a request relayed by a
+        // reverse proxy (`tailscale serve`, a tunnel) arrives from 127.0.0.1;
+        // the peer address alone cannot tell it from the user at this PC.
+        // `logically_remote` reads the Host and forwarding headers too.
         let host_operation = !(r.path == "/api/terminal-app" && r.method == "GET")
             && matches!(
                 r.path.as_str(),
@@ -79,8 +85,13 @@ impl HostHttp {
                     | "/api/open-terminal"
                     | "/api/open-dir"
                     | "/api/terminal-app"
+                    | "/api/pick-directory"
+                    | "/api/pick-file"
             );
         if host_operation {
+            if auth::logically_remote(r) {
+                return Err(Response::error(403, "forbidden", "local use only"));
+            }
             let Some(host) = remote_host(&r.remote_addr) else {
                 return Err(Response::error(
                     403,
@@ -128,8 +139,16 @@ impl HostHttp {
         match r.path.as_str() {
             "/api/path-exists" => {
                 let mut results = BTreeMap::new();
+                let remote = auth::logically_remote(r);
                 for p in body.paths.unwrap_or_default() {
                     if p.is_empty() {
+                        continue;
+                    }
+                    // A spelling that names another machine or a device is
+                    // answered "no" before anything touches the file system,
+                    // which would connect to it.
+                    if scope::local_spelling(scope::slash_disk(&p)).is_err() {
+                        results.insert(p, false);
                         continue;
                     }
                     let target = if Path::new(scope::slash_disk(&p)).is_absolute() {
@@ -137,7 +156,11 @@ impl HostHttp {
                     } else {
                         self.files.hub_cwd.join(&p)
                     };
-                    results.insert(p, self.trial_allowed(&target) && target.is_dir());
+                    // A remote caller learns nothing about folders outside the
+                    // ones it could list anyway (`/api/list-subdirs`).
+                    let visible = self.trial_allowed(&target)
+                        && (!remote || self.remote_list_allowed(&target));
+                    results.insert(p, visible && target.is_dir());
                 }
                 Response::json(200, &serde_json::json!({"results":results}))
             }
@@ -246,6 +269,11 @@ impl HostHttp {
         if raw.is_empty() {
             return Response::json(200, &serde_json::json!({"ok":false,"subdirs":[]}));
         }
+        // Before anything touches the file system: `is_dir` and `read_dir` on
+        // a UNC spelling would make Windows connect to that machine.
+        if let Err(error) = scope::local_spelling(scope::slash_disk(raw)) {
+            return Response::error(error.status, "bad_request", "path spelling not allowed");
+        }
         if !Path::new(raw).is_absolute() {
             return Response::error(400, "bad_request", "path must be absolute");
         }
@@ -342,11 +370,21 @@ impl HostHttp {
     }
     fn open_dir(&self, r: &Request, body: Body) -> Response {
         if body.kind == "path" {
-            let path = scope::slash_disk(&body.path);
+            // Same handling as the other routes that take a path from text
+            // the page holds: refuse a spelling that names another machine, a
+            // device or a stream before anything touches the file system, and
+            // hand the OS only the resolved name of something that exists.
+            let path = scope::slash_disk(without_verbatim_disk(&body.path));
+            if !plain_local_spelling(path) {
+                return Response::error(403, "forbidden", "path spelling not allowed");
+            }
             if let Err(response) = self.allowed(r, path, true) {
                 return response;
             }
-            return match self.dispatch.open(OpenKind::Reveal, Path::new(path), "") {
+            let Ok(target) = existing(Path::new(path)) else {
+                return Response::error(404, "not_found", "path not found");
+            };
+            return match self.dispatch.open(OpenKind::Reveal, &target, "") {
                 Ok(()) => Response::json(200, &serde_json::json!({"ok":true,"path":path})),
                 Err(error) => Response::error(500, "open_failed", &format!("open failed: {error}")),
             };

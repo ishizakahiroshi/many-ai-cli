@@ -91,9 +91,9 @@ def host_gate() -> None:
 
 def toolchain_gate(versions: dict[str, str]) -> None:
     candidate.require_node_version(versions.get("node", ""))
-    if (not versions["rustc"].startswith("rustc 1.90.0 ")
+    if (not versions["rustc"].startswith("rustc 1.100.1 ")
             or candidate.host_from_verbose(versions["rustc"]) != TARGET):
-        raise ValueError("native host or pinned Rust 1.90.0 mismatch")
+        raise ValueError("native host or pinned Rust 1.100.1 mismatch")
     if versions["go"] != "go version go1.26.8 windows/amd64" or versions["bun"] != "1.4.5":
         raise ValueError("pinned native Go/Bun toolchain mismatch")
 
@@ -121,7 +121,7 @@ def inventory(text: str, test_filter: str, *, allow_empty: bool = False) -> list
     for line in text.splitlines():
         if not line:
             continue
-        # Rustdoc 1.90 prints this after merged doctest discovery as well as
+        # Rustdoc 1.90 and later print this after merged doctest discovery as well as
         # execution. It is metadata, never a test or a passing outcome.
         if re.fullmatch(r"all doctests ran in \d+\.\d+s; merged doctests compilation took \d+\.\d+s", line):
             continue
@@ -221,7 +221,7 @@ def validate(args: argparse.Namespace, source: str, output: Path, receipt: dict)
     host_gate()
     env = os.environ.copy()
     env.update({
-        "RUSTUP_TOOLCHAIN": "1.90.0", "GOTOOLCHAIN": "local",
+        "RUSTUP_TOOLCHAIN": "1.100.1", "GOTOOLCHAIN": "local",
         "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
         "CARGO_PROFILE_TEST_DEBUG": "0", "CARGO_BUILD_JOBS": "2",
         "MANY_AI_BUILD_VERSION": f"0.0.0-rust-candidate+{source[:12]}",

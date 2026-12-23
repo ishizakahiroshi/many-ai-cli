@@ -20,10 +20,22 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+mod chrome;
 mod request;
-pub use request::OrdinarySpawnRequest;
+pub mod resume;
+pub use request::{LaunchSpec, OrdinarySpawnRequest};
+#[cfg(test)]
+mod resume_tests;
 #[cfg(test)]
 mod tests;
+
+/// What a start opens again; checked against the policy the start resolved.
+enum Reopen {
+    /// A waiting Claude conversation, opened again with Chrome.
+    Chrome(chrome::Resume),
+    /// A stopped session's conversation (a session card's ［続ける］).
+    Stopped(resume::Continue),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnError {
@@ -135,6 +147,8 @@ pub struct OrdinarySpawnService {
     environment: Vec<String>,
     tasks: HubTaskHandle,
     orchestration: Option<Arc<OrchestrationProgram>>,
+    /// Stopped rows whose ［続ける］ is being handled (see `resume`).
+    resuming: std::sync::Mutex<std::collections::BTreeSet<DbSessionId>>,
 }
 pub struct OrdinarySpawnDependencies {
     pub core: Arc<SessionEngine>,
@@ -210,6 +224,7 @@ impl OrdinarySpawnService {
             environment: deps.environment,
             tasks: deps.tasks,
             orchestration: deps.orchestration,
+            resuming: Default::default(),
         })
     }
     pub async fn spawn(
@@ -219,6 +234,17 @@ impl OrdinarySpawnService {
         waiter: &HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
+    ) -> Result<Option<OrchestrationId>, SpawnError> {
+        self.start(body, verified, waiter, now, offset, None).await
+    }
+    async fn start(
+        self: &Arc<Self>,
+        body: OrdinarySpawnRequest,
+        verified: &VerifiedConfirmationRequest,
+        waiter: &HttpWaitCancellation,
+        now: Timestamp,
+        offset: i32,
+        resume: Option<Reopen>,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
         if verified.auth_epoch() != self.core.auth_epoch() {
             return Err(SpawnError {
@@ -240,7 +266,7 @@ impl OrdinarySpawnService {
         permit
             .start(async move {
                 service
-                    .spawn_owned(body, from_ui, waiter, now, offset)
+                    .spawn_owned(body, from_ui, waiter, now, offset, resume)
                     .await
             })
             .wait()
@@ -260,7 +286,14 @@ impl OrdinarySpawnService {
         waiter: HttpWaitCancellation,
         now: Timestamp,
         offset: i32,
+        resume: Option<Reopen>,
     ) -> Result<Option<OrchestrationId>, SpawnError> {
+        // Only the signed-in dashboard confirms a risk, by asking the person
+        // first. A caller holding just the Hub token (a session's AI has one)
+        // cannot declare its own confirmation in the body.
+        if !from_ui {
+            body.risk_confirmed = false;
+        }
         if body.orchestration && self.orchestration.is_none() {
             return Err(unavailable("conductor launch composition is unavailable"));
         }
@@ -291,6 +324,21 @@ impl OrdinarySpawnService {
         if let Some(declared) = declared.as_ref().filter(|d| d.human_only) {
             human_only_start(&body, from_ui, declared)?;
         }
+        // A registered AI takes only a permission mode it declares: its
+        // `*` entry would otherwise turn any name (such as `yolo`) into flags.
+        if body.provider != "shell"
+            && !crate::profile::store::is_builtin(&body.provider)
+            && !matches!(body.permission_mode.as_str(), "" | "default")
+            && let Some(declared) = declared.as_ref()
+        {
+            let known = declared.permissions.as_ref().is_some_and(|p| {
+                p.choices.contains(&body.permission_mode)
+                    || (body.permission_mode != "*" && p.modes.contains_key(&body.permission_mode))
+            });
+            if !known {
+                return Err(SpawnError::bad("unknown permission_mode for this provider"));
+            }
+        }
         let lease = self
             .core
             .begin_provider_spawn(&body.provider)
@@ -317,7 +365,7 @@ impl OrdinarySpawnService {
                 definition.as_ref(),
             )
             .await;
-        let (spec, policy, kind) = match prepared {
+        let (mut spec, policy, kind) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 if let Some(tree) = ownership.tree.take()
@@ -327,6 +375,15 @@ impl OrdinarySpawnService {
                 }
                 return Err(error);
             }
+        };
+        let kind = match resume {
+            Some(Reopen::Chrome(source)) => source.checked_kind(&self.core, &policy)?,
+            Some(Reopen::Stopped(source)) => {
+                // The new row names the stopped one from its registration on.
+                source.mark(&mut spec.registration_metadata);
+                source.kind(kind)?
+            }
+            None => kind,
         };
         let metadata = spec.registration_metadata.clone();
         ownership.tree = Some(metadata.normal_worktree.clone());
@@ -393,6 +450,10 @@ impl OrdinarySpawnService {
             false,
         )
         .map_err(|_| SpawnError::bad("unsupported execution_mode"))?;
+        // A network share or device path would make this machine contact
+        // another host just to check the folder.
+        crate::files::scope::local_spelling(&body.cwd)
+            .map_err(|_| SpawnError::bad("cwd must be a local folder"))?;
         let raw = if body.cwd.is_empty() {
             self.hub_cwd.clone()
         } else {
@@ -430,14 +491,23 @@ impl OrdinarySpawnService {
                 &body.permission_preset,
                 &cfg.orchestration,
             );
-            if body.permission_mode.is_empty() {
+            // A bounded request takes the tier's own mode: one named next to
+            // it (`acceptEdits`, a wider sandbox) would loosen the tier while
+            // its tool list is still granted (audit D02).
+            let bounded = preset.tier == config::PERMISSION_PRESET_BOUNDED;
+            if bounded || body.permission_mode.is_empty() {
                 body.permission_mode = preset.permission_mode;
             }
-            if body.sandbox.is_empty() {
+            if bounded || body.sandbox.is_empty() {
                 body.sandbox = preset.sandbox;
             }
-            if body.ask_for_approval.is_empty() {
+            if bounded || body.ask_for_approval.is_empty() {
                 body.ask_for_approval = preset.ask_for_approval;
+            }
+            // The bounded tier is itself the limit the person accepted; a
+            // request cannot declare any other confirmation on its own.
+            if bounded {
+                body.risk_confirmed = true;
             }
             grants = InternalSpawnGrants::from_config(preset.allowed_tools);
         }
@@ -575,13 +645,15 @@ impl OrdinarySpawnService {
             spec.registration_metadata.prompt_at_launch = launch;
             spec.registration_metadata.spawned_at = Some(now);
         }
+        let delegation = body.delegation.unwrap_or(prefs.delegation_auto);
         let kind = if body.provider == "shell" {
             WrappedStartKind::Bare
         } else {
-            WrappedStartKind::OrdinaryAi {
-                delegation: body.delegation.unwrap_or(prefs.delegation_auto),
-            }
+            WrappedStartKind::OrdinaryAi { delegation }
         };
+        // Saved on the session's row, for starting the same conversation again
+        // with the same settings (the values resolved above, not the raw body).
+        spec.registration_metadata.launch_spec = LaunchSpec::of(body, delegation).to_json();
         Ok((spec, policy, kind))
     }
     pub async fn registered(
@@ -715,6 +787,15 @@ fn risk(spec: &WrappedSpawnSpec, policy: &ResolvedSpawnPolicy) -> bool {
                 || spec.ask_for_approval == "never"
         }
         "opencode" | "command-code" => spec.permission_mode == "bypassPermissions",
-        _ => false,
+        // The other built-ins never pass a permission mode on an ordinary
+        // start. A registered AI CLI does (its declared `bypassPermissions`
+        // arguments), so the person's confirmation is required for it too.
+        id if crate::profile::store::is_builtin(id) => false,
+        // Whatever the mode is called, the arguments it resolves to decide.
+        _ => {
+            spec.permission_mode == "bypassPermissions"
+                || crate::profile::declared::auto_approve_arg(&policy.ordinary_permission_args)
+                    .is_some()
+        }
     }
 }

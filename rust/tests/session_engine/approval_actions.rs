@@ -1,5 +1,6 @@
 //! Synthetic caller transactions using the real SessionEngine and journal.
 use super::*;
+use many_ai_cli::approval::shell_authority::CommandAuthority;
 use many_ai_cli::approval::token::{ONE_TAP_TTL, OneTapAction, OneTapManager, TokenError};
 
 async fn native_session(f: &Fixture, command: &str, yes: &str, focus_yes: bool) -> SessionBinding {
@@ -1379,4 +1380,215 @@ async fn guarded_frame_held_by_the_initial_prompt_is_kept_and_resent_after_it() 
             .collect::<Vec<_>>(),
         "kept, not dropped: the paste and its Enter follow with their sequences"
     );
+}
+
+// Audit C21: the first instruction keeps its approval check through the
+// reconnect queues. Its Enter must not answer a prompt that appeared while the
+// wrapper was away (a folder-trust question, a tool prompt).
+const FIRST_INSTRUCTION: &[u8] = b"\x1b[200~first instruction\x1b[201~\r";
+async fn submit_first_instruction(f: &Fixture, session: SessionBinding) -> InputReceipt {
+    f.engine
+        .submit(
+            session,
+            InputRequest {
+                bytes: FIRST_INSTRUCTION.to_vec(),
+                authority: InputAuthority::InitialPrompt,
+            },
+            now(),
+            &TaskCancellation::default(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn audit_c21_first_instruction_queued_while_disconnected_is_held_by_a_prompt_on_reconnect() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    let receipt = submit_first_instruction(&f, session).await;
+    assert!(
+        matches!(receipt.disposition, InputDisposition::Deferred { .. }),
+        "{:?}",
+        receipt.disposition
+    );
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    heading_prompt(&f, r.binding, &["git push"]).await;
+    assert!(pending(&f, r.binding));
+    f.sink
+        .apply(
+            f.engine
+                .flush(r.binding, &TaskCancellation::default())
+                .await,
+        )
+        .await
+        .unwrap();
+    assert!(
+        sent(&f).is_empty(),
+        "the first instruction's Enter must not reach the prompt: {:?}",
+        sent(&f)
+    );
+}
+
+#[tokio::test]
+async fn audit_c21_first_instruction_resend_is_held_by_a_prompt_on_reconnect() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    f.engine.acknowledge(session, InputSeq(0));
+    let receipt = submit_first_instruction(&f, session).await;
+    assert!(
+        matches!(
+            receipt.disposition,
+            InputDisposition::TransportWritten { .. }
+        ),
+        "{:?}",
+        receipt.disposition
+    );
+    let written = sent(&f).len();
+    // The wrapper drops before it acknowledges the frames.
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    heading_prompt(&f, r.binding, &["git push"]).await;
+    assert!(pending(&f, r.binding));
+    f.sink
+        .apply(
+            f.engine
+                .flush(r.binding, &TaskCancellation::default())
+                .await,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&f).len(),
+        written,
+        "no frame of the first instruction may be resent to the prompt"
+    );
+}
+
+// Positive control: with no prompt on the screen the queued first instruction
+// is typed after the reconnect, as before.
+#[tokio::test]
+async fn audit_c21_first_instruction_queued_while_disconnected_is_typed_without_a_prompt() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    submit_first_instruction(&f, session).await;
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    f.sink
+        .apply(
+            f.engine
+                .flush(r.binding, &TaskCancellation::default())
+                .await,
+        )
+        .await
+        .unwrap();
+    assert!(
+        sent(&f)
+            .iter()
+            .any(|frame| frame.windows(5).any(|w| w == b"first")),
+        "{:?}",
+        sent(&f)
+    );
+}
+
+// Audit C27: the transcript read of an answered prompt is dropped, so a later
+// prompt cannot borrow its `Verified`.
+#[tokio::test]
+async fn audit_c27_the_transcript_read_does_not_outlive_the_answered_prompt() {
+    let f = fixture();
+    let session = native_session(&f, "ls -la", "Yes", true).await;
+    let record = f
+        .engine
+        .details(session.session)
+        .unwrap()
+        .approval
+        .record
+        .unwrap();
+    let (question, context) = (
+        record.data().question.clone(),
+        record.data().context.clone(),
+    );
+    let (_, before) = f
+        .engine
+        .authorize_approval(session.session, &question, &context);
+    assert_eq!(before, CommandAuthority::Verified, "fixture");
+    answer_on_the_hub(&f, session).await;
+    let (_, after) = f
+        .engine
+        .authorize_approval(session.session, &question, &context);
+    assert_eq!(
+        after,
+        CommandAuthority::Unverified,
+        "a stale read must not vouch for the same screen again"
+    );
+}
+
+// Audit C21 follow-up: the sender of a first instruction that was kept for the
+// reconnect and dropped there hears of it (the driver leaves a notice with the
+// session); a delivered one tells nobody.
+#[tokio::test]
+async fn audit_c21_a_dropped_first_instruction_is_told_to_its_sender_once() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = told.clone();
+    f.engine.set_initial_prompt_drop_notice(
+        session,
+        Arc::new(move |detail| sink.lock().unwrap().push(detail)),
+    );
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    submit_first_instruction(&f, session).await;
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    heading_prompt(&f, r.binding, &["git push"]).await;
+    let cancel = TaskCancellation::default();
+    f.sink
+        .apply(f.engine.flush(r.binding, &cancel).await)
+        .await
+        .unwrap();
+    let count = told.lock().unwrap().len();
+    assert_eq!(count, 1);
+    f.sink
+        .apply(f.engine.flush(r.binding, &cancel).await)
+        .await
+        .unwrap();
+    let count = told.lock().unwrap().len();
+    assert_eq!(count, 1, "told at most once");
+}
+
+#[tokio::test]
+async fn audit_c21_a_delivered_first_instruction_tells_nobody() {
+    let f = fixture();
+    let session = plain_session(&f).await;
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = told.clone();
+    f.engine.set_initial_prompt_drop_notice(
+        session,
+        Arc::new(move |detail| sink.lock().unwrap().push(detail)),
+    );
+    f.sink
+        .apply(f.engine.disconnected(session, now()).unwrap())
+        .await
+        .unwrap();
+    submit_first_instruction(&f, session).await;
+    let r = super::reattach(&f, session, b"", 0, 2, 0).await;
+    f.sink
+        .apply(
+            f.engine
+                .flush(r.binding, &TaskCancellation::default())
+                .await,
+        )
+        .await
+        .unwrap();
+    assert!(told.lock().unwrap().is_empty());
 }

@@ -55,6 +55,72 @@ pub struct ClaudeLaunch {
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+/// An absolute path as a Claude Code permission rule writes it: `//` and the
+/// path from the filesystem root. A single leading slash anchors at the
+/// settings source (for a `--settings` file, the folder of that file), so
+/// `/srv/hub` would not name the Hub's folder. On Windows Claude Code matches
+/// the POSIX form of the path (`D:\hub` is `/d/hub`).
+fn claude_absolute_rule_path(path: &str) -> String {
+    let forward = path.replace('\\', "/");
+    let forward = forward
+        .strip_prefix("//?/")
+        .or_else(|| forward.strip_prefix("//./"))
+        .unwrap_or(&forward);
+    let trimmed = forward.trim_end_matches('/');
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return format!("//{drive}{}", &trimmed[2..]);
+    }
+    format!("//{}", trimmed.trim_start_matches('/'))
+}
+
+/// What a bounded Claude child may not touch: Git metadata, and the Hub's
+/// private folder (`hub_root`, a rule path from [`claude_absolute_rule_path`]).
+/// Claude Code applies a `Read` deny to every file-reading tool (Grep and Glob
+/// too) and an `Edit` deny to every file-editing tool (Write too) (audit K13).
+/// `Write(path)` and `Glob(path)` rules are not listed: Claude Code 2.1.341
+/// does not match them and prints a warning for each at startup, six lines in
+/// every bounded child's terminal. Seen on 2026-12-16 with the real CLI: with
+/// only these rules, Read, Grep and Glob were all refused the Hub's folder.
+fn bounded_deny_rules(hub_root: &str) -> Vec<String> {
+    let mut rules: Vec<String> = [
+        "Edit(.git)",
+        "Edit(.git/**)",
+        "Edit(**/.git)",
+        "Edit(**/.git/**)",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for tool in ["Read", "Grep", "Edit"] {
+        rules.push(format!("{tool}({hub_root}/**)"));
+    }
+    // These read a file into the commit (`-F <Hub's config>`, then
+    // `.git/COMMIT_EDITMSG` shows it), which a `Read` rule does not see. Each is
+    // refused first and as a later word, also attached to its value, and by the
+    // shortest abbreviation Git accepts (audit C09). The tier's list allows a
+    // commit only as `git commit -m` / `-am`, which Git refuses together with
+    // `-F`, `-C` and `-c` whatever way they are spelled or joined (`-aF`), so
+    // these stay as a second layer (followup of audit C09, 2026-12-16).
+    for flag in COMMIT_FILE_FLAGS {
+        rules.push(format!("Bash(git commit {flag}*)"));
+        rules.push(format!("Bash(git commit * {flag}*)"));
+    }
+    // `--pathspec-from-file` reads a file as paths, and Git names each line it
+    // cannot match in its error: the file's text would be shown.
+    for command in ["add", "commit"] {
+        rules.push(format!("Bash(git {command} {PATHSPEC_FROM_FILE}*)"));
+        rules.push(format!("Bash(git {command} * {PATHSPEC_FROM_FILE}*)"));
+    }
+    rules
+}
+/// The shortest abbreviation of `--pathspec-from-file` Git accepts
+/// (`--pathspec-file-nul` shares `--pathspec-f`).
+const PATHSPEC_FROM_FILE: &str = "--pathspec-fr";
+/// Options of `git commit` that take a message, template or commit from a file
+/// or another commit: `-F`/`--file`, `-t`/`--template`, `-C`/`-c` and
+/// `--reuse-message`/`--reedit-message`.
+const COMMIT_FILE_FLAGS: &[&str] = &["-F", "--fil", "-t", "--te", "-C", "-c", "--reu", "--ree"];
 /// Largest project settings file read when checking a bounded launch.
 const PROJECT_SETTINGS_CAP: u64 = 1024 * 1024;
 /// Why a bounded Claude child must not start in `cwd`: a project settings file
@@ -341,21 +407,8 @@ impl SessionHooks {
             //
             // Audit K04 / K13: add defense-in-depth deny rules against writing
             // Git metadata (`.git`) and reading/writing the Hub's private root.
-            let hub_root = paths.root().to_string_lossy().replace('\\', "/");
-            let hub_root_trimmed = hub_root.trim_end_matches('/');
-            let deny_rules = vec![
-                "Edit(.git)".to_owned(),
-                "Write(.git)".to_owned(),
-                "Edit(.git/**)".to_owned(),
-                "Write(.git/**)".to_owned(),
-                "Edit(**/.git)".to_owned(),
-                "Write(**/.git)".to_owned(),
-                "Edit(**/.git/**)".to_owned(),
-                "Write(**/.git/**)".to_owned(),
-                format!("Read({hub_root_trimmed}/**)"),
-                format!("Edit({hub_root_trimmed}/**)"),
-                format!("Write({hub_root_trimmed}/**)"),
-            ];
+            let hub_root = claude_absolute_rule_path(&paths.root().to_string_lossy());
+            let deny_rules = bounded_deny_rules(&hub_root);
             doc.insert(
                 "permissions".into(),
                 json!({
@@ -752,6 +805,89 @@ mod tests {
         assert!(!Path::new(&first).exists() && !Path::new(&second).exists());
     }
     #[test]
+    fn audit_k13_the_hub_folder_is_denied_to_every_reading_tool_with_an_absolute_rule_path() {
+        // `//` names the filesystem root; one slash would anchor at the
+        // settings file's own folder and never name the Hub's.
+        assert_eq!(
+            claude_absolute_rule_path("/srv/synthetic/hub"),
+            "//srv/synthetic/hub"
+        );
+        assert_eq!(
+            claude_absolute_rule_path(r"C:\synthetic\hub\"),
+            "//c/synthetic/hub"
+        );
+        assert_eq!(
+            claude_absolute_rule_path(r"\\?\D:\synthetic\hub"),
+            "//d/synthetic/hub"
+        );
+        // The whole list, not a sample (followup of audit C09, 2026-12-16).
+        let deny = bounded_deny_rules("//c/synthetic/hub");
+        let expected: Vec<String> = [
+            "Edit(.git)",
+            "Edit(.git/**)",
+            "Edit(**/.git)",
+            "Edit(**/.git/**)",
+            "Read(//c/synthetic/hub/**)",
+            "Grep(//c/synthetic/hub/**)",
+            "Edit(//c/synthetic/hub/**)",
+            "Bash(git commit -F*)",
+            "Bash(git commit * -F*)",
+            "Bash(git commit --fil*)",
+            "Bash(git commit * --fil*)",
+            "Bash(git commit -t*)",
+            "Bash(git commit * -t*)",
+            "Bash(git commit --te*)",
+            "Bash(git commit * --te*)",
+            "Bash(git commit -C*)",
+            "Bash(git commit * -C*)",
+            "Bash(git commit -c*)",
+            "Bash(git commit * -c*)",
+            "Bash(git commit --reu*)",
+            "Bash(git commit * --reu*)",
+            "Bash(git commit --ree*)",
+            "Bash(git commit * --ree*)",
+            "Bash(git add --pathspec-fr*)",
+            "Bash(git add * --pathspec-fr*)",
+            "Bash(git commit --pathspec-fr*)",
+            "Bash(git commit * --pathspec-fr*)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(deny, expected);
+        // The settings a launch writes carry them, with and without the sandbox.
+        let home = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::production(home.path()).unwrap();
+        let reg = Message {
+            session_id: 8,
+            ..Default::default()
+        };
+        let exe = Path::new("/synthetic/many-ai-cli");
+        for native_windows in [false, true] {
+            let mut hooks = SessionHooks::default();
+            let launch = hooks
+                .claude_settings(&paths, &reg, exe, 49011, native_windows, true, true)
+                .unwrap();
+            let settings: Value =
+                serde_json::from_slice(&std::fs::read(&launch.args[1]).unwrap()).unwrap();
+            let deny = settings["permissions"]["deny"].as_array().unwrap();
+            let root = claude_absolute_rule_path(&paths.root().to_string_lossy());
+            for tool in ["Read", "Grep", "Edit"] {
+                assert!(
+                    deny.iter().any(|v| *v == format!("{tool}({root}/**)")),
+                    "{tool} native_windows={native_windows}: {deny:?}"
+                );
+            }
+            // Forms Claude Code does not match print a warning at startup.
+            assert!(
+                !deny.iter().any(|v| v
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Write(") || s.starts_with("Glob("))),
+                "native_windows={native_windows}: {deny:?}"
+            );
+            hooks.finish().unwrap();
+        }
+    }
+    #[test]
     fn audit_u49_bounded_settings_confine_file_tools_and_sandbox_commands() {
         let home = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::production(home.path()).unwrap();
@@ -782,7 +918,7 @@ mod tests {
         );
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         assert!(deny.iter().any(|v| v == "Edit(.git/**)"));
-        assert!(deny.iter().any(|v| v == "Write(.git/**)"));
+        assert!(deny.iter().any(|v| v == "Edit(**/.git/**)"));
         assert!(deny.iter().any(|v| {
             v.as_str()
                 .is_some_and(|s| s.starts_with("Read(") && s.ends_with("/**)"))

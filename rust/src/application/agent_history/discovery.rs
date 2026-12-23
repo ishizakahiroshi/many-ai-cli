@@ -6,12 +6,12 @@ use crate::{
     config::RuntimePaths,
     proto::{
         core::TranscriptSessionIdentity,
-        time::{Timestamp, parse_rfc3339, utc},
+        time::{Timestamp, parse_rfc3339},
         unicode::{simple_fold_key, simple_lower},
         wire::{self, Field, Schema},
     },
 };
-use chrono::{Datelike, Local};
+use jiff::ToSpan;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -397,14 +397,12 @@ pub fn structured_path(
             {
                 return Some(identity.native_log_path.clone().into());
             }
-            let date = utc(parse_rfc3339(&identity.started_at).ok()?)
-                .ok()?
-                .with_timezone(&Local)
-                .date_naive();
+            let date =
+                crate::proto::time::local_date(parse_rfc3339(&identity.started_at).ok()?).ok()?;
             let dirs = [-1, 0, 1]
                 .into_iter()
                 .map(|offset| {
-                    let day = date + chrono::Duration::days(offset);
+                    let day = date.saturating_add(offset.days());
                     root.join("sessions").join(format!(
                         "{:04}/{:02}/{:02}",
                         day.year(),

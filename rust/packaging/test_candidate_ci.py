@@ -97,8 +97,8 @@ class CandidateReceiptTests(unittest.TestCase):
                 ci.digest(Path(temp))
 
     def test_host_parser_does_not_guess_target(self):
-        self.assertEqual(ci.host_from_verbose('rustc 1.90.0\nhost: aarch64-apple-darwin\n'), 'aarch64-apple-darwin')
-        self.assertEqual(ci.host_from_verbose('rustc 1.90.0'), '')
+        self.assertEqual(ci.host_from_verbose('rustc 1.100.1\nhost: aarch64-apple-darwin\n'), 'aarch64-apple-darwin')
+        self.assertEqual(ci.host_from_verbose('rustc 1.100.1'), '')
 
     def test_release_semver_is_strict_and_stamp_uses_tag_commit_time(self):
         for tag in ('v1.0.0', 'v1.2.3-rc.1'):
@@ -164,7 +164,7 @@ class CandidateReceiptTests(unittest.TestCase):
             if args[:2] == ['git', 'show']:
                 return '1700000000'
             if args[0] == 'rustc':
-                return f'rustc 1.90.0 synthetic\nhost: {target}'
+                return f'rustc 1.100.1 synthetic\nhost: {target}'
             if args == ['go', 'version']:
                 return 'go version go1.26.8 synthetic'
             if args == ['bun', '--version']:

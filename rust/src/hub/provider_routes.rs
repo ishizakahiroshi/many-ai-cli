@@ -2,15 +2,16 @@
 //! must apply its full token/Host/Origin guard before dispatching here.
 //! Distribution acceptance and icon upload/serving have separate owners.
 //!
-//! Changing the definition of a built-in AI CLI (edit, disable, reset, restore
-//! a revision or a backup, recover) also needs the dashboard's proof
-//! (`VerifiedUiOrigin`: the signed UI cookie, Fetch Metadata and Origin). The
-//! Hub itself runs a built-in's launch and version commands (`cli_version`), so
-//! a caller that holds only the Hub administrator token must
-//! not be able to point them at another executable. Registered (not built-in)
-//! ids keep their token-only routes. A built-in's icon image
-//! (`icon_routes`) is a separate store that is only shown, never run, so it
-//! keeps the token-only routes too.
+//! Adding an AI CLI and changing the definition of any AI CLI, built-in or
+//! registered (edit, disable, delete, reset, restore a revision or a backup,
+//! recover), needs the dashboard's proof (`VerifiedUiOrigin`: the signed UI
+//! cookie, Fetch Metadata and Origin). The Hub itself runs a provider's launch
+//! and version commands (`cli_version`, `cli_updates`), and a `human_only`
+//! declaration is the person's own choice, so a caller that holds only the Hub
+//! administrator token must not be able to point them at another executable
+//! or lift the declaration. Reads and `validate` (which writes nothing) stay
+//! token-only. A provider's icon image (`icon_routes`) is a separate store
+//! that is only shown, never run, so it keeps the token-only routes.
 use super::http::{Request, Response, decode_json};
 use crate::{
     config::{Resource, RuntimePaths},
@@ -338,18 +339,25 @@ fn query_has(request: &Request, name: &str) -> bool {
         })
 }
 
-/// Whether this request would change the definition of a built-in AI CLI.
-/// `path` is the part after `/api/providers/`. Reads, `validate`, and every
-/// request about a registered id answer `false`.
-fn changes_builtin_definition(request: &Request, path: &str) -> bool {
+/// Whether this request would change the definition of an AI CLI (built-in or
+/// registered). `path` is the part after `/api/providers/`. Reads and
+/// `validate` answer `false`.
+fn changes_definition(request: &Request, path: &str) -> bool {
     let parts = path.split('/').collect::<Vec<_>>();
-    let changes = matches!(
+    matches!(
         (request.method.as_str(), parts.as_slice()),
         ("PATCH" | "DELETE", [_])
             | ("POST", [_, "reset" | "restore" | "recovery"])
             | ("POST", [_, "backups", _, "restore"])
-    );
-    changes && is_builtin(parts[0])
+    )
+}
+
+fn ui_required() -> Response {
+    Response::error(
+        403,
+        "ui_required",
+        "adding an AI CLI or changing its definition is done only from the dashboard while the Hub is running",
+    )
 }
 
 /// Required warning sink is called only after dispatch returns and all provider
@@ -399,17 +407,14 @@ fn dispatch(
                 }
                 Err(_) => unavailable(),
             },
+            "POST" if ui.is_none() => ui_required(),
             "POST" => create(request, store, paths, warnings),
             _ => method(),
         });
     }
     let path = request.path.strip_prefix("/api/providers/")?;
-    if ui.is_none() && changes_builtin_definition(request, path) {
-        return Some(Response::error(
-            403,
-            "ui_required",
-            "a built-in AI CLI's definition is changed only from the dashboard while the Hub is running",
-        ));
+    if ui.is_none() && changes_definition(request, path) {
+        return Some(ui_required());
     }
     if path == "validate" {
         return Some(validate(request, paths));
@@ -518,7 +523,7 @@ fn dispatch(
 /// data folder, or a URL other than raw.githubusercontent.com) is an error up
 /// front: accepted silently, its phrases would just never load. A CLI that runs
 /// under another HOME than the Hub writes such a path.
-fn source_diagnostic(source: &str, paths: &RuntimePaths) -> Option<Diagnostic> {
+pub(super) fn source_diagnostic(source: &str, paths: &RuntimePaths) -> Option<Diagnostic> {
     crate::application::slash_commands::validate_source(source, paths)
         .err()
         .map(|error| Diagnostic {
@@ -545,7 +550,9 @@ fn create(
             &format!("approval_pattern_source: {}", diagnostic.message),
         );
     }
-    if is_builtin(&definition.id) || definition.id == "shell" {
+    // `confirmations` is the path of the pending-confirmation routes; a provider
+    // that already has the id keeps working, but no new one takes it.
+    if is_builtin(&definition.id) || definition.id == "shell" || definition.id == "confirmations" {
         return Response::error(409, "provider_id_reserved", "provider id is reserved");
     }
     let Ok(_guard) = store.mutation_gate.lock() else {

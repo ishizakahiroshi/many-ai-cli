@@ -193,8 +193,13 @@ impl LaunchHook {
 /// A Claude session in the bounded tier: the Hub passes `--allowed-tools`, an
 /// internal grant a launch request cannot make, only for that tier, together
 /// with `--permission-mode dontAsk`.
+///
+/// The grant alone makes the tier: a mode passed next to it (`acceptEdits`,
+/// `bypassPermissions`) does not take the tier's settings (sandbox, deny rules,
+/// user-only settings sources) away, and the launch then runs `dontAsk`
+/// whatever mode was passed (audit C28 / D02).
 pub fn claude_bounded(args: &WrapperArgs) -> bool {
-    args.permission_mode == "dontAsk" && !parse_allowed_tool_values(&args.allowed_tools).is_empty()
+    !parse_allowed_tool_values(&args.allowed_tools).is_empty()
 }
 
 /// Provider arguments exclude the prompt body and later session-owned hooks.
@@ -570,6 +575,11 @@ pub fn prepare_launch_for_version(
     let mut permission_mode = String::new();
     let mut diagnostics = Vec::new();
     let mut provider_env = Vec::new();
+    let bounded_claude = provider == "claude" && claude_bounded(&args);
+    // Copilot too: the tier's list makes the tier, whatever mode came with it.
+    let bounded_copilot = provider == "copilot"
+        && (args.permission_mode == config::PERMISSION_MODE_BOUNDED
+            || !parse_allowed_tool_values(&args.allowed_tools).is_empty());
     if !login_mode {
         let mut extra = Vec::new();
         if let Some(variant) = variant {
@@ -657,8 +667,15 @@ pub fn prepare_launch_for_version(
         } else {
             crate::profile::declared::builtin(provider)
         };
+        let requested_mode = if bounded_claude {
+            "dontAsk"
+        } else if bounded_copilot {
+            config::PERMISSION_MODE_BOUNDED
+        } else {
+            args.permission_mode.as_str()
+        };
         let (permission_args, applied) =
-            crate::profile::declared::permission_args(declared.as_ref(), &args.permission_mode);
+            crate::profile::declared::permission_args(declared.as_ref(), requested_mode);
         extra.extend(permission_args);
         permission_mode = applied;
         extra.extend(crate::profile::declared::allowed_tool_args(
@@ -779,15 +796,12 @@ pub fn prepare_launch_for_version(
                 bash_deny,
             });
         }
-        let bounded_claude = provider == "claude" && claude_bounded(&args);
         if provider == "claude" && (!args.headless || bounded_claude) {
             required_hooks.push(LaunchHook::ClaudeRegistrationSettings {
                 bounded: bounded_claude,
             });
         }
-        if (bounded_claude && !config::CLAUDE_SANDBOX)
-            || (provider == "copilot" && args.permission_mode == config::PERMISSION_MODE_BOUNDED)
-        {
+        if (bounded_claude && !config::CLAUDE_SANDBOX) || bounded_copilot {
             required_hooks.push(LaunchHook::NoGitHooks);
         }
         if !args.headless {
@@ -1591,6 +1605,96 @@ mod tests {
                 .contains(&LaunchHook::NoGitHooks)
         );
     }
+    /// Audit C28 / D02: the tier's list makes the bounded tier, and no mode
+    /// passed next to it loosens it.
+    #[test]
+    fn a_mode_next_to_the_bounded_list_does_not_take_the_bounded_settings_away() {
+        for mode in [
+            "acceptEdits",
+            "plan",
+            "bypassPermissions",
+            "auto",
+            "default",
+        ] {
+            let flag = format!("--permission-mode={mode}");
+            let plan = prepare_launch(
+                &Config::default(),
+                "claude",
+                parse(&[flag.as_str(), "--allowed-tools=Read,Bash(git commit *)"]),
+            )
+            .unwrap();
+            assert!(
+                plan.required_hooks
+                    .contains(&LaunchHook::ClaudeRegistrationSettings { bounded: true }),
+                "{mode}: {:?}",
+                plan.required_hooks
+            );
+            assert_eq!(
+                plan.required_hooks.contains(&LaunchHook::NoGitHooks),
+                !config::CLAUDE_SANDBOX,
+                "{mode}"
+            );
+            assert_eq!(plan.permission_mode, "dontAsk", "{mode}");
+            assert!(
+                plan.provider_args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", "dontAsk"]),
+                "{mode}: {:?}",
+                plan.provider_args
+            );
+            assert!(
+                plan.provider_args
+                    .windows(2)
+                    .all(|w| w[0] != "--permission-mode" || w[1] == "dontAsk"),
+                "{mode}: {:?}",
+                plan.provider_args
+            );
+        }
+        // No list, no tier: the person's own mode stays theirs.
+        let plan = prepare_launch(
+            &Config::default(),
+            "claude",
+            parse(&["--permission-mode=acceptEdits"]),
+        )
+        .unwrap();
+        assert!(
+            !plan
+                .required_hooks
+                .contains(&LaunchHook::ClaudeRegistrationSettings { bounded: true })
+        );
+        assert_eq!(plan.permission_mode, "acceptEdits");
+    }
+    /// Audit C09: Copilot's tier is its list too; a mode named next to it
+    /// neither skips the Git settings nor starts Copilot with everything allowed.
+    #[test]
+    fn a_mode_next_to_copilots_list_keeps_it_bounded() {
+        for mode in ["bypassPermissions", "auto", "acceptEdits", "default"] {
+            let flag = format!("--permission-mode={mode}");
+            let plan = prepare_launch(
+                &Config::default(),
+                "copilot",
+                parse(&[flag.as_str(), "--allowed-tools=write"]),
+            )
+            .unwrap();
+            assert!(
+                plan.required_hooks.contains(&LaunchHook::NoGitHooks),
+                "{mode}"
+            );
+            assert_eq!(
+                plan.permission_mode,
+                config::PERMISSION_MODE_BOUNDED,
+                "{mode}"
+            );
+        }
+        // No list and no bounded mode: the person's own mode stays theirs.
+        let own = prepare_launch(
+            &Config::default(),
+            "copilot",
+            parse(&["--permission-mode=bypassPermissions"]),
+        )
+        .unwrap();
+        assert!(!own.required_hooks.contains(&LaunchHook::NoGitHooks));
+    }
     #[test]
     fn claude_fresh_uuid_and_all_resume_variants() {
         let (args, id) = prepare_claude_session_args("claude", argv(&["--verbose"])).unwrap();
@@ -1832,8 +1936,8 @@ mod tests {
         let mut def = user_definition("fixture-agent-x");
         def.permissions = Some(PermissionsDefinition {
             modes: [
-                ("auto".to_owned(), argv(&["--yolo"])),
-                ("default".to_owned(), argv(&["--yolo"])),
+                ("auto".to_owned(), argv(&["--fixture-auto"])),
+                ("default".to_owned(), argv(&["--fixture-auto"])),
             ]
             .into(),
             allowed_tools_args: argv(&["--allow", "{tools}"]),
@@ -1857,7 +1961,7 @@ mod tests {
         let found = registry.lookup("fixture-agent-x").unwrap();
         assert_eq!(
             crate::profile::registry::permission_args(&found, "auto"),
-            argv(&["--yolo"])
+            argv(&["--fixture-auto"])
         );
         assert!(crate::profile::registry::permission_args(&found, "plan").is_empty());
         // The Hub passes `default` without a person's confirmation, so a
@@ -2070,11 +2174,13 @@ mod tests {
             "{:?}",
             p.provider_args
         );
-        // The shipped mapping: `--permission-mode plan` and `--allowedTools Read`.
+        // The shipped mapping: `--permission-mode dontAsk` (a Claude session
+        // with the tier's list is the bounded tier whatever mode came with it,
+        // audit D02) and `--allowedTools Read`.
         assert!(
             p.provider_args
                 .windows(2)
-                .any(|w| w == ["--permission-mode", "plan"]),
+                .any(|w| w == ["--permission-mode", "dontAsk"]),
             "{:?}",
             p.provider_args
         );
@@ -2085,7 +2191,7 @@ mod tests {
             "{:?}",
             p.provider_args
         );
-        assert_eq!(p.permission_mode, "plan");
+        assert_eq!(p.permission_mode, "dontAsk");
         // What the rest of the Hub reads for claude keeps the shipped sections.
         let declared = registry.declared("claude").unwrap();
         let builtin = crate::profile::declared::builtin("claude").unwrap();

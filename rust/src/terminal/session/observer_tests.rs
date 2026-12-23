@@ -647,6 +647,8 @@ fn approval_opened(effects: &CoreEffects) -> bool {
         .iter()
         .any(|effect| matches!(effect, CoreEffect::Notify(CoreEvent::ApprovalOpened { .. })))
 }
+/// Reads every chunk at once (the unit-test default). A test of a safety check
+/// uses `redraw_options` instead (see there).
 fn custom_options() -> EngineOptions {
     EngineOptions {
         approval_phrases: [(
@@ -714,6 +716,12 @@ async fn builtin_provider_native_approval_is_unchanged() {
 /// stands for "the screen has been quiet since the last chunk".
 const SETTLED: Duration = Duration::from_millis(1500);
 
+/// Write a test of a safety check (input held back, a proof required, an
+/// approval counted as open) with these options, not `custom_options` or the
+/// default: production reads the screen only once it settles, and a check that
+/// passes with the default can still be open inside that window. Two holes
+/// hid this way: audit N1, and stage 0's `high_risk_approval_open` (found in
+/// C9, 2026-12-16).
 fn redraw_options() -> EngineOptions {
     let mut options = custom_options();
     // The production setting; the unit-test default reads every chunk.
@@ -869,6 +877,60 @@ async fn old_prompt_above_ordinary_work_output_opens_nothing() {
     }
 }
 
+/// Audit N1 (2026-12-16): a prompt drawn inside the settle window is on the
+/// screen before the settled read counts it. The Hub's own text checks the
+/// screen once at the write, so its Enter does not answer the prompt; the
+/// settled read still opens the record, once. Ordinary output is not held.
+#[tokio::test]
+async fn a_prompt_inside_the_settle_window_holds_the_hubs_own_input() {
+    for (pid, provider) in [(2209, "fixture-agent-x"), (2210, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        assert!(opened_questions(&out_at(&core, b, GATE, now())).is_empty());
+        // The ticker runs 100 ms later, before the screen has settled.
+        let soon = now() + Duration::from_millis(100);
+        assert!(opened_questions(&core.evaluate_idle(soon)).is_empty());
+        assert_eq!(
+            core.guarded_input_block(b),
+            Some(INPUT_BLOCKED_BY_APPROVAL),
+            "{provider}"
+        );
+        assert_eq!(
+            core.approval_input_block(b),
+            Some(INPUT_BLOCKED_BY_APPROVAL),
+            "{provider}"
+        );
+        let receipt = core
+            .submit(
+                b,
+                InputRequest {
+                    bytes: b"next synthetic instruction\r".to_vec(),
+                    authority: InputAuthority::GuardedInternal,
+                },
+                soon,
+                &TaskCancellation::default(),
+            )
+            .await;
+        assert!(
+            matches!(&receipt.disposition, InputDisposition::Failed { detail, .. } if detail == INPUT_BLOCKED_BY_APPROVAL),
+            "{provider}: {:?}",
+            receipt.disposition
+        );
+        assert_eq!(
+            opened_questions(&core.evaluate_idle(now() + SETTLED)),
+            vec!["synthetic decisive gate".to_owned()],
+            "{provider}"
+        );
+    }
+    for (pid, provider) in [(2211, "fixture-agent-x"), (2212, "claude")] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let _ = out_at(&core, b, &filler(5), now());
+        let _ = core.evaluate_idle(now() + Duration::from_millis(100));
+        assert_eq!(core.guarded_input_block(b), None, "{provider}");
+    }
+}
+
 /// An approval marker as an AI prints it. The open/close tokens come from the
 /// constants so this file never carries them literally.
 fn marker_block(label: &str) -> Vec<u8> {
@@ -979,6 +1041,51 @@ async fn single_prompt_still_opens_once_the_screen_settles() {
             opened,
             vec!["synthetic decisive gate".to_owned()],
             "{provider}"
+        );
+    }
+}
+
+// Followups stage 0: the Hub tells a high-risk approval on the screen from an
+// ordinary one, so a dashboard socket without its proof does not answer it.
+#[tokio::test]
+async fn stage0_a_high_risk_prompt_is_told_from_an_ordinary_one() {
+    for (pid, command, high) in [
+        (2301, "git -C . reset --hard", true),
+        (2302, "ls -la", false),
+    ] {
+        let (_root, core) = fixture_with(custom_options());
+        let b = register_as(&core, pid, "fixture-agent-x", false).await;
+        assert!(!core.high_risk_approval_open(b.session), "{command}");
+        let screen = format!(
+            "Bash command\r\n  {command}\r\nsynthetic decisive gate\r\n\u{276f} 1. Yes\r\n  2. No\r\n"
+        );
+        let _ = out_at(&core, b, screen.as_bytes(), now());
+        assert_eq!(core.high_risk_approval_open(b.session), high, "{command}");
+    }
+}
+
+// Stage 0 inside the settle window of audit N1 (found in C9, 2026-12-16): with
+// the production setting a prompt drawn just now is not counted until the
+// screen settles. A socket without the dashboard's proof must not be able to
+// answer a high-risk prompt in that window, so the check reads the unsettled
+// screen first, as the Hub's own text does.
+#[tokio::test]
+async fn stage0_a_high_risk_prompt_counts_inside_the_settle_window() {
+    for (pid, provider, command, high) in [
+        (2303, "fixture-agent-x", "git -C . reset --hard", true),
+        (2304, "claude", "git -C . reset --hard", true),
+        (2305, "claude", "ls -la", false),
+    ] {
+        let (_root, core) = fixture_with(redraw_options());
+        let b = register_as(&core, pid, provider, false).await;
+        let screen = format!(
+            "Bash command\r\n  {command}\r\nsynthetic decisive gate\r\n\u{276f} 1. Yes\r\n  2. No\r\n"
+        );
+        assert!(opened_questions(&out_at(&core, b, screen.as_bytes(), now())).is_empty());
+        assert_eq!(
+            core.high_risk_approval_open(b.session),
+            high,
+            "{provider}: {command}"
         );
     }
 }

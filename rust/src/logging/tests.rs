@@ -1,6 +1,22 @@
 use super::*;
 use std::io::Read;
 #[test]
+fn only_the_stamp_rotate_writes_counts_as_a_backup() {
+    assert!(backup_time("2026-10-05T01-02-03.004"));
+    assert!(backup_time("2024-02-29T23-59-59.999"));
+    for name in [
+        "2026-02-30T01-02-03.004",
+        "2026-10-05T24-02-03.004",
+        "2026-10- 5T01-02-03.004",
+        "-026-10-05T01-02-03.004",
+        "2026-10-05T01-02-03.0045",
+        "2026-10-05T01-02-03,004",
+        "2026-10-05 01-02-03.004",
+    ] {
+        assert!(!backup_time(name), "{name}");
+    }
+}
+#[test]
 fn rotation_preserves_bytes_gzip_retention_and_unrelated_files() {
     let root = tempfile::tempdir().unwrap();
     let directory = Arc::new(Dir::open_or_create_private(root.path()).unwrap());
@@ -15,9 +31,9 @@ fn rotation_preserves_bytes_gzip_retention_and_unrelated_files() {
         .create_new("unrelated.txt", b"untouched", 0o600)
         .unwrap();
     let first = vec![b'a'; 1024 * 1024 - 1];
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-05T01:02:03.004Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = "2026-10-05T01:02:03.004Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap();
     log.write_at(&config, &first, now).unwrap();
     log.write_at(&config, b"bc", now).unwrap();
     let backup = "auto-approval-2026-10-05T01-02-03.004.jsonl.gz";
@@ -27,7 +43,7 @@ fn rotation_preserves_bytes_gzip_retention_and_unrelated_files() {
         .unwrap();
     assert_eq!(restored, first);
     assert_eq!(directory.read("auto-approval.jsonl", 10).unwrap(), b"bc");
-    log.write_at(&config, &first, now + chrono::Duration::seconds(1))
+    log.write_at(&config, &first, now + jiff::SignedDuration::from_secs(1))
         .unwrap();
     assert!(!directory.path().join(backup).exists());
     assert_eq!(directory.read("unrelated.txt", 20).unwrap(), b"untouched");
@@ -100,9 +116,9 @@ fn backup_cleanup_failure_after_rotation_does_not_drop_the_triggering_line() {
         compress: true,
         ..Default::default()
     };
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-05T02:03:04.005Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = "2026-10-05T02:03:04.005Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap();
     let first = vec![b'a'; 1024 * 1024 - 1];
     log.write_at(&config, &first, now).unwrap();
     let obstruction = root.path().join("hub-2026-10-05T01-02-03.004.log");
@@ -139,9 +155,9 @@ fn active_log_open_and_rotation_failures_are_still_reported() {
     std::fs::create_dir(root.path().join("hub.log")).unwrap();
     assert!(log.write(&config, b"unwritable").is_err());
     std::fs::remove_dir(root.path().join("hub.log")).unwrap();
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-05T02:03:04.005Z")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let now = "2026-10-05T02:03:04.005Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap();
     let first = vec![b'a'; 1024 * 1024 - 1];
     log.write_at(&config, &first, now).unwrap();
     let obstruction = root.path().join("hub-2026-10-05T02-03-04.005.log");

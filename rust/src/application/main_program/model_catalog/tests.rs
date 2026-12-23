@@ -506,7 +506,14 @@ async fn the_native_catalog_never_runs_a_person_only_provider() {
         } else {
             id.to_owned()
         };
-        std::fs::write(bin.join(file), b"synthetic fixture; never executed").unwrap();
+        let path = bin.join(file);
+        std::fs::write(&path, b"synthetic fixture; never executed").unwrap();
+        // The PATH lookup on Unix takes only files with an execute bit.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
     let _registry = declared::install_test_registry(registry::Registry::build(
         Layers {
@@ -542,4 +549,26 @@ async fn the_native_catalog_never_runs_a_person_only_provider() {
     let runs = recording.0.lock().unwrap().clone();
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert!(runs[0].contains("synthetic-plain"), "{runs:?}");
+}
+
+#[tokio::test]
+async fn audit_c29_trial_catalog_defaults_never_reach_the_network() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtime");
+    let installed = temp.path().join("installed");
+    for dir in [&root, &installed] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let paths = RuntimePaths::trial(&root, 49376, &installed).unwrap();
+    let io = native::NativeCatalogIo::new(
+        paths,
+        vec![],
+        temp.path().into(),
+        Arc::new(super::super::model_cache::LocalModelCache::default()),
+    );
+    let error = io
+        .defaults("https://raw.githubusercontent.com/o/r/main/models.json")
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
 }

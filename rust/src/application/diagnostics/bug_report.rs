@@ -317,7 +317,7 @@ impl BugReport {
             .child_dir("reports", true)?;
         let name = format!(
             "report_{}.md",
-            chrono::Local::now().format("%Y%m%d_%H%M%S.%9f")
+            jiff::ZonedDateTime::now().strftime("%Y%m%d_%H%M%S.%9f")
         );
         root.replace(&name, report::redact(text).as_bytes(), 0o600)?;
         Ok(PathBuf::from("~")

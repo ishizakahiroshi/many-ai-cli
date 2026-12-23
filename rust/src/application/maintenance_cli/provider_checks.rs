@@ -40,10 +40,9 @@ pub fn transcript_folder(
             let token = &rest[open + 1..close];
             if token == "home" {
                 text.push_str(home?.to_str()?);
-            } else if let Some(name) = token.strip_prefix("env:") {
-                text.push_str(&env(name).filter(|v| !v.is_empty())?);
             } else {
-                return None;
+                let name = token.strip_prefix("env:")?;
+                text.push_str(&env(name).filter(|v| !v.is_empty())?);
             }
             rest = &rest[close + 1..];
         }

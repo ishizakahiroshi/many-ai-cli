@@ -188,6 +188,21 @@ pub struct Definition {
         skip_serializing_if = "is_false"
     )]
     pub human_only: bool,
+    /// An ACP provider that the person marked, on the dashboard, as paid with
+    /// an API key: the Hub may open a conversation of it for work the board's
+    /// owner handed to this Hub and send that work as its first prompt while no
+    /// person is at the screen (`AcpSessions::open_for_board`). Everything after
+    /// the first prompt (permission answers, further prompts, cancel, end,
+    /// reopen) stays with the person, and every other automated path still
+    /// refuses it. Only a `connection: acp` definition may carry it; a built-in
+    /// never does. Changing a definition needs the dashboard's proof
+    /// (`hub::provider_routes`), so a token alone cannot set it.
+    #[serde(
+        rename = "unattended_board_runs",
+        deserialize_with = "null_default",
+        skip_serializing_if = "is_false"
+    )]
+    pub unattended_board_runs: bool,
     #[serde(rename = "slash_commands", skip_serializing_if = "Option::is_none")]
     pub slash_commands: Option<SlashCommandsDefinition>,
     #[serde(rename = "permissions", skip_serializing_if = "Option::is_none")]

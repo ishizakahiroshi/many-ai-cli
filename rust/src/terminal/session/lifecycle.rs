@@ -67,6 +67,21 @@ impl Session {
         }));
     }
 }
+/// The recorded launch of a terminal AI only a person starts, taken back when
+/// the registration that wrote it does not go through.
+pub(super) struct LaunchRow {
+    pub(super) index: Arc<dyn SessionRecordIndex>,
+    pub(super) day: String,
+    pub(super) number: i64,
+    pub(super) kept: bool,
+}
+impl Drop for LaunchRow {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = self.index.end_launch(&self.day, self.number);
+        }
+    }
+}
 impl SessionEngine {
     pub async fn register(
         &self,
@@ -74,6 +89,13 @@ impl SessionEngine {
         connection: WrapperConnectionId,
         now: Timestamp,
     ) -> Result<Registration, SessionError> {
+        // A provider reached over ACP is never a terminal session (it has its
+        // own `/api/acp` route), so it cannot register one.
+        if crate::profile::declared::is_acp(&request.message.provider) {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::ACP_HUMAN_ONLY.into(),
+            ));
+        }
         // A terminal provider declared `human_only` starts only from the
         // signed-in dashboard, whose start issues the one-use proof for that
         // provider. A terminal that runs `many-ai-cli wrap` directly has none.
@@ -139,6 +161,28 @@ impl SessionEngine {
             (next_id, next_incarnation)
         };
         self.save_number(&day, next_id)?;
+        // A terminal AI only a person starts: keep the launch where a wrapper
+        // that comes back after a Hub restart can be matched to it (whether or
+        // not handoff recording is on).
+        let mut launch_row = None;
+        if request.spawn_proof.is_some()
+            && crate::profile::declared::is_human_only_terminal(&m.provider)
+            && let Some(index) = &self.options.record_index
+        {
+            index.save_launch(&day, next_id, &m.provider).map_err(|_| {
+                SessionError::Storage(StorageError {
+                    kind: StorageErrorKind::Write,
+                    detail: "could not record the launch".into(),
+                })
+            })?;
+            // Removed again unless the registration goes through.
+            launch_row = Some(LaunchRow {
+                index: index.clone(),
+                day: day.clone(),
+                number: next_id,
+                kept: false,
+            });
+        }
         let (binding, size, lease, metadata) = {
             let mut state = lock(&self.state);
             let pending = if let Some(hash) = proof_hash {
@@ -252,6 +296,9 @@ impl SessionEngine {
                 "registration reservation failed: {error:?}"
             )));
         }
+        if let Some(row) = launch_row.as_mut() {
+            row.kept = true;
+        }
         state.sessions.insert(binding.session, session);
         let effects = state.route(effects);
         Ok(Registration {
@@ -303,6 +350,21 @@ impl SessionEngine {
         } else {
             (self.options.subscription_dir)(&m.provider, &subscription_id).unwrap_or_default()
         };
+        // The conversation id the wrapper launched with (Claude's
+        // `--session-id`) is the row's first one, kept only in a shape a later
+        // resume argument can carry. Providers that name none get theirs from
+        // the transcript file (see the transcript observation).
+        // A start that continues a stopped session opens that conversation
+        // again; when the wrapper names none (Claude's `--resume`, Codex), the
+        // row starts with it.
+        let launched_conversation = [
+            m.agent_session_id.trim(),
+            metadata.resumed_conversation.trim(),
+        ]
+        .into_iter()
+        .find(|id| crate::core_provider_session::conversation_id_shape(id))
+        .unwrap_or_default()
+        .to_owned();
         let start = SessionStart {
             live_session_id: binding.session,
             provider: m.provider.clone(),
@@ -327,6 +389,9 @@ impl SessionEngine {
             orchestration_id: metadata.orchestration.clone(),
             board_path: metadata.board_path.clone(),
             worktree_branch: metadata.worktree_branch.clone(),
+            agent_session_id: launched_conversation.clone(),
+            launch_spec: metadata.launch_spec.clone(),
+            resumed_from: metadata.resumed_from,
         };
         let (paths, db_id, card) = self.journal.attach_session(
             binding,
@@ -418,6 +483,7 @@ impl SessionEngine {
                 profile_dir,
                 ..Default::default()
             },
+            saved_conversation_id: launched_conversation,
             transcript_offset: 0,
             approval: ApprovalState::new(binding.session, m.provider.clone()),
             marker_source: TranscriptSource::default(),
@@ -478,6 +544,13 @@ impl SessionEngine {
                 "headless runs cannot be reattached".into(),
             ));
         }
+        // An ACP provider is never a terminal session, so it cannot come back
+        // as one either.
+        if crate::profile::declared::is_acp(&request.message.provider) {
+            return Err(SessionError::InvalidRequest(
+                crate::profile::declared::ACP_HUMAN_ONLY.into(),
+            ));
+        }
         // Reject already-revoked immutable labels before waiting for registration
         // or ordered persistence. Terminal/skipped relays may supply no metadata.
         if lock(&self.state)
@@ -506,6 +579,34 @@ impl SessionEngine {
             crate::orchestration::handoff::record_day(&m.started_at).unwrap_or(today.clone());
         if lock(&self.state).dismissed_for(requested, &started_day) {
             return Err(SessionError::InvalidRequest("session dismissed".into()));
+        }
+        // A reattach carries no one-use proof, so for a terminal provider
+        // declared `human_only` it is accepted only for a launch this Hub
+        // already knows: the live session of that number and provider (a
+        // dropped socket), or a recorded launch of it (the Hub restarted). An
+        // invented number would otherwise register a `human_only` session
+        // without the dashboard's start.
+        if crate::profile::declared::is_human_only_terminal(&m.provider) {
+            // The live session counts only when its wrapper is gone, or when
+            // this is that same process coming back: a second wrapper claiming
+            // the number of a connected session is not a reconnection.
+            let live = lock(&self.state)
+                .sessions
+                .get(&requested)
+                .is_some_and(|session| {
+                    session.snapshot.provider == m.provider
+                        && (!session.connected
+                            || (m.pid > 0 && session.pid == m.pid && session.snapshot.cwd == m.cwd))
+                });
+            let recorded = live
+                || self.options.record_index.as_ref().is_some_and(|index| {
+                    index.launch_recorded(&started_day, requested.0, &m.provider)
+                });
+            if !recorded {
+                return Err(SessionError::InvalidRequest(
+                    crate::profile::declared::HUMAN_ONLY_DASHBOARD.into(),
+                ));
+            }
         }
         // Go's base64 decoder ignores CR/LF only.
         let encoded: Vec<u8> = m
@@ -546,6 +647,13 @@ impl SessionEngine {
                         && s.snapshot.provider == m.provider
                         && s.snapshot.cwd == m.cwd)
             });
+            // A session only a person starts is never renumbered into a second
+            // copy: that would mint one without the dashboard's start.
+            if collision && crate::profile::declared::is_human_only_terminal(&m.provider) {
+                return Err(SessionError::InvalidRequest(
+                    crate::profile::declared::HUMAN_ONLY_DASHBOARD.into(),
+                ));
+            }
             let (id, record_key) = if collision {
                 // Renumbered: a new launch of today, with records of its own.
                 let id = state.next_free_number().ok_or_else(|| {
@@ -840,7 +948,16 @@ impl SessionEngine {
         effects
             .0
             .push(CoreEffect::Notify(CoreEvent::Ended { binding, end }));
-        Ok(state.route(effects))
+        let launch = crate::profile::declared::is_human_only_terminal(&s.snapshot.provider)
+            .then(|| crate::orchestration::handoff::RecordKey::parse(&s.snapshot.record_key))
+            .flatten();
+        let routed = state.route(effects);
+        drop(state);
+        // The launch has ended: it can no longer be re-attached.
+        if let (Some(key), Some(index)) = (launch, &self.options.record_index) {
+            let _ = index.end_launch(key.day().unwrap_or_default(), key.number());
+        }
+        Ok(routed)
     }
     pub fn disconnected(
         &self,
@@ -1028,9 +1145,18 @@ impl SessionEngine {
             );
         }
         let mut effects = CoreEffects::default();
+        let mut ended_launch = None;
         if let Some(mut s) = state.sessions.remove(&id) {
-            if !s.connected {
+            // A terminal AI only a person starts is marked dismissed even while
+            // connected (its wrapper's later end notice finds no session), and
+            // its recorded launch ends with it: neither lets it be reattached.
+            let human_only = crate::profile::declared::is_human_only_terminal(&s.snapshot.provider);
+            if !s.connected || human_only {
                 state.mark_dismissed(id, &s.snapshot.started_at);
+            }
+            if human_only {
+                ended_launch =
+                    crate::orchestration::handoff::RecordKey::parse(&s.snapshot.record_key);
             }
             effects
                 .0
@@ -1060,7 +1186,30 @@ impl SessionEngine {
             ..Default::default()
         }));
         effects.0.push(CoreEffect::Notify(CoreEvent::Dismissed(id)));
-        Ok(state.route(effects))
+        let routed = state.route(effects);
+        drop(state);
+        if let (Some(key), Some(index)) = (ended_launch, &self.options.record_index) {
+            let _ = index.end_launch(key.day().unwrap_or_default(), key.number());
+        }
+        Ok(routed)
+    }
+    /// ［すべて終了］ (`/api/kill-all`) writes `END_REASON_USER_EXIT_ALL` on the
+    /// session's open row before it is stopped with `StopReason::KillAll`. The
+    /// row stays open until the session ends; that end (with no reason of its
+    /// own) and the next Hub start (`hub_restart`) keep the mark. A session
+    /// that already ended, or a usage probe (no row), gets none.
+    pub fn mark_exit_all(&self, id: LiveSessionId) -> Result<CoreEffects, SessionError> {
+        let mut state = lock(&self.state);
+        let s = state.sessions.get(&id).ok_or(SessionError::NotFound(id))?;
+        if s.usage_probe || s.ended.is_some() || terminal(&s.snapshot.state) {
+            return Ok(CoreEffects::default());
+        }
+        Ok(state.route(CoreEffects(vec![CoreEffect::Persist(
+            PersistenceEffect::EndReasonMark {
+                session: id,
+                reason: END_REASON_USER_EXIT_ALL.into(),
+            },
+        )])))
     }
     pub fn stop(
         &self,

@@ -350,6 +350,22 @@ body.spawn-provider-list-open #hub-tooltip { display: none !important; }
   font-size: var(--fs-sm);
   font-weight: 700;
 }
+/* ACP の AI（端末ではなく「エージェントセッション」の画面で開く）の前の区切りと見出し
+   （spawn-provider-entries.ts）。選べる項目ではないので、カーソルも hover の色も付けない。 */
+.spawn-provider-group {
+  margin-top: 2px;
+  padding: 6px 6px 2px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+  cursor: default;
+}
+/* 選んでも起動の対象にならない印（↗）。✓ と同じ場所に、目立たない色で出す。 */
+.spawn-provider-option-opens {
+  color: var(--muted);
+  font-weight: 400;
+}
 .spawn-cwd-row { display: flex; gap: var(--space-1); align-items: center; }
 .spawn-cwd-row > .spawn-input { flex: 1; }
 .spawn-model-row { display: flex; gap: var(--space-1); align-items: center; }
@@ -576,7 +592,9 @@ body.spawn-provider-list-open #hub-tooltip { display: none !important; }
   }
 }
 
-.new-session-actions { display: flex; gap: var(--space-2); justify-content: flex-end; }
+/* 狭いサイドバーでは「☆ 設定を保存」が上の行へ回り、キャンセルと起動は離れない。 */
+.new-session-actions { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); justify-content: flex-end; }
+.new-session-actions-main { display: flex; gap: var(--space-2); margin-left: auto; }
 /* 起動フォームは器の高さで切られて中がスクロールする（session-list-tabs.css の max-height）。
    起動・キャンセルをスクロールせずに押せるよう、パネルの下端に留める。
    -8px は #new-session-panel の padding ぶん。sticky の位置はスクロール容器の padding の
@@ -875,25 +893,37 @@ body.spawn-provider-list-open #hub-tooltip { display: none !important; }
   border-top: 1px solid var(--line);
 }
 
-/* A4: 名前付き起動プリセットバー */
-.spawn-presets-bar {
+/* A4: 保存した設定。一番上の AI の一覧の先頭に、名前と中身の 2 行で並ぶ。 */
+.spawn-provider-group:first-child { margin-top: 0; border-top: 0; }
+.spawn-provider-option--saved { grid-template-columns: 18px minmax(0, 1fr) auto; }
+.spawn-saved-star { color: var(--accent); }
+.spawn-provider-option-detail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+/* 保存の欄は、押したボタンのすぐ上に重ねて開く（位置の基準は下端に留まる .new-session-actions）。 */
+.spawn-saved-save { margin-right: auto; }
+.spawn-saved-save-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--space-1));
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  box-shadow: var(--ui-shadow-modal);
 }
-.spawn-presets-bar > .spawn-preset-select {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.spawn-preset-save-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.spawn-preset-save-row[hidden] {
-  display: none;
-}
-.spawn-preset-save-row > .spawn-input {
-  flex: 1 1 auto;
+.spawn-saved-save-row > .settings-note { flex: 1 0 100%; margin: 0; }
+.spawn-saved-save-row > .spawn-input {
+  flex: 1 1 0;
+  width: auto;
   min-width: 0;
 }

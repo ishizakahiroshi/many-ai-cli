@@ -382,6 +382,64 @@ pub struct SessionStart {
     pub board_path: String,
     pub worktree_branch: String,
     pub subscription_id: String,
+    /// Rust only: the AI CLI's own conversation id (Claude's `--session-id`),
+    /// kept so a stopped session can be opened again. Empty when not known.
+    pub agent_session_id: String,
+    /// Rust only: the start settings a later start of the same conversation
+    /// needs (JSON of `ordinary_spawn::LaunchSpec`). Empty when not known.
+    pub launch_spec: String,
+    /// Rust only: the stopped row this session continues (a session card's
+    /// ［続ける］). Kept when the same launch comes back.
+    pub resumed_from: Option<DbSessionId>,
+}
+
+/// Rust only: a session's row as the session cards read it (the stopped
+/// sessions a person can continue). Names follow the row's columns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionCardRow {
+    pub id: DbSessionId,
+    pub provider: String,
+    pub display: String,
+    pub cwd: String,
+    pub label: String,
+    pub auto_title: String,
+    pub state: String,
+    pub end_reason: String,
+    pub started_at: String,
+    /// Empty while the row is open (the session runs, or its wrapper may still
+    /// come back).
+    pub ended_at: String,
+    pub last_output_at: String,
+    /// The subscription profile the session actually ran with.
+    pub subscription_id: String,
+    pub route: String,
+    pub agent_session_id: String,
+    pub launch_spec: String,
+    pub resumed_from: Option<DbSessionId>,
+    pub log_path: String,
+    pub message_count: i64,
+    pub parent_session_id: LiveSessionId,
+    pub role: String,
+    pub auto: bool,
+    pub orchestration_id: OrchestrationId,
+    /// Taken off the session cards with ×; the history still lists it.
+    pub card_dismissed: bool,
+}
+
+/// `end_reason` of a session stopped by ［すべて終了］ (`/api/kill-all`). It is
+/// written before the stop, and neither the session's later end nor the next
+/// Hub start (`hub_restart`) replaces it.
+pub const END_REASON_USER_EXIT_ALL: &str = "user_exit_all";
+
+/// Rust only: what a stopped session's row holds for opening it again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionResumeMeta {
+    /// The AI CLI's own conversation id; empty when not known.
+    pub agent_session_id: String,
+    /// JSON of the start settings; empty when not known.
+    pub launch_spec: String,
+    /// The row this session was opened again from.
+    pub resumed_from: Option<DbSessionId>,
 }
 
 #[derive(Clone, Default)]
@@ -1053,6 +1111,65 @@ pub trait SessionStorage: Send + Sync {
             detail: "orchestration metadata update unavailable".into(),
         })
     }
+    /// Rust only: the AI CLI's own conversation id of the open row, written
+    /// again when the conversation changes (Claude `/resume`, a Codex thread).
+    fn update_agent_session_id(&self, _session: LiveSessionId, _id: &str) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "conversation id update unavailable".into(),
+        })
+    }
+    /// Rust only: the open row's end reason, written before the Hub stops the
+    /// session. The row stays open until the session actually ends.
+    fn mark_session_end_reason(&self, _session: LiveSessionId, _reason: &str) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "end reason update unavailable".into(),
+        })
+    }
+    /// Rust only: links a row to the stopped row it was opened again from.
+    fn update_session_resumed_from(
+        &self,
+        _session: DbSessionId,
+        _from: DbSessionId,
+    ) -> StorageResult<()> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "resume link update unavailable".into(),
+        })
+    }
+    /// Rust only: what the row holds for opening it again.
+    fn session_resume_meta(&self, _session: DbSessionId) -> StorageResult<SessionResumeMeta> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "resume metadata unavailable".into(),
+        })
+    }
+    /// Rust only: the stopped sessions a person started, newest first, at
+    /// most `limit`: no child, relay, conductor, auto-started, shell or
+    /// headless row, none closed with × (`dismissed`) or taken off the cards,
+    /// and none that another row continues (`resumed_from`).
+    fn session_card_rows(&self, _limit: i64) -> StorageResult<Vec<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "session cards unavailable".into(),
+        })
+    }
+    /// Rust only: one row as the session cards read it, whatever its state.
+    fn session_card_row(&self, _session: DbSessionId) -> StorageResult<Option<SessionCardRow>> {
+        Err(StorageError {
+            kind: StorageErrorKind::Query,
+            detail: "session card unavailable".into(),
+        })
+    }
+    /// Rust only: takes the row off the session cards for good; the history
+    /// still lists it. `false` when there is no such row.
+    fn dismiss_session_card(&self, _session: DbSessionId) -> StorageResult<bool> {
+        Err(StorageError {
+            kind: StorageErrorKind::Write,
+            detail: "session card update unavailable".into(),
+        })
+    }
     fn update_session_messages(&self, session: LiveSessionId, first: &str, last: &str);
     fn update_session_state(&self, session: LiveSessionId, state: &str, last_output_at: &str);
     fn session_card_meta_by_live_session(
@@ -1365,6 +1482,9 @@ pub trait SessionCore:
         self.snapshots().into_iter().map(|s| s.id).collect()
     }
     fn details(&self, session: LiveSessionId) -> Option<SessionDetails>;
+    /// Whether the session shows an approval whose command reads as high risk.
+    /// A dashboard without its proof does not answer it (followups stage 0).
+    fn high_risk_approval_open(&self, session: LiveSessionId) -> bool;
     fn active_ids(&self) -> Vec<LiveSessionId>;
     /// Release only the matching terminal startup failure. An HTTP waiter
     /// timeout/drop alone is not evidence that an accepted child cannot register.
@@ -1436,6 +1556,11 @@ pub trait SessionCore:
         reason: StopReason,
         now: Timestamp,
     ) -> Result<CoreEffects, SessionError>;
+    /// Rust only: the row mark of ［すべて終了］ (`END_REASON_USER_EXIT_ALL`),
+    /// applied before `stop` with `StopReason::KillAll`. Default: no mark.
+    fn mark_exit_all(&self, _session: LiveSessionId) -> Result<CoreEffects, SessionError> {
+        Ok(CoreEffects::default())
+    }
     fn registered_session_count(&self) -> usize;
     fn patch_card_meta(
         &self,
@@ -1940,6 +2065,17 @@ pub enum PersistenceEffect {
         ended_at: Timestamp,
     },
     ClearSessionHistory(LiveSessionId),
+    /// Rust only, best effort: the conversation the session now follows.
+    AgentSession {
+        session: LiveSessionId,
+        agent_session_id: String,
+    },
+    /// Rust only, best effort: the reason written on the open row before the
+    /// Hub stops the session (`END_REASON_USER_EXIT_ALL`).
+    EndReasonMark {
+        session: LiveSessionId,
+        reason: String,
+    },
 }
 /// Typed updates supplied by transcript/workflow/services observers. No arbitrary
 /// metadata bag may carry hidden session fields through this boundary.
@@ -2293,6 +2429,58 @@ pub struct ChildSpawnRequest {
     pub claimed_origin: String,
     #[serde(rename = "remember_permission")]
     pub remember_permission: Option<bool>,
+    /// Internal, never read from or written to JSON: a relay start waiting for
+    /// a person lists here every role it would run (see `RelayRoleDisclosure`).
+    /// A request that carries it is the relay approval, not a child to launch.
+    #[serde(skip)]
+    pub relay_gate: Vec<RelayRoleDisclosure>,
+    /// Internal, never read from JSON: where the child will run if approved,
+    /// set by the Hub for the confirmation it shows (followups F3-5).
+    #[serde(skip)]
+    pub runs_in: Option<ChildRunsIn>,
+}
+/// Where an approved child will run, in the spawn confirmation: a new worktree
+/// of the repository around its folder, or that folder itself and why. It is
+/// what the launch will try; Git can still fail to make the worktree, and the
+/// child then stays in the folder (the board says so).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ChildRunsIn {
+    /// `worktree` or `folder`.
+    pub kind: String,
+    /// The folder the request names, made absolute against the parent's.
+    pub folder: String,
+    /// The repository a worktree is made of (`worktree` only).
+    pub repository: String,
+    /// Why it stays in the folder: `same_tree`, `disabled` or `not_git`.
+    pub reason: String,
+}
+/// One role of a relay the dashboard confirmation lists, and what an approval
+/// allows: the role, its provider, the tier it will really run at and the
+/// folder (the repository folder, or the folder worktrees are made under).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayRoleDisclosure {
+    pub role: String,
+    pub provider: String,
+    pub tier: String,
+    pub folder: String,
+    pub dangerous: bool,
+    /// Where the child really runs, in words (a new worktree of which
+    /// repository, or the folder itself).
+    #[serde(default)]
+    pub runs_in: String,
+    /// A registered AI CLI: its tier is decided by its own launch arguments.
+    #[serde(default)]
+    pub own_args: bool,
+}
+/// A short fingerprint of the plan a relay confirmation shows. The dashboard
+/// echoes it back, so an approval counts only for the plan it displayed.
+pub fn relay_plan_ack(plan: &[RelayRoleDisclosure]) -> String {
+    use sha2::{Digest, Sha256};
+    let text = serde_json::to_string(plan).unwrap_or_default();
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Source: orchestration.go spawnConfirmationResponse. Claims confer no authority.
@@ -2339,6 +2527,10 @@ pub struct SpawnConfirmationResponse {
     /// definition maps to flags). Absent or blank leaves the request as it was.
     #[serde(rename = "permission_mode")]
     pub permission_mode: Option<String>,
+    /// The fingerprint of the relay plan the dashboard displayed (relay
+    /// confirmations only).
+    #[serde(rename = "relay_plan_ack")]
+    pub relay_plan_ack: Option<String>,
 }
 
 /// Produced only by the server after same-origin/capability and auth checks.
@@ -2470,10 +2662,21 @@ impl ChildSpawnRequest {
         }
         if let Some(value) = &decision.permission_preset {
             self.permission_preset = value.trim().to_owned();
+            // The person picked a tier. An approval mode the AI sent along with
+            // its request (`bypassPermissions`, a codex sandbox) would win over
+            // that tier at launch, so a tier lowered here would still run with
+            // the access the AI asked for. The tier decides the flags; only a
+            // mode the person sets below is kept.
+            if !self.permission_preset.is_empty() {
+                self.permission_mode.clear();
+                self.sandbox.clear();
+                self.ask_for_approval.clear();
+            }
         }
         if let Some(value) = decision.remember_permission {
             self.remember_permission = Some(value);
         }
+        let mut mode_picked = false;
         if let Some(value) = decision.permission_mode.as_deref().map(str::trim)
             && [
                 "plan",
@@ -2487,6 +2690,19 @@ impl ChildSpawnRequest {
             // "default" is explicit too: it launches the registered provider
             // without a permission flag, clearing a mode the AI asked for.
             self.permission_mode = value.to_owned();
+            mode_picked = true;
+        }
+        // The raw modes were written for the CLI the AI asked for. After the
+        // person switches CLI and picks no mode, they would carry over to the
+        // other one (a registered CLI's bypass mode onto a built-in CLI).
+        if self.provider != requested_provider {
+            // A person's answer carries a permission mode only, never a codex
+            // sandbox or approval policy, so those never follow a switch.
+            self.sandbox.clear();
+            self.ask_for_approval.clear();
+            if !mode_picked {
+                self.permission_mode.clear();
+            }
         }
         match &decision.subscription_profile_id {
             // Present means the human decided: a value picks that profile,
@@ -2773,6 +2989,16 @@ pub struct SpawnRegistrationMetadata {
     pub initial_prompt: String,
     pub handoff_from: LiveSessionId,
     pub prompt_at_launch: bool,
+    /// Rust only: JSON of the start settings (`ordinary_spawn::LaunchSpec`),
+    /// saved on the session's row. Empty for a start that does not record them.
+    pub launch_spec: String,
+    /// Rust only: the stopped row this start continues (a session card's
+    /// ［続ける］), saved on the new row as `resumed_from`.
+    pub resumed_from: Option<DbSessionId>,
+    /// Rust only: the AI CLI's conversation that start opens again. The new
+    /// row starts with it when the wrapper names none (a resumed Claude
+    /// conversation keeps its id; Codex names none at launch).
+    pub resumed_conversation: String,
 }
 impl SpawnRegistrationMetadata {
     pub fn needs_initial_gate(&self) -> bool {
@@ -2859,12 +3085,51 @@ pub enum SpawnWaitOutcome {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WrappedStartKind {
+    ChromeResume([u8; 36]),
     Bare,
     /// Source spawn-grid passes only provider and label; log setup is optional.
     Grid,
     OrdinaryAi {
         delegation: bool,
     },
+    /// An ordinary start that opens a stopped session's conversation again:
+    /// the provider's declared `launch.resume_args` with this id follow every
+    /// other argument. Rust only.
+    Resume {
+        conversation: ConversationArg,
+        delegation: bool,
+    },
+}
+/// An AI CLI's own conversation id, held inline so a start kind stays `Copy`.
+/// Only an id in the shape a resume argument may carry
+/// (`core_provider_session::conversation_id_shape`, at most 128 bytes) is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ConversationArg {
+    bytes: [u8; 128],
+    len: u8,
+}
+impl ConversationArg {
+    pub fn new(id: &str) -> Option<Self> {
+        if !crate::core_provider_session::conversation_id_shape(id) {
+            return None;
+        }
+        let mut bytes = [0u8; 128];
+        bytes[..id.len()].copy_from_slice(id.as_bytes());
+        Some(Self {
+            bytes,
+            len: u8::try_from(id.len()).ok()?,
+        })
+    }
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+impl std::fmt::Debug for ConversationArg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ConversationArg")
+            .field(&self.as_str())
+            .finish()
+    }
 }
 pub struct WrappedStartRequest {
     pub spec: WrappedSpawnSpec,
@@ -2911,6 +3176,8 @@ pub enum ConfirmationOutcome {
     Refused,
     Superseded,
     ParentEnded,
+    /// Nobody answered in time and the asker withdrew the request.
+    TimedOut,
     SpawnFailed(SessionError),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3308,6 +3575,109 @@ mod internal_contract_tests {
             body.claimed_origin.is_empty(),
             "confirmation must not turn autonomous launch origin into UI"
         );
+    }
+
+    #[test]
+    fn a_tier_the_person_picks_drops_the_approval_mode_the_ai_sent_along() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(3));
+        let asked = ChildSpawnRequest {
+            provider: "claude".into(),
+            permission_preset: "full".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        // The person lowers the tier: the AI's own modes would otherwise win.
+        let mut lowered = asked.clone();
+        lowered.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("bounded".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(lowered.permission_preset, "bounded");
+        assert!(lowered.permission_mode.is_empty());
+        assert!(lowered.sandbox.is_empty());
+        assert!(lowered.ask_for_approval.is_empty());
+        // A mode the person chooses in the same answer is kept.
+        let mut chosen = asked.clone();
+        chosen.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some("attended".into()),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(chosen.permission_mode, "plan");
+        // No tier in the answer (a registered CLI, or nothing changed): what
+        // was asked stays as it was shown.
+        let mut untouched = asked;
+        untouched.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(untouched.permission_mode, "bypassPermissions");
+        let mut blank = untouched.clone();
+        blank.apply_human_decision(
+            &SpawnConfirmationResponse {
+                permission_preset: Some(String::new()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(blank.permission_mode, "bypassPermissions");
+    }
+
+    #[test]
+    fn switching_the_cli_drops_the_modes_written_for_the_other_one() {
+        let proof = VerifiedConfirmationRequest::after_server_authentication(AuthEpoch(5));
+        let asked = ChildSpawnRequest {
+            provider: "fixture-plain".into(),
+            permission_mode: "bypassPermissions".into(),
+            sandbox: "danger-full-access".into(),
+            ask_for_approval: "never".into(),
+            ..Default::default()
+        };
+        let mut switched = asked.clone();
+        switched.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(switched.provider, "claude");
+        assert!(switched.permission_mode.is_empty());
+        assert!(switched.sandbox.is_empty());
+        assert!(switched.ask_for_approval.is_empty());
+        // The default mode picked after a switch still takes no sandbox along.
+        let mut defaulted = asked.clone();
+        defaulted.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "codex".into(),
+                permission_mode: Some("default".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(defaulted.permission_mode, "default");
+        assert!(defaulted.sandbox.is_empty());
+        assert!(defaulted.ask_for_approval.is_empty());
+        // A mode the person picks in the same answer is theirs.
+        let mut picked = asked.clone();
+        picked.apply_human_decision(
+            &SpawnConfirmationResponse {
+                provider: "claude".into(),
+                permission_mode: Some("plan".into()),
+                ..Default::default()
+            },
+            &proof,
+        );
+        assert_eq!(picked.permission_mode, "plan");
+        // The same CLI keeps what was asked.
+        let mut same = asked;
+        same.apply_human_decision(&SpawnConfirmationResponse::default(), &proof);
+        assert_eq!(same.permission_mode, "bypassPermissions");
     }
 
     #[test]

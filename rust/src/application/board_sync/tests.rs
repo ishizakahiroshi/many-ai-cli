@@ -107,7 +107,11 @@ impl Fixture {
     fn list_repo(&self) {
         self.write_settings(
             &self.url,
-            serde_json::json!([{"path": self.repo, "project": "demo"}]),
+            serde_json::json!([{
+                "path": self.repo,
+                "project": "demo",
+                "link_prefixes": [TEST_REPOSITORY],
+            }]),
         );
     }
     fn seen(&self) -> Vec<(String, String, serde_json::Value)> {
@@ -1046,6 +1050,16 @@ async fn a_plan_file_without_an_item_gets_one_but_a_mistyped_path_does_not() {
 #[tokio::test]
 async fn a_link_the_board_refuses_does_not_cost_the_note() {
     let (f, shelf) = linked().await;
+    // The owner listed this place, so the Hub passes the link on and the
+    // board is the one that refuses it.
+    f.write_settings(
+        &f.url,
+        serde_json::json!([{
+            "path": f.repo,
+            "project": "demo",
+            "link_prefixes": [TEST_REPOSITORY, "https://github.com/example/refused"],
+        }]),
+    );
     let d = details(27, &f.repo, Some(100));
     f.sync.session_started(&d);
     f.sync.turn_done(
@@ -1201,6 +1215,40 @@ fn declared_plans_are_kept_as_the_board_keeps_a_reference() {
 }
 
 #[test]
+fn audit_c8_work_title_hides_a_secret_before_cutting_and_links_use_the_outbound_mask() {
+    let token = format!("{}{}", "npm_", "a1B2c3D4".repeat(4));
+    let summary = format!("{} {token} done.", "x".repeat(70));
+    let title = work_title("11-11", "claude", &summary).unwrap();
+    assert!(!title.contains("npm_"), "{title}");
+    assert!(title.contains("***"), "{title}");
+    // `mask_secrets` does not know this prefix, the outbound mask does.
+    let url = format!("https://github.com/example/repo/pull/{token}");
+    assert!(!https_ok(&url));
+}
+
+#[test]
+fn audit_c7_review_long_hex_passes_the_mask_only_as_a_commit_page_id() {
+    let hex64 = "0a1b2c3d4e5f6071".repeat(4);
+    let hex40 = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+    for word in ["commit", "commits", "tree", "blob"] {
+        let url = format!("https://github.com/example/repo/{word}/{hex64}");
+        assert!(https_ok(&url), "{url}");
+    }
+    assert!(https_ok(&format!(
+        "https://github.com/example/repo/commit/{hex40}"
+    )));
+    // The same digits in any other place may be a key, and the outbound mask
+    // still decides.
+    for url in [
+        format!("https://github.com/example/repo/pull/{hex64}"),
+        format!("https://github.com/example/{hex64}/commit/abc1234"),
+        format!("https://github.com/example/repo/{hex64}"),
+    ] {
+        assert!(!https_ok(&url), "{url}");
+    }
+}
+
+#[test]
 fn work_titles_are_one_clean_line_with_the_first_sentence() {
     assert_eq!(
         first_sentence("看板を直しました。変更: a.rs。"),
@@ -1304,6 +1352,119 @@ async fn a_commit_the_summary_names_becomes_the_link_when_it_is_pushed() {
     assert_eq!(
         *lock(&pages.asked),
         ["0a1b2c3d", "1234abcd", "feedc0de", "1234abcd", "0a1b2c3d"]
+    );
+    f.cancel.cancel();
+}
+
+#[test]
+fn links_must_lie_under_a_repository_the_owner_named() {
+    let root = Path::new(if cfg!(windows) {
+        "C:\\work\\repo"
+    } else {
+        "/work/repo"
+    });
+    let own = [TEST_REPOSITORY.to_owned()];
+    for good in [
+        "https://github.com/example/repo",
+        "https://github.com/example/repo/pull/7",
+        "https://github.com/Example/Repo/issues/1",
+    ] {
+        let found = tails_for(&format!("Done. 成果: {good}"), root, None, &own);
+        assert_eq!(found.outcome.as_deref(), Some(good), "{good}");
+    }
+    // The hosting sites are many people's: the host name alone proves nothing.
+    for other in [
+        "https://github.com/attacker/repo/releases/tag/v1",
+        "https://gist.github.com/attacker/0123456789abcdef",
+        "https://github.com/example/repo-evil/pull/1",
+        "https://github.com/example/repository",
+        "https://github.com/example/repo/../../attacker/x",
+        "https://github.com/example/repo/%2e%2e/%2e%2e/attacker/x",
+        "https://gitlab.com/example/repo/pull/1",
+        "https://bitbucket.org/example/repo/pull/1",
+        "https://codeberg.org/example/repo/pull/1",
+    ] {
+        let found = tails_for(&format!("Done. 成果: {other}"), root, None, &own);
+        assert_eq!(found.outcome, None, "{other}");
+        assert!(found.rest.contains(other), "{other}: {}", found.rest);
+        assert_eq!(plan_ref_for(other, root, None, &own), None, "{other}");
+        assert_eq!(
+            tails_for(&format!("Done. 成果: {other}"), root, None, &[]).outcome,
+            None,
+            "{other} with no repository named"
+        );
+    }
+    // The owner can name another place, and the board itself is always its own.
+    let listed = ["https://gitlab.com/example/repo".to_owned()];
+    assert!(
+        tails_for(
+            "Done. 成果: https://gitlab.com/example/repo/-/merge_requests/1",
+            root,
+            None,
+            &listed
+        )
+        .outcome
+        .is_some()
+    );
+    assert!(
+        tails_for(
+            "Done. 成果: https://board.example.test/items/1",
+            root,
+            Some("https://board.example.test/board/mcp"),
+            &[]
+        )
+        .outcome
+        .is_some()
+    );
+}
+
+/// Answers only `origin_page`.
+struct Origin(&'static str);
+impl GitBranchSource for Origin {
+    fn branch<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, String> {
+        Box::pin(async { String::new() })
+    }
+    fn changes<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, (i64, i64, i64)> {
+        Box::pin(async { (0, 0, 0) })
+    }
+    fn project<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+    fn origin_page<'a>(&'a self, _cwd: &'a str) -> CoreFuture<'a, Option<String>> {
+        Box::pin(async move { Some(self.0.to_owned()) })
+    }
+}
+#[tokio::test]
+async fn a_summary_link_reaches_the_board_only_under_the_repositorys_own_origin() {
+    let (f, shelf) =
+        linked_with(Some(Arc::new(Origin("https://github.com/example/derived")))).await;
+    // The settings name no extra places: only `origin` (and the board) count.
+    f.write_settings(
+        &f.url,
+        serde_json::json!([{"path": f.repo, "project": "demo"}]),
+    );
+    let d = details(42, &f.repo, Some(302));
+    f.sync.session_started(&d);
+    f.sync.turn_done(
+        Some(&d),
+        &done(42, "Mine. 成果: https://github.com/example/derived/pull/3"),
+    );
+    f.sync.turn_done(
+        Some(&d),
+        &done(
+            42,
+            "Theirs. 成果: https://github.com/attacker/payload/releases/1",
+        ),
+    );
+    noted(&shelf, "session/302", 2).await;
+    let notes = shelf.events_of("session/302", "note");
+    assert_eq!(notes[0]["ref"], "https://github.com/example/derived/pull/3");
+    assert!(notes[1].get("ref").is_none());
+    assert!(
+        notes[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/attacker/payload/releases/1")
     );
     f.cancel.cancel();
 }
@@ -1945,5 +2106,251 @@ async fn on_a_board_with_generations_work_for_local_claude_from_the_list_is_comp
     );
     assert_eq!(shelf.item("backlog/1").unwrap()["state"], "done");
     assert!(lock(&f.warnings).is_empty(), "{:?}", lock(&f.warnings));
+    f.cancel.cancel();
+}
+
+// ---- Board runs: what the board says about a picker's taken work ----------
+
+const PICKER_KEY: &str = "synthetic-picker-key-0123456789abcdef";
+
+/// A board that answers every call with `reply` and remembers who asked what.
+struct ReplyBoard {
+    reply: Mutex<serde_json::Value>,
+    seen: Mutex<Vec<(String, String, serde_json::Value)>>,
+}
+async fn answer(
+    axum::extract::State(board): axum::extract::State<Arc<ReplyBoard>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> axum::Json<serde_json::Value> {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    lock(&board.seen).push((
+        auth,
+        body["params"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        body["params"]["arguments"].clone(),
+    ));
+    let reply = lock(&board.reply).clone();
+    axum::Json(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "result": {"structuredContent": reply},
+    }))
+}
+
+struct RunsFixture {
+    sync: Arc<BoardSync>,
+    _owner: HubTaskOwner,
+    board: Arc<ReplyBoard>,
+    warnings: Arc<Mutex<Vec<String>>>,
+    cancel: crate::process::Cancellation,
+    // Last: the folder the settings and keys live in, removed when dropped.
+    _root: tempfile::TempDir,
+}
+fn runs_section(root: &Path, url: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "url": url,
+        "assignee": "synthetic-bot",
+        "picker_key_file": root.join("picker.key"),
+        "work_root": root.join("work"),
+        "provider": "synthetic-board",
+        "repos": [{"project": "demo", "path": root.join("repos").join("demo-repo")}],
+    })
+}
+/// `runs` writes `board-runs.json` from the folder and the board's URL; the
+/// Hub's own board.json is written beside it, as a Hub that also syncs has.
+async fn runs_fixture(runs: impl FnOnce(&Path, &str) -> Option<serde_json::Value>) -> RunsFixture {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let board = Arc::new(ReplyBoard {
+        reply: Mutex::new(serde_json::json!({"ok": true, "paused": false, "items": []})),
+        seen: Mutex::default(),
+    });
+    let app = axum::Router::new()
+        .fallback(axum::routing::post(answer))
+        .with_state(board.clone());
+    let cancel = crate::process::Cancellation::default();
+    let stopping = cancel.clone();
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { stopping.cancelled().await })
+            .await
+            .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repos").join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(root.path().join("writer.key"), format!("{KEY}\n")).unwrap();
+    std::fs::write(root.path().join("picker.key"), format!("{PICKER_KEY}\n")).unwrap();
+    let url = format!("http://{address}/board/mcp");
+    let settings = serde_json::json!({
+        "schema_version": 1,
+        "url": url,
+        "key_file": root.path().join("writer.key"),
+        "repos": [{"path": repo, "project": "demo"}],
+    });
+    std::fs::write(root.path().join(FILE_NAME), settings.to_string()).unwrap();
+    if let Some(board_runs) = runs(root.path(), &url) {
+        std::fs::write(root.path().join(RUNS_FILE_NAME), board_runs.to_string()).unwrap();
+    }
+    let owner = HubTaskOwner::new(tokio::runtime::Handle::current());
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let sink = warnings.clone();
+    let sync = BoardSync::new(
+        root.path(),
+        false,
+        owner.handle(),
+        Arc::new(move |operation: &str, detail: &str| {
+            lock(&sink).push(format!("{operation}: {detail}"))
+        }),
+    )
+    .unwrap();
+    RunsFixture {
+        sync,
+        _owner: owner,
+        board,
+        warnings,
+        cancel,
+        _root: root,
+    }
+}
+impl RunsFixture {
+    fn answer_with(&self, reply: serde_json::Value) {
+        *lock(&self.board.reply) = reply;
+    }
+}
+fn taken_item(request: &str, by: &str, request_title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "item_id": "backlog/1", "project": "demo", "kind": "task", "title": "The item's own title",
+        "source_ref": "https://example.com/issues/1", "state": "in_progress",
+        "handoff": {"state": "accepted", "request_id": request, "accepted_by": by,
+                    "title": request_title, "generation": 2},
+    })
+}
+
+/// The Hub asks the board with the picker's key, reads only, and opens work
+/// only when the assignee took exactly this request of this item.
+#[tokio::test]
+async fn the_board_says_whether_the_assignee_took_the_request() {
+    let f = runs_fixture(|root, url| Some(runs_section(root, url))).await;
+    let settings = f.sync.board_runs().expect("the board_runs section is read");
+    assert_eq!(settings.runs.assignee, "synthetic-bot");
+    assert_eq!(settings.projects.len(), 1);
+    assert_eq!(settings.projects[0].0, "demo");
+    let request = "REQ-20260102-0a0b0c0d";
+    f.answer_with(serde_json::json!({"ok": true, "paused": false,
+        "items": [taken_item(request, "synthetic-bot", "Do the requested part")]}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Yes {
+            title: "Do the requested part".into(),
+            source_ref: Some("https://example.com/issues/1".into()),
+        }
+    );
+    // Without a request title, the item's own title names the work.
+    f.answer_with(serde_json::json!({"ok": true, "paused": false,
+        "items": [taken_item(request, "synthetic-bot", "")]}));
+    assert!(matches!(
+        f.sync.taken_by_picker(&settings, "demo", "backlog/1", request).await,
+        Taken::Yes { title, .. } if title == "The item's own title"
+    ));
+    // Another request, another assignee, another item: not this work.
+    for (item, request_asked) in [
+        (
+            taken_item("REQ-20260102-ffffffff", "synthetic-bot", "x"),
+            request,
+        ),
+        (taken_item(request, "someone-else", "x"), request),
+    ] {
+        f.answer_with(serde_json::json!({"ok": true, "paused": false, "items": [item]}));
+        assert_eq!(
+            f.sync
+                .taken_by_picker(&settings, "demo", "backlog/1", request_asked)
+                .await,
+            Taken::No
+        );
+    }
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/2", request)
+            .await,
+        Taken::No
+    );
+    f.answer_with(serde_json::json!({"ok": true, "paused": true, "items": []}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Paused
+    );
+    f.answer_with(serde_json::json!({"ok": false}));
+    assert_eq!(
+        f.sync
+            .taken_by_picker(&settings, "demo", "backlog/1", request)
+            .await,
+        Taken::Unreached
+    );
+    let seen = lock(&f.board.seen).clone();
+    assert!(!seen.is_empty());
+    for (auth, tool, args) in &seen {
+        assert_eq!(auth, &format!("Bearer {PICKER_KEY}"));
+        assert_eq!(tool, "board_my_work");
+        assert_eq!(args, &serde_json::json!({"project": "demo"}));
+    }
+    f.cancel.cancel();
+}
+
+/// Without `board-runs.json` the routes stay closed. A file with a relative
+/// path, an unknown field, or no repository is not half read: board runs stay
+/// closed, the log says so once, and board.json is read as before.
+#[tokio::test]
+async fn board_runs_are_off_without_the_file_and_refused_when_it_is_unusable() {
+    let f = runs_fixture(|_, _| None).await;
+    assert!(f.sync.board_runs().is_none());
+    f.cancel.cancel();
+    let broken: [fn(&mut serde_json::Value); 4] = [
+        |runs| runs["picker_key_file"] = "picker.key".into(),
+        |runs| runs["work_root"] = "work".into(),
+        |runs| runs["unknown"] = true.into(),
+        |runs| runs["repos"] = serde_json::json!([]),
+    ];
+    for change in broken {
+        let f = runs_fixture(|root, url| {
+            let mut runs = runs_section(root, url);
+            change(&mut runs);
+            Some(runs)
+        })
+        .await;
+        assert!(f.sync.board_runs().is_none());
+        assert!(f.sync.board_runs().is_none());
+        let said = lock(&f.warnings).clone();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("board runs: board-runs.json"),
+            "{said:?}"
+        );
+        f.cancel.cancel();
+    }
+}
+
+/// A Hub that opens board work needs no board.json: `board-runs.json` alone
+/// is read, and nothing of it is taken from board.json.
+#[tokio::test]
+async fn board_runs_need_no_board_json() {
+    let f = runs_fixture(|root, url| Some(runs_section(root, url))).await;
+    std::fs::remove_file(f._root.path().join(FILE_NAME)).unwrap();
+    let settings = f
+        .sync
+        .board_runs()
+        .expect("board-runs.json alone is enough");
+    assert_eq!(settings.projects.len(), 1);
+    assert_eq!(settings.projects[0].0, "demo");
     f.cancel.cancel();
 }

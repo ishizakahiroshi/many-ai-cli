@@ -87,14 +87,14 @@ fn describe_exit(outcome: &io::Result<crate::process::ProcessOutput>) -> String 
 /// Dropping every clone of the client stops the process.
 pub fn spawn_process(spec: AcpProcessSpec) -> io::Result<(AcpClient, AcpEvents)> {
     // A person must answer permission requests: a launch whose arguments
-    // contain a flag of the shared list (also inside a single `cmd.exe /c`
+    // carry a flag of the shared list (also inside a single `cmd.exe /c`
     // string a shim was wrapped into) is refused.
-    if spec.args.iter().any(|arg| {
-        let arg = arg.to_string_lossy();
-        crate::profile::declared::AUTO_APPROVE_ARGS
-            .iter()
-            .any(|refused| arg.contains(refused))
-    }) {
+    let args: Vec<String> = spec
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    if crate::profile::declared::auto_approve_in_command_line(&args).is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "an argument that approves tool calls automatically is not allowed",

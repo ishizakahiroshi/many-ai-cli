@@ -9,6 +9,8 @@ import { bindUrlLinksIn, linkifyUrlsInElement, markSelfHandledLink } from './url
 import { refitActiveTerminalAfterLayout } from './terminal.js';
 import { markTabLazyLoaded, refreshLazyTabClasses } from './settings.js';
 import { openLightbox, terminalWrapper } from './attachments.js';
+import { markdownSanitizeConfig } from './markdown-sanitize.js';
+import { markHostOnly } from './host-actions.js';
 
 // ─── セッション ID の動的解決 ────────────────────────────────────────────
 // Files/Git タブは bind 時に sessionId をクロージャへ固定する。元の CLI セッションが
@@ -1502,7 +1504,8 @@ export const FilesTreeView = (function () {
     reloadBtn.title = t('files_tree_reload_tooltip') || 'Reload';
     reloadBtn.textContent = '↻';
 
-    const openFolderBtn = document.createElement('button');
+    // OS のフォルダで開くのは Hub の PC のデスクトップなので、離れた画面では出さない（host-actions.ts）。
+    const openFolderBtn = markHostOnly(document.createElement('button'));
     openFolderBtn.className = 'ui-button ui-button--quiet ui-button--compact files-tree-toolbar-btn';
     openFolderBtn.title = t('files_tree_open_folder_tooltip') || 'Open folder in OS';
     openFolderBtn.textContent = '⛶';
@@ -2406,24 +2409,8 @@ export const FilesPreview = (function () {
     if (typeof DOMPurify === 'undefined' || DOMPurify.isSupported === false) {
       return `<pre class="files-preview-plain">${escapeHtml(content)}</pre>`;
     }
-    const sanitizeConfig: any = {
-      // data-* は既定で全部通るので止め、要るものだけ明示で通す。文書が data-files-* や
-      // 処理済みの印に見える属性を書いても、画面の部品の動きを変えられないようにする。
-      ALLOW_DATA_ATTR: false,
-      ADD_ATTR: ['target', MD_SELF_LINK_ATTR],
-      // map / area / usemap: 画像の上に、bindUrlLinksIn の外で押せる行き先を置けるので通さない。
-      // label / output / for: 同じ文書にある Hub の部品（id で名指し）へクリックを送れるので通さない（監査 U9-S2）。
-      FORBID_TAGS: ['form', 'button', 'input', 'select', 'option', 'textarea', 'fieldset', 'style', 'link', 'base', 'map', 'area', 'label', 'output'],
-      FORBID_ATTR: ['action', 'method', 'form', 'formaction', 'formmethod', 'formenctype', 'formtarget', 'style', 'usemap', 'for'],
-    };
-    if (remote) {
-      // Markdown の中に直接書かれた HTML（<a href="/…"> <img src="/…"> <video src> など）も同じ扱いにする。
-      // URL を持つ属性は http(s) だけ通し、相対・絶対パス・file: などは属性ごと外す（<img src="data:…"> は別枠で通る）。
-      sanitizeConfig.ALLOWED_URI_REGEXP = /^(?:https?:)/i;
-      sanitizeConfig.ADD_ATTR = ['target']; // 自前のリンクは作らない（MD_SELF_LINK_ATTR も通さない）
-      sanitizeConfig.FORBID_TAGS = sanitizeConfig.FORBID_TAGS.concat(['video', 'audio', 'source', 'track', 'picture', 'iframe', 'frame', 'frameset', 'object', 'embed', 'svg', 'math']);
-      sanitizeConfig.FORBID_ATTR = sanitizeConfig.FORBID_ATTR.concat(['srcset', 'poster', 'ping', 'background', 'xlink:href']);
-    }
+    // 通す・止めるタグと属性の表は markdown-sanitize.ts（id と name も止める。監査 C37）。
+    const sanitizeConfig = markdownSanitizeConfig(remote, MD_SELF_LINK_ATTR);
     return DOMPurify.sanitize(html, sanitizeConfig);
   }
 
@@ -2588,13 +2575,14 @@ export const FilesPreview = (function () {
     toolbar.appendChild(spacer);
 
     // ツールバーボタン群（ファイル選択後に有効化）
-    const openExternalBtn = document.createElement('button');
+    // 既定のアプリ・フォルダで開くのは Hub の PC のデスクトップなので、離れた画面では出さない（host-actions.ts）。
+    const openExternalBtn = markHostOnly(document.createElement('button'));
     openExternalBtn.className = 'ui-button ui-button--quiet ui-button--compact files-preview-toolbar-btn';
     openExternalBtn.title = t('link_open_default') || 'Open with default app';
     openExternalBtn.textContent = '🚀';
     openExternalBtn.disabled = true;
 
-    const openFolderBtn = document.createElement('button');
+    const openFolderBtn = markHostOnly(document.createElement('button'));
     openFolderBtn.className = 'ui-button ui-button--quiet ui-button--compact files-preview-toolbar-btn';
     openFolderBtn.title = t('files_preview_open_folder_tooltip') || 'Open folder';
     openFolderBtn.textContent = '📁';

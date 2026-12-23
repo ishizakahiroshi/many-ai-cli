@@ -116,9 +116,12 @@ IF YOU ARE AN AI AGENT ASKED TO ADD A NEW CLI
   (the user answers those in the dashboard session); keep retrying with different flags if
   `provider test` fails - show the user the output and ask.
 
-  No approval from the user is awaited when you run this command. With a Hub running, the
-  dashboard shows \"<name> was added (command: ...)\" with an Undo, so the user keeps control
-  without an extra step. Tell the user what you added and the command line that will run.
+  With a Hub running, this command waits up to 120 seconds for the user to approve the change on
+  the dashboard, which shows the id, the command, its arguments and environment variables. Tell
+  the user what you are adding and the command line that will run, and that the approval is
+  waiting on the dashboard. A denial, or no answer in time, changes nothing: do not run the
+  command again on your own. After the approval, the other open dashboards show
+  \"<name> was added (command: ...)\" with an Undo.
 
 AFTER ADDING
   Run `many-ai-cli provider test <id>`: it runs the headless mode once with a small prompt, prints
@@ -147,9 +150,11 @@ pub const REMOVE: &str = "\
 many-ai-cli provider remove <id>
 
 Removes an AI CLI that was registered with `provider add` or the dashboard. Built-in CLIs and
-those defined in config.yaml (legacy) are refused with a message. There is no confirmation
-prompt. With a Hub running the removal goes through it (backup, reload, dashboards updated);
-a backup of the removed definition is kept either way:
+those defined in config.yaml (legacy) are refused with a message. With a Hub running the
+removal goes through it and waits up to 120 seconds for your approval on the dashboard (a
+denial, or no answer in time, removes nothing; after the approval: backup, reload, dashboards
+updated). With no Hub running it removes the definition directly. A backup of the removed
+definition is kept either way:
   many-ai-cli provider backup list <id>
 ";
 

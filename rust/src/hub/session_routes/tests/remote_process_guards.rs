@@ -247,6 +247,36 @@ async fn remote_download_guards_launch_nothing_and_connected_shell_uses_owned_fa
 }
 
 #[tokio::test]
+async fn an_asset_ticket_that_passes_the_hub_guard_still_cannot_start_a_remote_download() {
+    let remote = RemoteFixture::new().await;
+    let config = crate::config::Config {
+        token: "synthetic-token".into(),
+        ..Default::default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = crate::hub::auth::asset_ticket(&config.token, now);
+    let mut request = download(remote.shell, "fixture-host", "/synthetic.txt");
+    request.query = format!("{}&ticket={ticket}", request.query);
+    // The Hub's own guard lets a GET with a valid ticket through...
+    assert!(crate::hub::auth::token_or_trusted(&request, &config));
+    // ...so the files service has to refuse it before ssh starts.
+    let response = remote.send(request).await;
+    assert_eq!(response.status, 403);
+    assert_eq!(remote.invocation_count(), 0);
+    // The Bearer header the dashboard sends is what starts a download.
+    let mut request = download(remote.shell, "fixture-host", "/synthetic.txt");
+    request
+        .headers
+        .push(("Authorization".into(), format!("Bearer {}", config.token)));
+    assert!(crate::hub::auth::token_or_trusted(&request, &config));
+    assert_eq!(remote.send(request).await.status, 200);
+    assert_eq!(remote.invocation_count(), 1);
+}
+
+#[tokio::test]
 async fn remote_upload_guards_launch_nothing_and_failed_fake_protocol_never_saves_attachment() {
     let remote = RemoteFixture::new().await;
     let before = remote.local_state();

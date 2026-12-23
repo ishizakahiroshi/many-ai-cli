@@ -3,6 +3,7 @@ import { beginSessionStartup, dropSessionStartup, noteSessionStartupOutcome } fr
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { apiFetch, escapeHtml, showToast, token } from './util.js';
+import { hostActionsAvailable } from './host-actions.js';
 import type { BoardHandoffRef } from './board-handoffs-model.js';
 import { CWD_HISTORY_MAX, STORAGE_CWD_HISTORY_KEY, STORAGE_CWD_FAVORITES_KEY, STORAGE_SPAWN_KEY, flushUserPrefsPut, setUserPref } from './user-prefs.js';
 import { sessions } from './state.js';
@@ -10,7 +11,9 @@ import { activateSession, providerIconHtml } from './session-list.js';
 import { appConfirm, appConfirmOllamaEncoding } from './settings.js';
 import { browserUseHint, loadSubscriptions, onSubscriptionsChanged, selectableProfiles } from './subscriptions.js';
 import { hasProviderCapability, loadProviderSummaries } from './provider-store.js';
-import { onProviderDeclarationsChanged, permissionLabelText, providerIsAcp, providerIsBuiltin, providerModelChoice, providerPermissionChoices } from './provider-declarations.js';
+import { acpProviderIds, onProviderDeclarationsChanged, permissionLabelText, providerIsAcp, providerIsBuiltin, providerLongLabel, providerModelChoice, providerPermissionChoices } from './provider-declarations.js';
+import { SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR, spawnProviderEntries, spawnProviderListHtml, type SpawnProviderEntry } from './spawn-provider-entries.js';
+import { openAgentSessions } from './agent-session.js';
 import { customSpawnFields, subscriptionForSpawnBody } from './spawn-custom-fields.js';
 import { commandMissingIds, isAiLaunchProvider, spawnLaunchBlockReason } from './cli-availability.js';
 import { reconcileSpawnProviderOptions } from './spawn-provider-options.js';
@@ -29,6 +32,7 @@ import {
   loadSpawnModelGroups,
 } from './spawn-model-groups.js';
 import { PROVIDERS_UPDATED_EVENT } from './providers-updated.js';
+import { uiButtonClass, uiIconHtml } from './ui-components.js';
 import { PROVIDER_ORDER_CHANGED_EVENT, clearProviderOrder, saveProviderOrder, sortByProviderOrder } from './provider-order.js';
 import {
   LAUNCH_CHOICE_ASK,
@@ -45,14 +49,15 @@ import {
   remoteAttachLaunchDetails,
 } from './remote-attach-profiles.js';
 import {
-  LAUNCH_PRESETS_CHANGED_EVENT,
   LAUNCH_PRESETS_KEY,
   cwdBasename,
   launchPresetSubtitle,
   makeLaunchPresetId,
   parseLaunchPresets,
   removeLaunchPreset,
+  sameLaunchSettings,
   serializeLaunchPresets,
+  suggestLaunchPresetName,
   upsertLaunchPreset,
   type LaunchPreset,
 } from './spawn-prompt-memory.js';
@@ -82,7 +87,7 @@ export function openSpawnPanelIfClosed(): void {
   _openSpawnPanelIfClosedImpl?.();
 }
 
-// C3（plan_memo-panel.md）: メモの「ここから起動」用。cwd と最初の指示をプリセットして
+// C3（plan_memo-panel.md）: メモの「ここから起動」用。cwd と最初の指示をプリセットして doxguard: allow panel
 // 新規セッションパネルを開く。メモは特定の provider を持たないので provider は変えない。
 // boardHandoff: 看板の持ち主が任せた仕事（board-handoffs.ts）。付けて開いた起動だけ、その仕事として始まる。
 type SpawnPanelPreset = { cwd: string; prompt: string; boardHandoff?: BoardHandoffRef };
@@ -96,30 +101,13 @@ export function openSpawnPanelWith(opts: SpawnPanelPreset): void {
   _openSpawnPanelWithImpl?.(opts);
 }
 
-// A4: 名前付き起動プリセットの 1 タップ起動。循環 import や TDZ を避けるため late-bound。
-let _launchSpawnPresetImpl: ((preset: LaunchPreset) => Promise<boolean>) | null = null;
-
-export function readSavedLaunchPresets(): LaunchPreset[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_SPAWN_KEY) || '{}');
-    return parseLaunchPresets(raw && typeof raw === 'object' ? raw[LAUNCH_PRESETS_KEY] : null);
-  } catch (_) {
-    return [];
-  }
-}
-
-export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> {
-  if (!_launchSpawnPresetImpl) return false;
-  return _launchSpawnPresetImpl(preset);
-}
-
-// ---- 新規セッション spawn panel ----
+// ---- 新規セッション spawn panel ---- doxguard: allow panel
 (function () {
   // node:test が純関数だけ import するとき document は無い。配線を走らせない。
   if (typeof document === 'undefined') return;
   const newSessionBtn   = document.getElementById('new-session-btn');
   const orchestrationBtn = document.getElementById('orchestration-btn');
-  const newSessionPanel = document.getElementById('new-session-panel');
+  const newSessionPanel = document.getElementById('new-session-panel'); // doxguard: allow panel
   const spawnCwdInput   = document.getElementById('spawn-cwd');
   const spawnCwdBrowse  = document.getElementById('spawn-cwd-browse');
   const cwdDropdown     = document.getElementById('spawn-cwd-dropdown');
@@ -134,14 +122,10 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   const spawnProviderNoteHelp = document.getElementById('spawn-provider-note-help');
   const spawnCliMissingNote = document.getElementById('spawn-cli-missing-note');
   const spawnBoardHandoffNote = document.getElementById('spawn-board-handoff-note');
-  const spawnPresetSelect = document.getElementById('spawn-preset-select') as HTMLSelectElement | null;
-  const spawnPresetLaunchBtn = document.getElementById('spawn-preset-launch-btn') as HTMLButtonElement | null;
-  const spawnPresetSaveBtn = document.getElementById('spawn-preset-save-btn') as HTMLButtonElement | null;
-  const spawnPresetDeleteBtn = document.getElementById('spawn-preset-delete-btn') as HTMLButtonElement | null;
-  const spawnPresetSaveRow = document.getElementById('spawn-preset-save-row') as HTMLElement | null;
-  const spawnPresetNameInput = document.getElementById('spawn-preset-name-input') as HTMLInputElement | null;
-  const spawnPresetSaveConfirm = document.getElementById('spawn-preset-save-confirm') as HTMLButtonElement | null;
-  const spawnPresetSaveCancel = document.getElementById('spawn-preset-save-cancel') as HTMLButtonElement | null;
+  const spawnSavedSaveBtn = document.getElementById('spawn-saved-save-btn') as HTMLButtonElement | null;
+  const spawnSavedSaveRow = document.getElementById('spawn-saved-save-row') as HTMLElement | null;
+  const spawnSavedNameInput = document.getElementById('spawn-saved-name-input') as HTMLInputElement | null;
+  const spawnSavedSaveConfirm = document.getElementById('spawn-saved-save-confirm') as HTMLButtonElement | null;
   // 看板で任された仕事として起動する指定。別の入口でフォームを開いたとき・取り消したときは外す
   // （外さないと、関係のない次の起動がその仕事を受けてしまう）。
   let boardHandoff: BoardHandoffRef | null = null;
@@ -172,6 +156,12 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   let promptField: PromptField = EMPTY_PROMPT_FIELD;
   let promptShownFor = '';
   let promptFromCaller = false;
+  // メモなどが最初の指示を入れて開いた画面か。保存した設定を選んでも、その指示は残す。
+  let openedWithPrompt = false;
+  // 欄の最初の指示が、選んだ保存した設定から来たものか。AI だけを選び直したら持ち越さない。
+  let promptFromSaved = false;
+  // 欄に入っている保存した設定の id。欄を変えたら空に戻る。
+  let pickedSavedId = '';
   const spawnModelInput = document.getElementById('spawn-model');
   const spawnModelDatalist = document.getElementById('spawn-model-datalist');
   const spawnModelClearBtn = document.getElementById('spawn-model-clear');
@@ -710,6 +700,7 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   function setSpawnModelValue(value) {
     spawnModelInput.value = value || '';
     syncModelClearButton();
+    dropPickedSavedIfChanged();
   }
 
   function clearIncompatibleModelForProvider(provider) {
@@ -819,9 +810,10 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     });
   }
 
+  // 並び順として保存するのは端末の AI の項目だけ（ACP の項目は並べ替えの対象にしない）。
   function persistCurrentSpawnProviderOrder(): void {
     if (!spawnProviderList) return;
-    const values = Array.from(spawnProviderList.querySelectorAll<HTMLElement>('.spawn-provider-option'))
+    const values = Array.from(spawnProviderList.querySelectorAll<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR))
       .map((item) => item.dataset.value)
       .filter((value): value is string => !!value);
     saveProviderOrder(values);
@@ -833,26 +825,44 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     });
   }
 
-  function getSpawnProviderOptions() {
+  // ドラッグの的になる項目（端末の AI だけ）。ACP の項目や区切りの上では null。
+  function terminalProviderItemAt(target: EventTarget | null): HTMLElement | null {
+    const item = (target as Element | null)?.closest?.<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR) || null;
+    return item && spawnProviderList?.contains(item) ? item : null;
+  }
+
+  // 一覧の項目。保存した設定、端末の AI（<select> の選択肢を並び順どおり）、区切りを挟んで ACP の AI。
+  function getSpawnProviderOptions(): SpawnProviderEntry[] {
     const defaults = Array.from((spawnProviderEl as HTMLSelectElement).options).map((opt) => {
       const label = (opt.textContent || opt.label || opt.value).trim() || opt.value;
       return { value: opt.value, label };
     });
-    return sortByProviderOrder(defaults, (option) => option.value)
-      .map((option, index) => ({ ...option, id: `spawn-provider-option-${index}` }));
+    const agentSessions = acpProviderIds().map((id) => ({ value: id, label: providerLongLabel(id) }));
+    const aiLabel = (id: string) => defaults.find((option) => option.value === id)?.label || id;
+    const saved = currentLaunchPresets().map((preset) => ({
+      value: preset.id,
+      label: preset.name,
+      detail: `${aiLabel(preset.provider)} · ${launchPresetSubtitle(preset)}`,
+    }));
+    return spawnProviderEntries(sortByProviderOrder(defaults, (option) => option.value), agentSessions, saved);
   }
 
   function getSelectedSpawnProviderIndex() {
     const options = getSpawnProviderOptions();
-    const idx = options.findIndex(opt => opt.value === spawnProviderEl.value);
+    const picked = pickedSavedId ? options.findIndex(opt => opt.kind === 'saved' && opt.value === pickedSavedId) : -1;
+    if (picked >= 0) return picked;
+    const idx = options.findIndex(opt => opt.kind === 'terminal' && opt.value === spawnProviderEl.value);
     return idx >= 0 ? idx : 0;
   }
 
   function getSelectedSpawnProviderOption() {
     const options = getSpawnProviderOptions();
-    return options.find(opt => opt.value === spawnProviderEl.value) || options[0] || {
+    // 起動の対象（<select> の値）は端末の AI だけなので、保存した設定と ACP の項目はここで選ばれない。
+    const terminals = options.filter(opt => opt.kind === 'terminal');
+    return terminals.find(opt => opt.value === spawnProviderEl.value) || terminals[0] || {
       value: spawnProviderEl.value,
       label: spawnProviderEl.value,
+      kind: 'terminal',
       id: 'spawn-provider-option-0',
     };
   }
@@ -863,24 +873,20 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     if (spawnProviderActiveIndex < 0 || spawnProviderActiveIndex >= options.length) {
       spawnProviderActiveIndex = getSelectedSpawnProviderIndex();
     }
-    const selectedValue = spawnProviderEl.value;
-    spawnProviderList.innerHTML = options.map((opt, index) => {
-      const selected = opt.value === selectedValue;
-      const active = spawnProviderOpen && index === spawnProviderActiveIndex;
-      const missing = commandMissingProviderIds.has(opt.value) && isAiLaunchProvider(opt.value);
-      const missingBadge = missing
-        ? `<span class="spawn-provider-option-missing">${escapeHtml(t('spawn_cli_missing_badge'))}</span>`
-        : '';
-      return (
-        `<li id="${opt.id}" class="spawn-provider-option${selected ? ' is-selected' : ''}${active ? ' is-active' : ''}${missing ? ' is-missing' : ''}" ` +
-        `role="option" aria-selected="${selected ? 'true' : 'false'}" data-value="${escapeHtml(opt.value)}" draggable="true" tabindex="-1">` +
-        `<span class="spawn-provider-option-icon" aria-hidden="true">${providerIconHtml(opt.value, 14)}</span>` +
-        `<span class="spawn-provider-option-label">${escapeHtml(opt.label)}</span>` +
-        missingBadge +
-        `<span class="spawn-provider-option-check" aria-hidden="true">${selected ? '✓' : ''}</span>` +
-        `</li>`
-      );
-    }).join('');
+    spawnProviderList.innerHTML = spawnProviderListHtml(options, {
+      selectedValue: spawnProviderEl.value,
+      selectedSaved: pickedSavedId,
+      remove: {
+        className: uiButtonClass('quiet', 'compact', { icon: true }),
+        iconHtml: uiIconHtml('close'),
+        label: (name) => t('spawn_saved_remove_label', { name }),
+      },
+      activeIndex: spawnProviderOpen ? spawnProviderActiveIndex : -1,
+      missing: (value) => commandMissingProviderIds.has(value) && isAiLaunchProvider(value),
+      iconHtml: (value) => providerIconHtml(value, 14),
+      escapeHtml,
+      t: (key) => t(key),
+    });
     const activeOption = options[spawnProviderActiveIndex];
     if (spawnProviderOpen && activeOption && spawnProviderTrigger) {
       spawnProviderTrigger.setAttribute('aria-activedescendant', activeOption.id);
@@ -892,8 +898,15 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
 
   function updateSpawnProviderIcon() {
     const selected = getSelectedSpawnProviderOption();
-    if (spawnProviderTriggerLabel) spawnProviderTriggerLabel.textContent = selected.label;
-    if (spawnProviderTriggerIcon) spawnProviderTriggerIcon.innerHTML = providerIconHtml(selected.value, 14);
+    const saved = pickedSavedId ? currentLaunchPresets().find((preset) => preset.id === pickedSavedId) : undefined;
+    if (spawnProviderTriggerLabel) spawnProviderTriggerLabel.textContent = saved ? `${saved.name} (${selected.label})` : selected.label;
+    if (spawnProviderTriggerIcon) {
+      spawnProviderTriggerIcon.classList.toggle('spawn-saved-star', !!saved);
+      if (saved) spawnProviderTriggerIcon.textContent = '★';
+      else spawnProviderTriggerIcon.innerHTML = providerIconHtml(selected.value, 14);
+    }
+    // 保存した物がそのまま入っている間は、保存し直す物が無い。
+    if (spawnSavedSaveBtn) spawnSavedSaveBtn.hidden = !!saved;
     renderSpawnProviderOptions();
   }
 
@@ -1063,6 +1076,7 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     const GAP = 2;      // トリガーとの隙間
     const MARGIN = 8;   // 画面端に貼り付かせない余白
     const MIN_HEIGHT = 120; // これ未満しか置けない側は「下に入らない」と見なす
+    const SAVED_LIST_WIDTH = 280;
     if (!spawnProviderListContentHeight) measureSpawnProviderListContent();
     const content = spawnProviderListContentHeight;
     const rect = spawnProviderTrigger.getBoundingClientRect();
@@ -1071,7 +1085,10 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     const openUp = below < Math.min(content, MIN_HEIGHT) && above > below;
     const space = Math.max(0, openUp ? above : below);
     spawnProviderList.style.left = `${Math.round(rect.left)}px`;
-    spawnProviderList.style.width = `${Math.round(rect.width)}px`;
+    // 保存した設定は中身も 2 行目に出すので、狭いサイドバーではトリガーより広く開く。
+    const room = window.innerWidth - rect.left - MARGIN;
+    const wanted = spawnProviderList.querySelector('[data-kind="saved"]') ? Math.min(SAVED_LIST_WIDTH, room) : 0;
+    spawnProviderList.style.width = `${Math.round(Math.max(rect.width, wanted))}px`;
     if (openUp) {
       spawnProviderList.style.top = '';
       spawnProviderList.style.bottom = `${Math.round(window.innerHeight - rect.top + GAP)}px`;
@@ -1150,9 +1167,35 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   }
 
   function selectSpawnProviderValue(value) {
+    pickedSavedId = '';
+    if (promptFromSaved && spawnInitialPrompt) {
+      spawnInitialPrompt.value = '';
+      promptFromCaller = false;
+      promptField = EMPTY_PROMPT_FIELD;
+    }
+    promptFromSaved = false;
     (spawnProviderEl as HTMLSelectElement).value = value;
     spawnProviderEl.dispatchEvent(new Event('change', { bubbles: true }));
     closeSpawnProviderList(true);
+  }
+
+  // 一覧で項目を選んだとき（クリックと Enter の両方）。ACP の AI は端末を起動しない
+  // （many-ai-cli#59）。<select> の値（起動の対象）は変えず、一覧を閉じて「エージェントセッション」の
+  // 画面を、その AI と起動の欄のフォルダを入れた状態で開くだけ。開始は、その画面で人が「開始」を押す。
+  function chooseSpawnProviderEntry(entry: { value?: string; kind?: string }): void {
+    if (!entry.value) return;
+    if (entry.kind === 'saved') {
+      const preset = currentLaunchPresets().find((candidate) => candidate.id === entry.value);
+      closeSpawnProviderList(true);
+      if (preset) applySavedSettings(preset);
+      return;
+    }
+    if (entry.kind === 'agent-session') {
+      closeSpawnProviderList(true);
+      openAgentSessions({ provider: entry.value, cwd: (spawnCwdInput as HTMLInputElement | null)?.value.trim() || '' });
+      return;
+    }
+    selectSpawnProviderValue(entry.value);
   }
 
   function handleSpawnProviderKeydown(e) {
@@ -1163,7 +1206,7 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
         return;
       }
       const opt = getSpawnProviderOptions()[spawnProviderActiveIndex];
-      if (opt) selectSpawnProviderValue(opt.value);
+      if (opt) chooseSpawnProviderEntry(opt);
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -1183,6 +1226,11 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
         e.preventDefault();
         closeSpawnProviderList(true);
       }
+      return;
+    }
+    if (e.key === 'Delete' && spawnProviderOpen) {
+      const opt = getSpawnProviderOptions()[spawnProviderActiveIndex];
+      if (opt?.kind === 'saved') { e.preventDefault(); void removeSavedSettings(opt.value); }
       return;
     }
     if (e.key === 'Tab' && spawnProviderOpen) {
@@ -1205,9 +1253,11 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
         e.preventDefault();
         return;
       }
+      const removeId = (e.target as Element | null)?.closest<HTMLElement>('[data-remove-saved]')?.dataset.removeSaved;
+      if (removeId) { void removeSavedSettings(removeId); return; }
       const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
       if (!item) return;
-      selectSpawnProviderValue(item.dataset.value);
+      chooseSpawnProviderEntry({ value: item.dataset.value, kind: item.dataset.kind });
     });
     spawnProviderList.addEventListener('mousemove', (e) => {
       if (spawnProviderDragSrc) return;
@@ -1219,9 +1269,10 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     });
     spawnProviderList.addEventListener('keydown', handleSpawnProviderKeydown);
 
+    // 並べ替えられるのは端末の AI の項目だけ（ACP の項目は区切りの下に固定）。
     spawnProviderList.addEventListener('dragstart', (e: DragEvent) => {
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
-      if (!item || !spawnProviderList.contains(item)) return;
+      const item = terminalProviderItemAt(e.target);
+      if (!item) return;
       spawnProviderDragSrc = item;
       item.classList.add('dragging');
       if (e.dataTransfer) {
@@ -1244,9 +1295,9 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
       if (!spawnProviderDragSrc) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
+      const item = terminalProviderItemAt(e.target);
       clearSpawnProviderDropMarks();
-      if (!item || item === spawnProviderDragSrc || !spawnProviderList.contains(item)) return;
+      if (!item || item === spawnProviderDragSrc) return;
       const rect = item.getBoundingClientRect();
       const after = e.clientY >= rect.top + rect.height / 2;
       item.classList.add(after ? 'drop-after' : 'drop-before');
@@ -1261,14 +1312,15 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
       if (!spawnProviderDragSrc) return;
       e.preventDefault();
       const source = spawnProviderDragSrc;
-      const item = (e.target as Element | null)?.closest<HTMLElement>('.spawn-provider-option');
+      const item = terminalProviderItemAt(e.target);
       clearSpawnProviderDropMarks();
-      if (item && item !== source && spawnProviderList.contains(item)) {
+      if (item && item !== source) {
         const rect = item.getBoundingClientRect();
         const after = e.clientY >= rect.top + rect.height / 2;
         spawnProviderList.insertBefore(source, after ? item.nextSibling : item);
       } else if (!item) {
-        const items = [...spawnProviderList.querySelectorAll<HTMLElement>('.spawn-provider-option')];
+        // 項目の外（ACP の項目・区切りの上を含む）に落としたら、端末の AI の最後へ。
+        const items = [...spawnProviderList.querySelectorAll<HTMLElement>(SPAWN_PROVIDER_TERMINAL_ITEM_SELECTOR)];
         const last = items[items.length - 1];
         if (last && last !== source) spawnProviderList.insertBefore(source, last.nextSibling);
       }
@@ -1420,6 +1472,12 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   onProviderDeclarationsChanged(() => {
     syncSpawnProviderFields(spawnProviderEl.value);
     populateModelDatalist();
+    // ACP の AI の項目は宣言から作るので、一覧も描き直す（開いていれば高さと位置も測り直す）。
+    updateSpawnProviderIcon();
+    if (spawnProviderOpen) {
+      measureSpawnProviderListContent();
+      positionSpawnProviderList();
+    }
   });
   // custom provider の削除も一覧の突き合わせをやり直す。除去自体は
   // injectCustomProviderOptions 内の freshIds 突き合わせが行う（このリスナーは
@@ -2225,6 +2283,8 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   }
 
   function updateSpawnLaunchButton() {
+    // フォルダを選ぶ道（履歴・参照・手入力）は、どれも最後にここを通る。
+    dropPickedSavedIfChanged();
     if (!spawnLaunchBtn) return;
     const cwd = spawnCwdInput.value.trim();
     const block = spawnLaunchBlockReason({
@@ -2271,6 +2331,7 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
 
   // ボタン押下: パネル表示 + 保存設定を復元 / 未保存時は /api/info から CWD を取得
   async function openSpawnPanelForMode(orchestration: boolean): Promise<void> {
+    resetSavedSettings(false);
     setBoardHandoff(null);
     if (!newSessionPanel.hidden) { newSessionPanel.hidden = true; return; }
     setSpawnOrchestrationMode(orchestration);
@@ -2314,6 +2375,7 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   // 検知した provider と元 shell セッションの cwd をプリセットして新規セッションパネルを開く。
   async function openSpawnFor(provider: string, cwd: string): Promise<void> {
     // shell セッションからの誘導起動は常に通常モード（オーケストレーションではない）。
+    resetSavedSettings(false);
     setBoardHandoff(null);
     setSpawnOrchestrationMode(false);
     loadSpawnSettings();
@@ -2345,9 +2407,10 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
   }
   (window as any).openSpawnFor = openSpawnFor;
 
-  // C3（plan_memo-panel.md）: メモの「ここから起動」の実体。cwd が空（メモが未分類）の
+  // C3（plan_memo-panel.md）: メモの「ここから起動」の実体。cwd が空（メモが未分類）の doxguard: allow panel
   // ときは openSpawnFor と同じく既存の入力値を残し、無ければ /api/info の cwd へ倒す。
   _openSpawnPanelWithImpl = (opts) => {
+    resetSavedSettings(!!opts.prompt);
     setBoardHandoff(opts.boardHandoff || null);
     setSpawnOrchestrationMode(false);
     loadSpawnSettings();
@@ -2379,123 +2442,110 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     }
   };
 
-  spawnCancelBtn.addEventListener('click', () => { newSessionPanel.hidden = true; setSpawnOrchestrationMode(false); setBoardHandoff(null); if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true; });
+  spawnCancelBtn.addEventListener('click', () => { newSessionPanel.hidden = true; setSpawnOrchestrationMode(false); setBoardHandoff(null); setSavedSaveRowOpen(false); });
   spawnLaunchBtn.addEventListener('click', spawnSession);
 
-  // ---- A4: 名前付き起動プリセット ----
+  // ---- A4: 保存した設定（名前付きで覚えた起動の内容） ----
+  // 使うのは一番上の AI の一覧から。選ぶと欄に中身が入るだけで、起動は人が［起動］を押す。
+  // 保存は下の「☆ 設定を保存」から。1 件も無ければ、一覧は保存を入れる前と同じで、設定の切り替えも持たない。
   function currentLaunchPresets(): LaunchPreset[] {
     return parseLaunchPresets(readSpawnDefaults()[LAUNCH_PRESETS_KEY]);
   }
 
-  function renderLaunchPresetBar(selectedId?: string): void {
-    if (!spawnPresetSelect) return;
-    const presets = currentLaunchPresets();
-    const keepId = selectedId !== undefined ? selectedId : spawnPresetSelect.value;
-    spawnPresetSelect.innerHTML = '';
-    const placeholder = document.createElement('option');
-    placeholder.value = '';
-    placeholder.textContent = presets.length > 0
-      ? t('spawn_preset_choose')
-      : t('spawn_preset_empty');
-    spawnPresetSelect.appendChild(placeholder);
-    for (const preset of presets) {
-      const opt = document.createElement('option');
-      opt.value = preset.id;
-      const sub = launchPresetSubtitle(preset);
-      opt.textContent = sub ? `${preset.name} (${sub})` : preset.name;
-      spawnPresetSelect.appendChild(opt);
+  // 画面を開く入口がはじめに呼ぶ。
+  function resetSavedSettings(withPrompt: boolean): void {
+    openedWithPrompt = withPrompt;
+    promptFromSaved = false;
+    if (pickedSavedId) {
+      // 選んだだけで起動しなかったとき。開き直す欄のうち、前回の値へ戻す道が無いのはこの 2 つ。
+      pickedSavedId = '';
+      const labelEl = document.getElementById('spawn-label') as HTMLInputElement | null;
+      if (labelEl) labelEl.value = '';
+      setSpawnModelValue('');
+      clearModelSelectionState();
     }
-    const valid = presets.some((p) => p.id === keepId);
-    spawnPresetSelect.value = valid ? keepId : '';
-    const hasSelection = !!spawnPresetSelect.value;
-    if (spawnPresetLaunchBtn) spawnPresetLaunchBtn.hidden = !hasSelection;
-    if (spawnPresetDeleteBtn) spawnPresetDeleteBtn.hidden = !hasSelection;
+    setSavedSaveRowOpen(false);
   }
 
-  function applyPresetToForm(preset: LaunchPreset): boolean {
-    const providerSelect = spawnProviderEl as HTMLSelectElement;
-    const hasProvider = Array.from(providerSelect.options).some(
-      (opt) => opt.value === preset.provider && !opt.disabled,
-    );
-    if (!hasProvider) {
-      showToast(t('spawn_preset_provider_unavailable', { provider: preset.provider }));
-      return false;
-    }
-    setBoardHandoff(null);
-    setSpawnOrchestrationMode(false);
-    providerSelect.value = preset.provider;
-    syncSpawnProviderFields(preset.provider);
+  // 選んだ後に欄が変わったら、もう「保存した設定」のままではないので、名前の表示を AI に戻す。
+  function dropPickedSavedIfChanged(): void {
+    if (!pickedSavedId || newSessionPanel.hidden) return;
+    const saved = currentLaunchPresets().find((preset) => preset.id === pickedSavedId);
+    const now = collectFormAsPreset('current');
+    if (saved && now && sameLaunchSettings(now, saved, openedWithPrompt)) return;
+    pickedSavedId = '';
     updateSpawnProviderIcon();
+  }
+
+  function applySavedSettings(preset: LaunchPreset): void {
+    const providerSelect = spawnProviderEl as HTMLSelectElement;
+    if (!Array.from(providerSelect.options).some((opt) => opt.value === preset.provider && !opt.disabled)) {
+      showToast(t('spawn_saved_provider_unavailable', { name: preset.name, provider: preset.provider }));
+      return;
+    }
+    const choose = (select: HTMLSelectElement | null, value: string | undefined): void => {
+      if (!select || value === undefined) return;
+      if (Array.from(select.options).some((opt) => opt.value === value && !opt.disabled)) select.value = value;
+    };
+    pickedSavedId = '';
+    if (!openedWithPrompt) {
+      promptFromCaller = false;
+      promptField = EMPTY_PROMPT_FIELD;
+    }
+    // AI を選んだときと同じ道を通し、モデルの候補・契約・承認の欄をその AI の物に組み直してから入れる。
+    // 値はコードから入れるので change は起きず、AI ごとの「前回の値」の記憶は書き換わらない。
+    providerSelect.value = preset.provider;
+    providerSelect.dispatchEvent(new Event('change', { bubbles: true }));
 
     spawnCwdInput.value = preset.cwd;
     const labelEl = document.getElementById('spawn-label') as HTMLInputElement | null;
     if (labelEl) labelEl.value = preset.label || '';
+    clearModelSelectionState();
     setSpawnModelValue(preset.model || '');
-    codexModelSelection = null;
-    claudeModelSelection = null;
-
-    if (spawnSubscriptionSelect && !spawnSubscriptionRow?.hidden) {
-      const subWanted = preset.subscription_profile_id || '';
-      const hasSub = Array.from(spawnSubscriptionSelect.options).some((opt) => opt.value === subWanted);
-      spawnSubscriptionSelect.value = hasSub ? subWanted : '';
-    }
-    if (spawnEffortSelect && !spawnEffortRow?.hidden) {
-      const effortWanted = preset.effort || '';
-      const hasEffort = Array.from(spawnEffortSelect.options).some((opt) => opt.value === effortWanted);
-      spawnEffortSelect.value = hasEffort ? effortWanted : '';
-    }
-    if (spawnPermissionMode && preset.permission_mode) {
-      const hasPerm = Array.from(spawnPermissionMode.options).some((opt) => opt.value === preset.permission_mode);
-      if (hasPerm) spawnPermissionMode.value = preset.permission_mode;
-    }
+    choose(spawnSubscriptionSelect, preset.subscription_profile_id || '');
+    choose(spawnEffortSelect, preset.effort || '');
+    choose(spawnPermissionMode, preset.permission_mode);
     if (spawnOpenCodeFullAllow && spawnOpenCodeOpts && !spawnOpenCodeOpts.hidden) {
       spawnOpenCodeFullAllow.checked = preset.permission_mode === 'bypassPermissions';
     }
-    const sandboxEl = document.getElementById('spawn-sandbox') as HTMLSelectElement | null;
-    if (sandboxEl && preset.sandbox) {
-      const hasSb = Array.from(sandboxEl.options).some((opt) => opt.value === preset.sandbox);
-      if (hasSb) sandboxEl.value = preset.sandbox;
-    }
-    const askEl = document.getElementById('spawn-ask-approval') as HTMLSelectElement | null;
-    if (askEl && preset.ask_for_approval) {
-      const hasAsk = Array.from(askEl.options).some((opt) => opt.value === preset.ask_for_approval);
-      if (hasAsk) askEl.value = preset.ask_for_approval;
-    }
+    choose(document.getElementById('spawn-sandbox') as HTMLSelectElement | null, preset.sandbox);
+    choose(document.getElementById('spawn-ask-approval') as HTMLSelectElement | null, preset.ask_for_approval);
+    choose(spawnRemoteAttachSelect, preset.remote_attach_choice);
     if (spawnIsolateWorktree && typeof preset.isolate_worktree === 'boolean') {
       spawnIsolateWorktree.checked = preset.isolate_worktree;
+      syncIsolateWorktreeNote();
     }
-    if (spawnDelegation && typeof preset.delegation === 'boolean') {
-      spawnDelegation.checked = preset.delegation;
-    }
-    if (spawnInitialPrompt) {
+    if (spawnDelegation && typeof preset.delegation === 'boolean') spawnDelegation.checked = preset.delegation;
+    if (spawnInitialPrompt && !openedWithPrompt) {
       spawnInitialPrompt.value = preset.initial_prompt || '';
-      promptFromCaller = !!preset.initial_prompt;
+      // 保存した指示は、AI ごとに覚えた指示（「前回の指示を覚える」）へは書き込まない。
+      promptFromSaved = !!preset.initial_prompt;
+      promptFromCaller = promptFromSaved;
+      if (promptFromSaved) syncPromptMemory(preset.provider);
       spawnInitialPrompt.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    if (spawnRemoteAttachSelect && !spawnRemoteAttachRow?.hidden && preset.remote_attach_choice) {
-      const hasChoice = Array.from(spawnRemoteAttachSelect.options).some((opt) => opt.value === preset.remote_attach_choice);
-      if (hasChoice) spawnRemoteAttachSelect.value = preset.remote_attach_choice;
-    }
-    refreshCwdInputStatus();
+    const now = collectFormAsPreset(preset.name);
+    // 契約が無くなった・モードが選べなくなったなど、入らなかった欄があれば、黙って別の内容で起動させない。
+    if (now && sameLaunchSettings(now, preset, openedWithPrompt)) pickedSavedId = preset.id;
+    else showToast(t('spawn_saved_partial', { name: preset.name }), undefined, 6000);
+    updateSpawnProviderIcon();
+    void refreshCwdInputStatus();
     updateSpawnLaunchButton();
-    return true;
   }
 
   function collectFormAsPreset(name: string): LaunchPreset | null {
-    const providerSelect = spawnProviderEl as HTMLSelectElement;
-    const provider = providerSelect.value;
+    const provider = (spawnProviderEl as HTMLSelectElement).value;
     const cwd = spawnCwdInput.value.trim();
     if (!provider || !cwd) return null;
     const existing = currentLaunchPresets();
-    const selectedId = spawnPresetSelect?.value || '';
-    const selectedPreset = existing.find((p) => p.id === selectedId);
-    const id = selectedPreset && selectedPreset.name.toLowerCase() === name.trim().toLowerCase()
-      ? selectedPreset.id
-      : makeLaunchPresetId(name, existing.map((p) => p.id));
+    const sameName = existing.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+    const id = sameName ? sameName.id : makeLaunchPresetId(name, existing.map((p) => p.id));
     const preset: LaunchPreset = { id, name: name.trim(), provider, cwd };
     const labelVal = (document.getElementById('spawn-label') as HTMLInputElement | null)?.value.trim() || '';
     if (labelVal) preset.label = labelVal;
-    const modelVal = spawnModelInput.value.trim();
+    // モデルの欄は、触っている間だけ候補を全部見せるために空になる。打っていなければ元の値で見る。
+    const modelUntouched = document.activeElement === spawnModelInput && !_modelInputDirty;
+    const modelVal = (modelUntouched ? _savedModelValue : spawnModelInput.value).trim();
     if (modelVal) preset.model = modelVal;
     const subVal = selectedSubscriptionID();
     if (subVal) preset.subscription_profile_id = subVal;
@@ -2528,113 +2578,103 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
     return preset;
   }
 
-  async function persistLaunchPresets(next: LaunchPreset[], selectId = ''): Promise<void> {
+  async function persistLaunchPresets(next: LaunchPreset[]): Promise<void> {
     const merged: Record<string, unknown> = {
       ...readSpawnDefaults(),
       [LAUNCH_PRESETS_KEY]: serializeLaunchPresets(next),
     };
     await saveSpawnSettings(merged as Record<string, string>);
-    renderLaunchPresetBar(selectId);
-    document.dispatchEvent(new Event(LAUNCH_PRESETS_CHANGED_EVENT));
+    updateSpawnProviderIcon();
   }
 
-  _launchSpawnPresetImpl = async (preset: LaunchPreset): Promise<boolean> => {
-    if (!applyPresetToForm(preset)) return false;
-    // /api/path-exists は { paths: [...] } -> { results: { [path]: bool } } を返すため、
-    // 既存の checkPathsExist を通して最新の実在確認を行う（キャッシュの古い値は消してから照合）。
-    pathExistsCache.delete(preset.cwd);
-    await checkPathsExist([preset.cwd]);
-    if (isPathMissing(preset.cwd)) {
-      showToast(t('spawn_preset_cwd_missing', { cwd: preset.cwd }));
-      return false;
+  async function removeSavedSettings(id: string): Promise<void> {
+    const preset = currentLaunchPresets().find((p) => p.id === id);
+    if (!preset) return;
+    closeSpawnProviderList(false);
+    const ok = await appConfirm({
+      action: 'delete',
+      message: t('spawn_saved_remove_confirm', { name: preset.name }),
+      kind: 'danger',
+    });
+    if (ok) {
+      if (pickedSavedId === id) pickedSavedId = '';
+      await persistLaunchPresets(removeLaunchPreset(currentLaunchPresets(), id));
+      showToast(t('spawn_saved_removed', { name: preset.name }));
     }
-    await spawnSession();
-    return true;
+    // 続けて選べるように、一覧へ戻す（確認の間に画面を閉じていたら開かない）。
+    if (newSessionPanel.hidden) return;
+    spawnProviderTrigger?.focus();
+    openSpawnProviderList();
+  }
+
+  function setSavedSaveRowOpen(open: boolean): void {
+    if (spawnSavedSaveRow) spawnSavedSaveRow.hidden = !open;
+    spawnSavedSaveBtn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  const closeSavedSaveRow = (): void => {
+    setSavedSaveRowOpen(false);
+    spawnSavedSaveBtn?.focus();
   };
 
-  spawnPresetSelect?.addEventListener('change', () => {
-    const id = spawnPresetSelect.value;
-    if (spawnPresetLaunchBtn) spawnPresetLaunchBtn.hidden = !id;
-    if (spawnPresetDeleteBtn) spawnPresetDeleteBtn.hidden = !id;
-    if (!id) return;
-    const preset = currentLaunchPresets().find((p) => p.id === id);
-    if (preset) applyPresetToForm(preset);
-  });
-
-  spawnPresetLaunchBtn?.addEventListener('click', () => {
-    const id = spawnPresetSelect?.value || '';
-    const preset = currentLaunchPresets().find((p) => p.id === id);
-    if (preset) void _launchSpawnPresetImpl?.(preset);
-  });
-
-  spawnPresetSaveBtn?.addEventListener('click', () => {
-    if (!spawnPresetSaveRow || !spawnPresetNameInput) return;
+  spawnSavedSaveBtn?.addEventListener('click', () => {
+    if (!spawnSavedSaveRow || !spawnSavedNameInput) return;
+    if (!spawnSavedSaveRow.hidden) { closeSavedSaveRow(); return; }
     const cwd = spawnCwdInput.value.trim();
     if (!cwd) {
-      showToast(t('spawn_preset_cwd_required'));
+      showToast(t('spawn_saved_cwd_required'));
       spawnCwdInput.focus();
       return;
     }
-    const selected = currentLaunchPresets().find((p) => p.id === spawnPresetSelect?.value);
-    const providerLabel = (spawnProviderEl as HTMLSelectElement).selectedOptions?.[0]?.textContent || spawnProviderEl.value;
-    spawnPresetNameInput.value = selected ? selected.name : `${providerLabel} · ${cwdBasename(cwd)}`;
-    spawnPresetSaveRow.hidden = false;
-    spawnPresetNameInput.focus();
-    spawnPresetNameInput.select();
+    spawnSavedNameInput.value = suggestLaunchPresetName(
+      `${getSelectedSpawnProviderOption().label} · ${cwdBasename(cwd)}`, currentLaunchPresets());
+    spawnSavedNameInput.setAttribute('aria-label', t('spawn_saved_name_placeholder'));
+    setSavedSaveRowOpen(true);
+    spawnSavedNameInput.focus();
+    spawnSavedNameInput.select();
   });
 
-  spawnPresetSaveCancel?.addEventListener('click', () => {
-    if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
-  });
-
-  const confirmSavePreset = async (): Promise<void> => {
-    const name = spawnPresetNameInput?.value.trim() || '';
+  const confirmSaveSettings = async (): Promise<void> => {
+    const name = spawnSavedNameInput?.value.trim() || '';
     if (!name) {
-      showToast(t('spawn_preset_name_required'));
-      spawnPresetNameInput?.focus();
+      showToast(t('spawn_saved_name_required'));
+      spawnSavedNameInput?.focus();
       return;
     }
     const preset = collectFormAsPreset(name);
     if (!preset) {
-      showToast(t('spawn_preset_cwd_required'));
+      showToast(t('spawn_saved_cwd_required'));
       return;
     }
-    const next = upsertLaunchPreset(currentLaunchPresets(), preset);
-    const saved = next.find((p) => p.name.toLowerCase() === preset.name.toLowerCase()) || preset;
-    await persistLaunchPresets(next, saved.id);
-    if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
-    showToast(t('spawn_preset_saved', { name: saved.name }));
+    const before = currentLaunchPresets();
+    const replaced = before.some((p) => p.id === preset.id);
+    pickedSavedId = preset.id;
+    setSavedSaveRowOpen(false);
+    await persistLaunchPresets(upsertLaunchPreset(before, preset));
+    spawnProviderTrigger?.focus();
+    showToast(t(replaced ? 'spawn_saved_replaced' : 'spawn_saved_saved', { name: preset.name }));
   };
 
-  spawnPresetSaveConfirm?.addEventListener('click', () => { void confirmSavePreset(); });
-  spawnPresetNameInput?.addEventListener('keydown', (e) => {
+  spawnSavedSaveConfirm?.addEventListener('click', () => { void confirmSaveSettings(); });
+  spawnSavedNameInput?.addEventListener('keydown', (e) => {
+    // 日本語の変換を確定する Enter で保存しない。
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      void confirmSavePreset();
+      void confirmSaveSettings();
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      if (spawnPresetSaveRow) spawnPresetSaveRow.hidden = true;
+      closeSavedSaveRow();
     }
   });
-
-  spawnPresetDeleteBtn?.addEventListener('click', async () => {
-    const id = spawnPresetSelect?.value || '';
-    const preset = currentLaunchPresets().find((p) => p.id === id);
-    if (!preset) return;
-    const ok = await appConfirm({
-      action: 'delete',
-      message: t('spawn_preset_delete_confirm', { name: preset.name }),
-      kind: 'danger',
-    });
-    if (!ok) return;
-    const next = removeLaunchPreset(currentLaunchPresets(), preset.id);
-    await persistLaunchPresets(next, '');
-    showToast(t('spawn_preset_deleted', { name: preset.name }));
+  document.addEventListener('mousedown', (e) => {
+    if (!spawnSavedSaveRow || spawnSavedSaveRow.hidden) return;
+    if (!(e.target as Element | null)?.closest?.('#spawn-saved-save')) setSavedSaveRowOpen(false);
   });
+  for (const type of ['input', 'change']) newSessionPanel.addEventListener(type, () => dropPickedSavedIfChanged());
+  // 別の端末・タブで保存した物も、開き直さずに一覧へ出す。
+  document.addEventListener('user-prefs-mirrored', () => updateSpawnProviderIcon());
 
-  document.addEventListener('user-prefs-mirrored', () => renderLaunchPresetBar());
-  document.addEventListener('i18n-ready', () => renderLaunchPresetBar());
-  renderLaunchPresetBar();
   // Web folder browser — used when the OS native picker is unavailable
   // (headless Linux / remote Hub with no zenity|kdialog) or when env_kind is
   // remote (native dialogs would open on the server, not the user's browser).
@@ -2862,6 +2902,8 @@ export async function launchSpawnPreset(preset: LaunchPreset): Promise<boolean> 
 
   async function shouldPreferWebDirBrowser(): Promise<boolean> {
     // Remote Hub: native OS dialogs open on the server host, never in the user's browser.
+    // A dashboard opened from another PC is refused the native picker by the Hub (host-actions.ts).
+    if (!hostActionsAvailable()) return true;
     try {
       const res = await apiFetch('/api/info');
       if (res.ok) {

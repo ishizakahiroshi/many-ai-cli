@@ -603,7 +603,7 @@ fn existing_config_read_always_restores_private_directory() {
     std::fs::write(&file, original).unwrap();
     std::fs::set_permissions(paths.root(), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let _store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
+    let store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
     assert_eq!(
         std::fs::metadata(paths.root())
             .unwrap()
@@ -612,7 +612,60 @@ fn existing_config_read_always_restores_private_directory() {
             & 0o777,
         0o700
     );
-    assert_eq!(std::fs::read(file).unwrap(), original);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    // The file itself is repaired too, not only its folder (audit C30).
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(store.config_permissions_repaired());
+}
+
+#[cfg(unix)]
+#[test]
+fn audit_c30_a_private_config_file_is_left_alone_and_a_symlink_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, _installed, paths) = trial();
+    let file = paths.resource(Resource::Config);
+    std::fs::write(&file, b"token: synthetic-existing-token\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let store = ConfigStore::load_or_create(paths.clone(), || panic!("existing token")).unwrap();
+    assert!(!store.config_permissions_repaired());
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    std::fs::remove_file(&file).unwrap();
+    let target = paths.root().join("elsewhere.yaml");
+    std::fs::write(&target, b"token: synthetic-existing-token\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert!(ConfigStore::load_or_create(paths, || panic!("existing token")).is_err());
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn audit_c30_existing_config_file_loses_a_broad_acl_on_load() {
+    let (_root, _installed, paths) = trial();
+    let file = paths.resource(Resource::Config);
+    std::fs::write(&file, b"token: synthetic-existing-token\n").unwrap();
+    let icacls = |args: &[&str]| {
+        let output = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    icacls(&["/grant", "*S-1-1-0:R"]);
+    assert!(icacls(&[]).contains("Everyone"), "precondition");
+    let _store = ConfigStore::load_or_create(paths, || panic!("existing token")).unwrap();
+    assert!(!icacls(&[]).contains("Everyone"));
 }
 
 #[test]
@@ -811,4 +864,57 @@ user_prefs:
         store.snapshot().unwrap().config.token,
         "synthetic-legacy-token"
     );
+}
+
+/// The number of session cards is written by hand at times: whatever it holds,
+/// the file loads (no `.bak`, the token stays), a value other than 10/20/30 is
+/// a warning, and 20 applies. A chosen value survives a save; unset writes
+/// nothing.
+#[test]
+fn a_hand_written_session_card_limit_never_stops_the_hub() {
+    for (value, saved, warned) in [
+        ("10", 10, false),
+        ("30", 30, false),
+        ("25", 25, true),
+        ("many", -1, true),
+        ("[1, 2]", -1, true),
+        ("{a: 1}", -1, true),
+        // A fraction reads the way every whole-number setting reads it.
+        ("2.5", 2, true),
+        ("null", 0, false),
+    ] {
+        let yaml = format!("token: synthetic-token\nhub: {{session_card_limit: {value}}}\n");
+        let config = Config::from_yaml(&yaml, &paths()).unwrap_or_else(|e| panic!("{value}: {e}"));
+        assert_eq!(config.hub.session_card_limit, saved, "{value}");
+        assert_eq!(
+            session_card_limit(config.hub.session_card_limit),
+            if warned || saved == 0 {
+                SESSION_CARD_LIMIT_DEFAULT
+            } else {
+                saved
+            },
+            "{value}"
+        );
+        assert_eq!(
+            config
+                .warnings()
+                .iter()
+                .any(|w| w.contains("session_card_limit")),
+            warned,
+            "{value}"
+        );
+        assert!(config.validate().is_ok(), "{value}");
+    }
+    let defaults = Config::defaults(&paths());
+    assert_eq!(session_card_limit(defaults.hub.session_card_limit), 20);
+    assert!(
+        !defaults
+            .to_private_yaml()
+            .unwrap()
+            .contains("session_card_limit")
+    );
+    let mut chosen = defaults;
+    chosen.hub.session_card_limit = 30;
+    let restored = Config::from_yaml(&chosen.to_private_yaml().unwrap(), &paths()).unwrap();
+    assert_eq!(restored.hub.session_card_limit, 30);
 }

@@ -561,7 +561,9 @@ async fn approve_all_answers_a_prompt_no_rule_could_confirm() {
 
 #[tokio::test(start_paused = true)]
 async fn approve_all_answers_a_heading_prompt_whose_whole_command_is_unconfirmed() {
-    let f = Fixture::build(false, Arc::new(Sink), None);
+    // The transcript waits on a call, but not on the command the screen shows
+    // in full, so the command stays unconfirmed (audit N2a needs only the wait).
+    let f = Fixture::build(false, Arc::new(Sink), transcript(&["cargo build"]));
     let (id, record) = f.heading_candidate(&["cargo test", "--workspace"]).await;
     f.rules.set_approve_all(Scope::AllSessions, true);
     assert!(f.rules.try_apply(id, &record).await.unwrap());
@@ -580,6 +582,18 @@ async fn approve_all_leaves_a_high_risk_prompt_to_the_person() {
     let last = f.rules.history().pop().unwrap();
     assert!(!last.decision.allowed);
     assert_eq!(last.decision.rule_id, "approve-all");
+}
+
+#[tokio::test(start_paused = true)]
+async fn plan_c2_approve_all_leaves_reading_the_hub_settings_to_the_person() {
+    // `cat` is low, but this command reads the Hub's own settings file.
+    let f = Fixture::new(false);
+    let (id, record) = f.inline_candidate("cat ~/.many-ai-cli/config.yaml").await;
+    assert_eq!(record.data().summary.risk, "high");
+    f.rules.set_approve_all(Scope::AllSessions, true);
+    assert!(!f.rules.try_apply(id, &record).await.unwrap());
+    assert_eq!(sent(&f), 0);
+    assert!(f.core.details(id).unwrap().approval.record.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -611,6 +625,8 @@ async fn the_engine_sends_nothing_for_approve_all_once_it_is_off() {
         selection: NativeActionSelection::ApproveOnce,
         origin: NativeActionOrigin::ApproveAll,
     };
+    // As `try_apply` does, the transcript is read just before the send.
+    f.core.refresh_pending_shell(id).await;
     let refused = f
         .core
         .prepare_and_send(request.clone(), &TaskCancellation::default())
@@ -625,6 +641,59 @@ async fn the_engine_sends_nothing_for_approve_all_once_it_is_off() {
         .unwrap();
     assert!(sent(&f) > 0);
     f.core.release(action);
+}
+
+/// Audit N2a (2026-12-16): numbered options on the screen are not enough for
+/// "approve all" where the transcript is read; the CLI must be waiting on one
+/// of its own calls. Without one (or when the transcript cannot be read) the
+/// prompt stays for the person, and the engine refuses the send on its own.
+#[tokio::test(start_paused = true)]
+async fn audit_n2a_approve_all_answers_only_while_the_transcript_waits_on_a_call() {
+    for lookup in [transcript(&[]), None] {
+        let unreadable = lookup.is_none();
+        let f = Fixture::build(false, Arc::new(Sink), lookup);
+        let (id, record) = f.inline_candidate("npm test").await;
+        f.rules.set_approve_all(Scope::Session(id.0), true);
+        assert!(
+            !f.rules.try_apply(id, &record).await.unwrap(),
+            "unreadable={unreadable}"
+        );
+        assert_eq!(sent(&f), 0);
+        assert!(f.core.details(id).unwrap().approval.record.is_some());
+        let last = f.rules.history().pop().unwrap();
+        assert!(!last.decision.allowed);
+        assert_eq!(last.decision.rule_id, "approve-all");
+        let details = f.core.details(id).unwrap();
+        let data = record.data();
+        let refused = f
+            .core
+            .prepare_and_send(
+                NativeActionRequest {
+                    binding: ApprovalActionBinding {
+                        session: details.binding,
+                        candidate_key: data.candidate.key.clone(),
+                        source_epoch: data.candidate.source_epoch,
+                        sig: data.sig.clone(),
+                    },
+                    selection: NativeActionSelection::ApproveOnce,
+                    origin: NativeActionOrigin::ApproveAll,
+                },
+                &TaskCancellation::default(),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(ApprovalActionError::UnverifiedCommand)),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(sent(&f), 0);
+    }
+    // The same prompt while the transcript waits on a call is answered.
+    let f = Fixture::build(false, Arc::new(Sink), transcript(&["npm test"]));
+    let (id, record) = f.inline_candidate("npm test").await;
+    f.rules.set_approve_all(Scope::Session(id.0), true);
+    assert!(f.rules.try_apply(id, &record).await.unwrap());
+    assert!(sent(&f) > 0);
 }
 
 #[tokio::test(start_paused = true)]

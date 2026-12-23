@@ -1,4 +1,4 @@
-import { t } from '../i18n.js';
+import { isI18nReady, t } from '../i18n.js';
 
 type TourState = {
   completed?: boolean;
@@ -55,9 +55,18 @@ function makeButton(label: string, className: string): HTMLButtonElement {
 }
 
 export function initFirstRunTour(): void {
+  const helpButton = document.getElementById('first-run-tour-btn') as HTMLButtonElement | null;
+  if (!helpButton) return;
+
+  let openRequested = false;
+  let showTour: (() => void) | undefined;
+  helpButton.addEventListener('click', () => {
+    openRequested = true;
+    if (showTour) showTour();
+    else helpButton.setAttribute('aria-busy', 'true');
+  });
+
   const start = () => {
-    const helpButton = document.getElementById('first-run-tour-btn') as HTMLButtonElement | null;
-    if (!helpButton) return;
     helpButton.setAttribute('aria-label', t('first_run_tour_open_tooltip'));
 
     let overlay: HTMLElement | null = null;
@@ -152,14 +161,17 @@ export function initFirstRunTour(): void {
       render();
     };
 
-    helpButton.addEventListener('click', open);
+    showTour = open;
+    if (openRequested) {
+      helpButton.removeAttribute('aria-busy');
+      open();
+      return;
+    }
     void loadTourState().then((state) => {
-      if (!state.completed && (!state.showAfter || state.showAfter <= Date.now())) open();
+      if (!openRequested && !state.completed && (!state.showAfter || state.showAfter <= Date.now())) open();
     });
   };
 
-  // 辞書が届いてから始める。window.t が関数かどうかでは判定しない: 辞書が届く前から app.ts の
-  // 仮の関数（キー名をそのまま返す）が入っているので、文言がキー名のまま出る。
-  // i18n-ready は、この呼び出し（モジュールの評価中）より必ず後に 1 回来る。
-  document.addEventListener('i18n-ready', start, { once: true });
+  if (isI18nReady()) start();
+  else document.addEventListener('i18n-ready', start, { once: true });
 }

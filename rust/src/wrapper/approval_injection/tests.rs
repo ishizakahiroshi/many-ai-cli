@@ -90,12 +90,12 @@ fn actual_private_trial_rmw_restores_bytes_and_central_version_is_source_authori
     assert_eq!(files.read(&target).unwrap(), original);
     let central = home.join(".many-ai-cli/approval-rules.md");
     files
-        .write(&central, b"<!-- version: 26 -->\nuser central \xff", false)
+        .write(&central, b"<!-- version: 27 -->\nuser central \xff", false)
         .unwrap();
     files.inject("codex", &target, Origin::User).unwrap();
     assert_eq!(
         files.read(&central).unwrap(),
-        b"<!-- version: 26 -->\nuser central \xff"
+        b"<!-- version: 27 -->\nuser central \xff"
     );
     // The shared block is the short rules, not a copy of the central file: what
     // the user wrote there is read through the path the block names.
@@ -140,7 +140,7 @@ fn version_24_central_and_shared_block_upgrade_once_with_surrounding_bytes_prese
     files.write(&target, original, false).unwrap();
     files.inject("codex", &target, Origin::User).unwrap();
     assert_eq!(files.read(&central).unwrap(), RULES.as_bytes());
-    assert!(RULES.starts_with("<!-- version: 26 -->\n"));
+    assert!(RULES.starts_with("<!-- version: 27 -->\n"));
     let upgraded = files.read(&target).unwrap();
     assert!(current(&upgraded, START, END, SHORT_VERSION));
     assert!(!current(&upgraded, START, END, "<!-- version: 24 -->"));

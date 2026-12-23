@@ -279,6 +279,11 @@ fn buttons(labels: &[String]) -> Vec<ApprovalOption> {
 /// the gap that splits two option clusters (4): a footer ("Esc to cancel",
 /// key hints) fits, a screen that went on working below an old prompt does not.
 const MAX_TEXT_BELOW: usize = 4;
+/// The same figure where the provider's transcript shows the CLI waiting on one
+/// of its own tool calls (audit N3, 2026-12-16): a real prompt may carry more
+/// lines under its options than a footer, and the wait itself tells it from an
+/// old prompt that work output went on below. To be measured on the real CLIs.
+pub const MAX_TEXT_BELOW_BACKED: usize = 8;
 /// Lines under `row` that carry real text (box-drawing and blank lines do not).
 fn text_below(lines: &[String], row: usize) -> usize {
     lines[row + 1..]
@@ -289,6 +294,7 @@ fn text_below(lines: &[String], row: usize) -> usize {
 fn options(
     rules: &ApprovalDefinition,
     lines: &[String],
+    max_text_below: usize,
 ) -> Option<(Vec<ApprovalOption>, usize, usize)> {
     if buttons_style(rules) {
         return button_options(&rules.buttons, lines);
@@ -336,7 +342,7 @@ fn options(
         }
     }
     let cluster = &parsed[best_start..=best_end];
-    if cluster.len() < 2 || text_below(lines, cluster.last().unwrap().1) > MAX_TEXT_BELOW {
+    if cluster.len() < 2 || text_below(lines, cluster.last().unwrap().1) > max_text_below {
         return None;
     }
     let mut seen = HashSet::new();
@@ -504,8 +510,24 @@ pub fn detect_native(
     lines: &[String],
     phrases: &[String],
 ) -> Option<NativeApproval> {
+    detect_native_backed(provider, lines, phrases, false)
+}
+/// `detect_native` for a session whose transcript shows the CLI waiting on one
+/// of its own tool calls (`backed`): the options may then have up to
+/// `MAX_TEXT_BELOW_BACKED` lines of text under them (audit N3).
+pub fn detect_native_backed(
+    provider: &str,
+    lines: &[String],
+    phrases: &[String],
+    backed: bool,
+) -> Option<NativeApproval> {
+    let max_text_below = if backed {
+        MAX_TEXT_BELOW_BACKED
+    } else {
+        MAX_TEXT_BELOW
+    };
     with_rules(provider, |rules| {
-        detect_with(provider, rules, lines, phrases)
+        detect_with(provider, rules, lines, phrases, max_text_below)
     })
 }
 fn detect_with(
@@ -513,6 +535,7 @@ fn detect_with(
     rules: &ApprovalDefinition,
     lines: &[String],
     phrases: &[String],
+    max_text_below: usize,
 ) -> Option<NativeApproval> {
     let recent: Vec<_> = lines[lines.len().saturating_sub(90)..]
         .iter()
@@ -524,7 +547,7 @@ fn detect_with(
     if is_multi_question(&recent) {
         return Some(notice(provider, ""));
     }
-    let (mut options, start, end) = options(rules, &recent)?;
+    let (mut options, start, end) = options(rules, &recent, max_text_below)?;
     if rules.arrow_send {
         let current = options.iter().position(|o| o.is_current).unwrap_or(0);
         for (i, o) in options.iter_mut().enumerate() {
@@ -646,7 +669,7 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
     fn found(r: &ApprovalDefinition, text: &str) -> Option<NativeApproval> {
-        detect_with("synthetic-tool", r, &lines(text), &[])
+        detect_with("synthetic-tool", r, &lines(text), &[], MAX_TEXT_BELOW)
     }
     #[test]
     fn the_bottom_most_option_cluster_wins_over_a_larger_older_one() {
@@ -666,6 +689,24 @@ mod tests {
         // A short footer under the options is still part of the prompt.
         let footer = "\nEsc to cancel\nTab to amend";
         assert!(found(&none, &format!("{old}{footer}")).is_some());
+    }
+    #[test]
+    fn audit_n3_more_lines_under_the_options_count_only_when_the_transcript_backs_the_prompt() {
+        let none = ApprovalDefinition::default();
+        let prompt = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+        let below = |n: usize| {
+            (1..=n)
+                .map(|i| format!("synthetic note line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let detect =
+            |screen: &str, limit| detect_with("synthetic-tool", &none, &lines(screen), &[], limit);
+        let six = format!("{prompt}{}", below(6));
+        assert!(detect(&six, MAX_TEXT_BELOW).is_none());
+        assert!(detect(&six, MAX_TEXT_BELOW_BACKED).is_some());
+        let nine = format!("{prompt}{}", below(9));
+        assert!(detect(&nine, MAX_TEXT_BELOW_BACKED).is_none());
     }
     #[test]
     fn a_provider_that_declares_nothing_gets_the_plain_numbered_detection() {
@@ -753,13 +794,16 @@ mod tests {
         let r = rules(r#"{"not_approval_phrases":["select model"]}"#);
         let text = "Select model\n❯ 1. Yes\n  2. No";
         let phrases = vec!["select model".to_owned()];
-        assert!(detect_with("synthetic-tool", &r, &lines(text), &phrases).is_none());
+        assert!(
+            detect_with("synthetic-tool", &r, &lines(text), &phrases, MAX_TEXT_BELOW).is_none()
+        );
         assert!(
             detect_with(
                 "synthetic-tool",
                 &ApprovalDefinition::default(),
                 &lines(text),
-                &phrases
+                &phrases,
+                MAX_TEXT_BELOW
             )
             .is_some()
         );

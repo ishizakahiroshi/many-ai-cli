@@ -100,6 +100,8 @@ impl SessionEngine {
                 };
                 // `guarded_input_block` also counts a prompt on the screen that
                 // has no record (audit N03): the notice's Enter would answer it.
+                // A screen not yet settled is read first (audit N1).
+                self.read_unsettled_screen(session);
                 if session.snapshot.parent_session_id.0 != 0
                     || session.snapshot.orchestration_id != *orchestration
                 {

@@ -11,7 +11,7 @@ use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     elliptic_curve::sec1::ToSec1Point,
 };
-use sha2_010::Sha256;
+use sha2::Sha256;
 use std::io;
 fn error() -> io::Error {
     io::Error::other("web push encryption unavailable")

@@ -384,6 +384,91 @@ impl RelayGit {
         }
         Ok(())
     }
+    /// Every link between `anchor` and `lexical` is one the repository owner
+    /// keeps locally: not tracked by Git, and ignored by it (so a link a
+    /// repository ships, or an unlisted one pointing somewhere unknown, never
+    /// qualifies). The last component, the plan file, may not be a link at all.
+    async fn owner_links_only(
+        &self,
+        anchor: &Path,
+        root: &Path,
+        lexical: &Path,
+        cancel: &TaskCancellation,
+    ) -> bool {
+        let Ok(rest) = lexical.strip_prefix(anchor) else {
+            return false;
+        };
+        let count = rest.components().count();
+        let mut walked = anchor.to_owned();
+        let mut links = Vec::new();
+        for (index, part) in rest.components().enumerate() {
+            walked.push(part.as_os_str());
+            let Ok(meta) = fs::symlink_metadata(&walked) else {
+                return false;
+            };
+            if meta.file_type().is_symlink() {
+                if index + 1 == count {
+                    return false;
+                }
+                links.push(walked.clone());
+            }
+        }
+        if links.is_empty() {
+            return false;
+        }
+        for link in links {
+            let Ok(relative) = link.strip_prefix(root) else {
+                return false;
+            };
+            let spelled = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if spelled.is_empty() || spelled.starts_with('-') {
+                return false;
+            }
+            let timeout = Duration::from_secs(3);
+            // Case-insensitively: on a case-folding disk the plan path can spell the
+            // link differently from the index (`NOTES/private` for `notes/private`).
+            let tracked_spec = format!(":(icase,literal){spelled}");
+            if self
+                .run(
+                    root,
+                    &["ls-files", "--error-unmatch", "--", &tracked_spec],
+                    timeout,
+                    cancel,
+                )
+                .await
+                .is_ok()
+            {
+                return false;
+            }
+            let as_directory = format!("{spelled}/");
+            let ignored = self
+                .run(
+                    root,
+                    &["check-ignore", "-q", "--", &spelled],
+                    timeout,
+                    cancel,
+                )
+                .await
+                .is_ok()
+                || self
+                    .run(
+                        root,
+                        &["check-ignore", "-q", "--", &as_directory],
+                        timeout,
+                        cancel,
+                    )
+                    .await
+                    .is_ok();
+            if !ignored {
+                return false;
+            }
+        }
+        true
+    }
     pub async fn resolve_plan(
         &self,
         parent: &Path,
@@ -447,12 +532,27 @@ impl RelayGit {
         let inside = |p: &Path| {
             p.starts_with(&base) || (!root.as_os_str().is_empty() && p.starts_with(root))
         };
-        if !inside(&path)
-            && (self.paths.is_trial()
-                || !inside(&lexical)
-                || fs::symlink_metadata(&lexical).map_or(true, |m| m.file_type().is_symlink()))
-        {
-            return Err(fail("plan_path is outside the parent cwd and git root"));
+        if !inside(&path) {
+            // A plan folder outside the repository is reached only through a
+            // link the owner keeps for it (e.g. `notes/private`): every link on
+            // the way must be one Git neither tracks nor shows, the file
+            // itself must not be a link, and a trial run allows none.
+            let anchor = if lexical.starts_with(&base) {
+                Some(base.as_path())
+            } else if !root.as_os_str().is_empty() && lexical.starts_with(root) {
+                Some(root)
+            } else {
+                None
+            };
+            let allowed = match anchor {
+                Some(anchor) if !self.paths.is_trial() && !root.as_os_str().is_empty() => {
+                    self.owner_links_only(anchor, root, &lexical, cancel).await
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(fail("plan_path is outside the parent cwd and git root"));
+            }
         }
         if self.paths.is_trial() {
             let name = path
@@ -858,6 +958,7 @@ esac
         root: tempfile::TempDir,
         trace: Option<PathBuf>,
     ) -> Fixture {
+        crate::process::git::test_gate::hold_real_git_slot();
         let trace_maintenance = trace.is_some();
         let runtime = root.path().join("trial");
         fs::create_dir(&runtime).unwrap();
@@ -1645,6 +1746,7 @@ mod trial_boundary_tests {
     use super::*;
     use std::collections::BTreeMap;
     fn fixture() -> (tempfile::TempDir, RuntimePaths, RelayGit, PathBuf) {
+        crate::process::git::test_gate::hold_real_git_slot();
         let root = tempfile::tempdir().unwrap();
         let trial = root.path().join("trial");
         fs::create_dir(&trial).unwrap();
@@ -1856,5 +1958,180 @@ mod trial_boundary_tests {
         );
         assert!(hooks.starts_with(crate::config::paths::equivalent_root_prefix(paths.root())));
         assert!(fs::read_dir(hooks).unwrap().next().is_none());
+    }
+
+    /// A directory link (a symlink; a junction on Windows, which needs no
+    /// privilege).
+    fn link_dir(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // The paths travel in the environment, so no quoting is involved.
+            let status = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null",
+                ])
+                .env("LINK_PATH", link)
+                .env("LINK_TARGET", target)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+    fn synthetic_git(root: &Path) -> (WorktreeGit, BTreeMap<OsString, Option<OsString>>) {
+        let empty = root.join("empty-git-config");
+        fs::write(&empty, "").unwrap();
+        let env = BTreeMap::from([
+            (OsString::from("GIT_CONFIG_NOSYSTEM"), Some("1".into())),
+            (OsString::from("GIT_CONFIG_COUNT"), Some("0".into())),
+            (
+                OsString::from("GIT_CONFIG_GLOBAL"),
+                Some(empty.into_os_string()),
+            ),
+            (OsString::from("GIT_DIR"), None),
+            (OsString::from("GIT_WORK_TREE"), None),
+            (OsString::from("GIT_INDEX_FILE"), None),
+        ]);
+        (WorktreeGit::new("git".into(), env.clone()), env)
+    }
+    fn run_git(repo: &Path, env: &BTreeMap<OsString, Option<OsString>>, args: &[&str]) {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(repo).args(args);
+        for (key, value) in env {
+            match value {
+                Some(value) => command.env(key, value),
+                None => command.env_remove(key),
+            };
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    /// A production run (not a trial) over a synthetic repository whose
+    /// `.gitignore` lists `notes/private` (no trailing slash: Git does not
+    /// apply a directory-only pattern to a symbolic link, so on Unix the link
+    /// would show as untracked).
+    struct PlanFixture {
+        repo: PathBuf,
+        outside: PathBuf,
+        git: RelayGit,
+        _root: tempfile::TempDir,
+    }
+    fn plan_fixture() -> PlanFixture {
+        crate::process::git::test_gate::hold_real_git_slot();
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let repo = root.path().join("repo");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::create_dir_all(repo.join("notes")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("plan.md"), "# synthetic plan\n").unwrap();
+        fs::write(repo.join("docs/inside.md"), "# synthetic inside\n").unwrap();
+        fs::write(repo.join(".gitignore"), "notes/private\n").unwrap();
+        let (worktree_git, env) = synthetic_git(root.path());
+        run_git(&repo, &env, &["init", "-q"]);
+        let git = RelayGit::new(
+            RuntimePaths::production(&home).unwrap(),
+            worktree_git,
+            repo.clone(),
+        );
+        PlanFixture {
+            _root: root,
+            repo,
+            outside,
+            git,
+        }
+    }
+    async fn plan_of(f: &PlanFixture, raw: &str) -> Result<PathBuf, String> {
+        f.git
+            .resolve_plan(&f.repo, raw, &TaskCancellation::default())
+            .await
+    }
+
+    /// On a case-folding disk a plan path may spell a tracked link in another
+    /// case than the index does; Git's tracked check must still find it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tracked_link_spelled_in_another_case_is_still_tracked() {
+        let f = plan_fixture();
+        let (_, env) = synthetic_git(f._root.path());
+        let mut hash = std::process::Command::new("git");
+        hash.arg("-C")
+            .arg(&f.repo)
+            .args(["hash-object", "-w", "--stdin"]);
+        for (key, value) in &env {
+            match value {
+                Some(value) => hash.env(key, value),
+                None => hash.env_remove(key),
+            };
+        }
+        let mut child = hash
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"target").unwrap();
+        let blob = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        // The index tracks `docs/Shipped` as a link; the disk folder is a
+        // junction spelled `docs/shipped`, and `.gitignore` lists it.
+        run_git(
+            &f.repo,
+            &env,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{},docs/Shipped", blob.trim()),
+            ],
+        );
+        fs::write(f.repo.join(".gitignore"), "notes/private\ndocs/shipped\n").unwrap();
+        link_dir(&f.repo.join("docs/shipped"), &f.outside);
+        for spelling in [
+            "docs/shipped/plan.md",
+            "DOCS/SHIPPED/plan.md",
+            "Docs/Shipped/plan.md",
+        ] {
+            assert!(plan_of(&f, spelling).await.is_err(), "{spelling}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_owners_ignored_link_may_hold_plans_but_other_links_may_not() {
+        let f = plan_fixture();
+        // Inside the repository: always fine.
+        assert!(plan_of(&f, "docs/inside.md").await.is_ok());
+        // The owner's own, ignored, untracked link (notes/private): fine.
+        link_dir(&f.repo.join("notes/private"), &f.outside);
+        let allowed = plan_of(&f, "notes/private/plan.md").await.unwrap();
+        assert_eq!(
+            allowed,
+            fs::canonicalize(f.outside.join("plan.md")).unwrap()
+        );
+        // A link nothing ignores (unknown destination): refused.
+        link_dir(&f.repo.join("docs/ext"), &f.outside);
+        let error = plan_of(&f, "docs/ext/plan.md").await.unwrap_err();
+        assert!(error.contains("outside the parent cwd"), "{error}");
+        // A link that is ignored but that Git tracks: refused.
+        #[cfg(unix)]
+        {
+            let (_, env) = synthetic_git(f._root.path());
+            link_dir(&f.repo.join("docs/shipped"), &f.outside);
+            fs::write(f.repo.join(".gitignore"), "notes/private\ndocs/shipped\n").unwrap();
+            run_git(&f.repo, &env, &["add", "-f", "docs/shipped"]);
+            assert!(plan_of(&f, "docs/shipped/plan.md").await.is_err());
+            // The plan file itself may not be a link, even beyond a good link.
+            std::os::unix::fs::symlink(f.outside.join("plan.md"), f.outside.join("alias.md"))
+                .unwrap();
+            assert!(plan_of(&f, "notes/private/alias.md").await.is_err());
+        }
     }
 }

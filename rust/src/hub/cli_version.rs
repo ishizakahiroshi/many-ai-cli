@@ -361,13 +361,12 @@ impl CliVersionHttp {
         id: &str,
         definition: &Definition,
     ) -> Result<CliVersionResult, CliVersionFailure> {
-        // Only a person starts a provider that only a person drives (ACP, or
-        // declared `human_only`): the Hub never runs it to read a version. A
-        // built-in reads as it shipped (an override cannot change that).
+        // Dashboard maintenance is opt-in and limited to a fixed version command.
         if crate::profile::declared::resolved_for(id, Some(definition))
             .as_ref()
             .and_then(crate::profile::declared::human_only_reason)
             .is_some()
+            && !crate::update::plan::dashboard_maintenance_enabled(definition)
         {
             return Ok(CliVersionResult {
                 provider: id.into(),

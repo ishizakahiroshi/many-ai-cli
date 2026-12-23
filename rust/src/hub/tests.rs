@@ -140,9 +140,34 @@ fn dashboard_fetch_lets_a_same_origin_read_go_without_origin_but_not_a_write() {
 fn service_origin_http_default_port_and_configured_https() {
     let local = "127.0.0.1:48888";
     assert!(!allowed_origin("http://localhost", 48888, &[], local));
-    assert!(allowed_origin("http://localhost", 80, &[], local));
-    assert!(allowed_origin("http://[::1]:48888", 48888, &[], local));
+    assert!(allowed_origin("http://localhost", 80, &[], "localhost"));
+    assert!(allowed_origin(
+        "http://localhost:48888",
+        48888,
+        &[],
+        "localhost:48888"
+    ));
+    assert!(allowed_origin("http://127.0.0.1:48888", 48888, &[], local));
     assert!(!allowed_origin("https://localhost", 48888, &[], local));
+    // An http origin must be the authority the request addressed, as an https
+    // one must (audit C04): the Hub binds 127.0.0.1 only, so a page on
+    // [::1], on `localhost` when the request addressed 127.0.0.1, or on a
+    // configured host at the Hub's port is another program's page.
+    assert!(!allowed_origin("http://[::1]:48888", 48888, &[], local));
+    assert!(!allowed_origin("http://localhost:48888", 48888, &[], local));
+    assert!(!allowed_origin(
+        "http://example.test:48888",
+        48888,
+        &["example.test".to_owned()],
+        local
+    ));
+    assert!(allowed_origin(
+        "http://example.test:48888",
+        48888,
+        &["example.test".to_owned()],
+        "example.test:48888"
+    ));
+    assert!(!allowed_origin("http://127.0.0.1:48888", 48888, &[], ""));
     let hosts = ["example.test".to_owned()];
     // An https origin must be the authority the request addressed, port
     // included: another HTTPS service on the same name is a different origin
@@ -197,6 +222,67 @@ fn service_origin_http_default_port_and_configured_https() {
         &[],
         local
     ));
+}
+// Audit C04, through the guards a real request goes through. A page another
+// program serves from [::1]:<port> (the Hub does not bind it) or from a
+// configured host's http port at the Hub's number sends exactly these Origins.
+#[test]
+fn audit_c04_http_origins_of_other_authorities_are_refused_by_the_guards() {
+    let mut cfg = config();
+    cfg.hub.allowed_hosts = vec!["device.example.ts.net".into()];
+    let with_origin = |origin: &str| {
+        let mut r = request();
+        r.headers.push(("Origin".into(), origin.into()));
+        r
+    };
+    // The dashboard on the Hub's own address.
+    let own = with_origin("http://127.0.0.1:48888");
+    assert!(guard_base(&own, &cfg, 48888, &["POST"]).is_ok());
+    assert!(websocket_origin(&own, &cfg, 48888).is_ok());
+    for evil in [
+        "http://[::1]:48888",
+        "http://localhost:48888",
+        "http://device.example.ts.net:48888",
+    ] {
+        let r = with_origin(evil);
+        assert_eq!(
+            guard_base(&r, &cfg, 48888, &["POST"]).unwrap_err().status,
+            403,
+            "{evil}"
+        );
+        assert_eq!(websocket_origin(&r, &cfg, 48888).unwrap_err().status, 403);
+    }
+    // An http origin cannot belong to a request that came over https.
+    let mut secure = with_origin("http://127.0.0.1:48888");
+    secure
+        .headers
+        .push(("X-Forwarded-Proto".into(), "https".into()));
+    assert_eq!(
+        guard_base(&secure, &cfg, 48888, &["POST"])
+            .unwrap_err()
+            .status,
+        403
+    );
+    // What the Tailscale address sends is still accepted.
+    let mut tailnet = request();
+    tailnet.host = "device.example.ts.net".into();
+    tailnet.headers.extend([
+        ("X-Forwarded-Proto".into(), "https".into()),
+        ("X-Forwarded-Host".into(), "device.example.ts.net".into()),
+        ("Origin".into(), "https://device.example.ts.net".into()),
+    ]);
+    assert!(guard_base(&tailnet, &cfg, 48888, &["POST"]).is_ok());
+    assert!(websocket_origin(&tailnet, &cfg, 48888).is_ok());
+}
+#[test]
+fn audit_c01_two_forwarded_proto_headers_are_not_https() {
+    let mut r = request();
+    r.headers.push(("X-Forwarded-Proto".into(), "https".into()));
+    assert!(uses_https(&r));
+    r.headers.push(("x-forwarded-proto".into(), "https".into()));
+    assert!(!uses_https(&r));
+    r.tls = true;
+    assert!(uses_https(&r));
 }
 #[test]
 fn service_token_precedence_and_bearer_case_are_go_compatible() {
@@ -264,7 +350,7 @@ fn service_safe_methods_skip_origin_but_not_host() {
     r.method = "POST".into();
     assert_eq!(guard_base(&r, &cfg, 48888, &[]).unwrap_err().status, 403);
     r.headers
-        .push(("Origin".into(), "http://localhost:48888".into()));
+        .push(("Origin".into(), "http://127.0.0.1:48888".into()));
     assert!(guard_base(&r, &cfg, 48888, &[]).is_ok());
 }
 #[test]
@@ -588,6 +674,49 @@ fn service_settings_first_value_case_fold_null_unknown_and_reload() {
     r.path = "/api/input-config".into();
     r.body = br#"{"deferred_enter_ms":"bad","deferred_enter_ms":1}"#.to_vec();
     assert_eq!(router.handle(&r, 1000).response.status, 400);
+}
+/// The number of session cards: 20 until chosen, then one of 10/20/30 only.
+#[test]
+fn session_card_limit_offers_three_choices_and_saves_only_those() {
+    let (_dir, router) = router();
+    let mut r = request();
+    r.path = "/api/session-card-limit".into();
+    r.method = "GET".into();
+    let got = router.handle(&r, 1000).response;
+    assert_eq!(got.status, 200);
+    assert_eq!(json_response(&got)["session_card_limit"], 20);
+    assert_eq!(
+        json_response(&got)["choices"],
+        serde_json::json!([10, 20, 30])
+    );
+    r.method = "POST".into();
+    for bad in [br#"{"session_card_limit":25}"#.to_vec(), br#"{}"#.to_vec()] {
+        r.body = bad;
+        assert_eq!(router.handle(&r, 1000).response.status, 400);
+    }
+    assert_eq!(
+        router
+            .config
+            .snapshot()
+            .unwrap()
+            .config
+            .hub
+            .session_card_limit,
+        0
+    );
+    r.body = br#"{"session_card_limit":30}"#.to_vec();
+    assert_eq!(router.handle(&r, 1000).response.status, 200);
+    let bytes = std::fs::read(router.paths.resource(crate::config::Resource::Config)).unwrap();
+    let loaded =
+        crate::config::Config::from_yaml(std::str::from_utf8(&bytes).unwrap(), &router.paths)
+            .unwrap();
+    assert_eq!(loaded.hub.session_card_limit, 30);
+    r.method = "GET".into();
+    r.body.clear();
+    assert_eq!(
+        json_response(&router.handle(&r, 1000).response)["session_card_limit"],
+        30
+    );
 }
 #[test]
 fn ai_launch_shell_defaults_missing_values_and_roundtrips_explicit_invalid_values() {
@@ -1418,16 +1547,13 @@ fn service_production_uses_actual_bound_port_for_host_origin_and_rotation_url() 
         r.headers[0].1 = "http://127.0.0.1:47777".into();
         assert_eq!(router.handle(&r, 1000).response.status, 403);
         r.headers.clear();
-        let rotated = router
-            .auth
-            .rotate(&r, &router.config, i64::from(router.bound_port()), 1000)
-            .unwrap();
-        assert!(
-            json_response(&rotated)["hub_url"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("http://127.0.0.1:{bound}/?token="))
-        );
+        let rotated = router.auth.rotate(&r, &router.config, 1000).unwrap();
+        // The new token comes back in the body only: no address that carries it
+        // (audit C03).
+        let body = json_response(&rotated);
+        assert_eq!(body["token"].as_str().map(str::len), Some(64));
+        assert!(body.get("hub_url").is_none());
+        assert!(!String::from_utf8_lossy(&rotated.body).contains("?token="));
     }
 }
 #[test]
@@ -1522,7 +1648,254 @@ fn audit_u08_unidentified_remote_pin_attempts_share_a_staged_lock() {
         "Tailscale-User-Login".into(),
         "synthetic-tailnet-user".into(),
     ));
+    named
+        .headers
+        .push(("X-Forwarded-Proto".into(), "https".into()));
+    // `tailscaled` is the one that set the name (the transport checked who
+    // opened the connection). Without that, the name counts for nothing
+    // (audit C06).
+    named.headers.push((TAILSCALE_PEER_MARK.into(), "1".into()));
     assert_eq!(auth.login_at(&named, &cfg, at).status, 401);
+}
+
+// A connection that went out of this machine and back through the proxy
+// carries the machine owner's login: it names nobody who connected (C06).
+#[test]
+fn audit_c06_a_login_on_a_connection_from_this_machine_names_nobody() {
+    let mut r = request();
+    r.headers.extend([
+        ("X-Forwarded-Proto".to_string(), "https".to_string()),
+        ("X-Forwarded-For".to_string(), "198.51.100.9".to_string()),
+        (TAILSCALE_PEER_MARK.to_string(), "1".to_string()),
+        (
+            "Tailscale-User-Login".to_string(),
+            "owner@example.com".to_string(),
+        ),
+    ]);
+    let own = "198.51.100.9".parse::<std::net::IpAddr>().unwrap();
+    assert_eq!(
+        verified_tailscale_login_with(&r, |_| false).as_deref(),
+        Some("owner@example.com")
+    );
+    assert_eq!(verified_tailscale_login_with(&r, |ip| ip == own), None);
+    for bad in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "not-an-ip",
+        "198.51.100.1, 198.51.100.2",
+    ] {
+        let mut b = r.clone();
+        for (k, v) in &mut b.headers {
+            if k == "X-Forwarded-For" {
+                *v = bad.into();
+            }
+        }
+        assert_eq!(verified_tailscale_login_with(&b, |_| false), None, "{bad}");
+    }
+    let mut missing = r.clone();
+    missing.headers.retain(|(k, _)| k != "X-Forwarded-For");
+    assert_eq!(verified_tailscale_login_with(&missing, |_| false), None);
+}
+
+// With userspace networking this machine's own tailnet address is on no
+// interface. A request another local user loops back through tailscaled names
+// that address as its client and carries the machine owner's login: the PIN's
+// rate limit, device binding and lock notification take it for nobody, by the
+// same check as the token-less sign-in (audit 2026-12-18 M5).
+#[test]
+fn a_login_looped_back_from_the_own_tailnet_address_names_nobody_for_the_pin() {
+    let mut r = request();
+    r.headers.extend([
+        ("X-Forwarded-Proto".to_string(), "https".to_string()),
+        ("X-Forwarded-For".to_string(), "198.51.100.9".to_string()),
+        (TAILSCALE_PEER_MARK.to_string(), "1".to_string()),
+        (
+            "Tailscale-User-Login".to_string(),
+            "owner@example.com".to_string(),
+        ),
+    ]);
+    let mut anonymous = r.clone();
+    anonymous
+        .headers
+        .retain(|(k, _)| k != "Tailscale-User-Login");
+    let own = "198.51.100.9".parse::<std::net::IpAddr>().unwrap();
+    {
+        // Another device's address: the login stands for a person.
+        let _tailnet = crate::process::listener::tailnet_for_test(vec![]);
+        assert_eq!(
+            verified_tailscale_login(&r).as_deref(),
+            Some("owner@example.com")
+        );
+        assert_ne!(
+            super::pin::device_hash(&r),
+            super::pin::device_hash(&anonymous)
+        );
+    }
+    let _tailnet = crate::process::listener::tailnet_for_test(vec![own]);
+    assert_eq!(verified_tailscale_login(&r), None);
+    assert_eq!(
+        super::pin::device_hash(&r),
+        super::pin::device_hash(&anonymous)
+    );
+}
+
+// Audit C02: a read-only asset ticket opens asset routes only; it does not buy
+// the dashboard's signed cookie.
+#[test]
+fn audit_c02_an_asset_ticket_does_not_buy_the_ui_cookie() {
+    let auth = super::pin::AuthService::default();
+    let mut cfg = config();
+    cfg.auth_cookie_secret = "synthetic-secret".into();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = asset_ticket(&cfg.token, now);
+    let mut r = request();
+    r.method = "GET".into();
+    r.path = "/api/avatar".into();
+    r.query = format!("ticket={ticket}");
+    assert!(token_or_trusted(&r, &cfg));
+    assert!(auth.renew_ui_cookie(&r, &cfg, 1000).is_none());
+    r.query = "token=synthetic".into();
+    assert!(auth.renew_ui_cookie(&r, &cfg, 1000).is_some());
+}
+
+// Followups stage 0: the UI cookie is signed with a key that lives only in this
+// Hub's memory, and the Hub remembers each cookie it handed out. Reading
+// `config.yaml` is not enough to make one, a restart ends them, and a request
+// let in without the token (a trusted source) gets none.
+#[test]
+fn stage0_the_ui_cookie_cannot_be_made_without_asking_this_hub() {
+    use super::pin::{AuthService, UI_ORIGIN_COOKIE, signed};
+    let auth = AuthService::default();
+    let mut cfg = config();
+    cfg.auth_cookie_secret = "synthetic-secret".into();
+    let now = 1_000;
+    let mut r = request();
+    r.method = "GET".into();
+    r.path = "/api/auth/status".into();
+    let cookie_header = |value: &str| {
+        let mut with = r.clone();
+        with.headers.push(("Cookie".into(), value.into()));
+        with
+    };
+    let issued = auth.issue_ui_cookie(&r, &cfg, now).unwrap();
+    let pair = issued.split(';').next().unwrap().trim().to_owned();
+    assert!(pair.starts_with(UI_ORIGIN_COOKIE));
+    assert!(auth.valid_ui_cookie(&cookie_header(&pair), &cfg, now));
+    assert!(
+        auth.renew_ui_cookie(&cookie_header(&pair), &cfg, now)
+            .is_none()
+    );
+    // Signed offline with the secret in config.yaml, for a nonce never issued.
+    let forged = format!(
+        "{UI_ORIGIN_COOKIE}={}",
+        signed(
+            "synthetic-secret",
+            &format!("{}.{}", now + 600, "a".repeat(32)),
+            "ui-origin-v1:"
+        )
+    );
+    assert!(!auth.valid_ui_cookie(&cookie_header(&forged), &cfg, now));
+    // Signed with this Hub's own key, but never handed out: refused.
+    let unissued = format!(
+        "{UI_ORIGIN_COOKIE}={}",
+        auth.sign_ui_payload_for_test(&format!("{}.{}", now + 600, "b".repeat(32)))
+    );
+    assert!(!auth.valid_ui_cookie(&cookie_header(&unissued), &cfg, now));
+    // A Hub that started again knows neither the key nor the cookie.
+    assert!(!AuthService::default().valid_ui_cookie(&cookie_header(&pair), &cfg, now));
+    // It expires with its date.
+    assert!(!auth.valid_ui_cookie(&cookie_header(&pair), &cfg, now + 86_400));
+    // Let in without the token: no cookie, issued or renewed.
+    cfg.hub.allow_loopback_without_token = true;
+    let mut trusted = r.clone();
+    trusted.query.clear();
+    assert!(token_or_trusted(&trusted, &cfg));
+    assert!(auth.issue_ui_cookie(&trusted, &cfg, now).is_none());
+    assert!(auth.renew_ui_cookie(&trusted, &cfg, now).is_none());
+}
+
+#[test]
+fn audit_c06_an_unverified_tailscale_login_names_nobody() {
+    use std::time::Duration;
+    let mut cfg = config();
+    cfg.remote_pin_hash = bcrypt::hash("123456", 4).unwrap();
+    cfg.auth_cookie_secret = "synthetic-secret".into();
+    let mut proxied = request();
+    proxied
+        .headers
+        .push(("X-Forwarded-For".into(), "198.51.100.7".into()));
+    proxied
+        .headers
+        .push(("X-Forwarded-Proto".into(), "https".into()));
+    proxied.body = br#"{"pin":"654321"}"#.to_vec();
+    let with_login = |login: &str, verified: bool| {
+        let mut r = proxied.clone();
+        r.headers
+            .push(("Tailscale-User-Login".into(), login.into()));
+        if verified {
+            r.headers.push((TAILSCALE_PEER_MARK.into(), "1".into()));
+        }
+        r
+    };
+
+    // 1. A local program that changes the name on every attempt stays in one
+    //    lock: the fifth wrong PIN locks, not the thirtieth.
+    let auth = super::pin::AuthService::default();
+    let at = UNIX_EPOCH + Duration::from_secs(1_000);
+    for i in 0..4 {
+        let forged = with_login(&format!("forged{i}@example.com"), false);
+        assert_eq!(auth.login_at(&forged, &cfg, at).status, 401);
+    }
+    let forged = with_login("forged4@example.com", false);
+    assert_eq!(auth.login_at(&forged, &cfg, at).status, 429);
+    // The lock-out notice does not carry the forged name.
+    let alerts = auth.take_lockout_alerts();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].source, "a client through the local proxy");
+
+    // 2. A name that `tailscaled` set keeps its own lock and is reported by
+    //    name.
+    let auth = super::pin::AuthService::default();
+    for _ in 0..4 {
+        assert_eq!(
+            auth.login_at(&with_login("owner@example.com", true), &cfg, at)
+                .status,
+            401
+        );
+    }
+    assert_eq!(
+        auth.login_at(&with_login("owner@example.com", true), &cfg, at)
+            .status,
+        429
+    );
+    assert_eq!(
+        auth.take_lockout_alerts()[0].source,
+        "Tailscale user owner@example.com"
+    );
+    assert_eq!(
+        auth.login_at(&with_login("other@example.com", true), &cfg, at)
+            .status,
+        401
+    );
+
+    // 3. A PIN session issued to a verified Tailscale device is not honoured
+    //    from a request that only sends the same header.
+    let auth = super::pin::AuthService::default();
+    let mut right = with_login("owner@example.com", true);
+    right.body = br#"{"pin":"123456"}"#.to_vec();
+    let login = auth.login_at(&right, &cfg, at);
+    assert_eq!(login.status, 200);
+    let cookie = login.cookies[0].split(';').next().unwrap().to_owned();
+    let mut verified = with_login("owner@example.com", true);
+    verified.headers.push(("Cookie".into(), cookie.clone()));
+    assert!(auth.has_valid_pin(&verified, &cfg, 1_001));
+    let mut forged = with_login("owner@example.com", false);
+    forged.headers.push(("Cookie".into(), cookie));
+    assert!(!auth.has_valid_pin(&forged, &cfg, 1_001));
 }
 
 #[test]
@@ -1968,9 +2341,20 @@ fn tailscale_request(login: &str) -> Request {
     let mut r = request();
     r.path = "/api/auth/tailscale".into();
     r.query.clear();
+    // What the dashboard's own fetch looks like from another device, behind
+    // the proxy: same-origin Fetch Metadata and the origin it addressed.
     r.headers.extend([
         ("X-Forwarded-Proto".to_string(), "https".to_string()),
-        ("X-Forwarded-For".to_string(), "203.0.113.2".to_string()),
+        ("X-Forwarded-For".to_string(), "198.51.100.2".to_string()),
+        (
+            "X-Forwarded-Host".to_string(),
+            "device.example.ts.net".to_string(),
+        ),
+        ("Sec-Fetch-Site".to_string(), "same-origin".to_string()),
+        (
+            "Origin".to_string(),
+            "https://device.example.ts.net".to_string(),
+        ),
         ("Tailscale-User-Login".to_string(), login.to_string()),
     ]);
     r
@@ -1979,16 +2363,25 @@ fn tailscale_config() -> Config {
     let mut cfg = config();
     cfg.token = "synthetic-tailscale-token".into();
     cfg.hub.tailscale_logins = vec!["owner@example.com".into()];
+    cfg.hub.allowed_hosts = vec!["device.example.ts.net".into()];
     cfg
 }
+/// This machine's own tailnet address, for the "came back from here" case.
+const THIS_MACHINE: [std::net::IpAddr; 1] = [std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+    198, 51, 100, 9,
+))];
 
 #[test]
 fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https() {
     let (_dir, router) = router();
     let cfg = tailscale_config();
-    let ok = router
-        .auth
-        .tailscale_for_test(&tailscale_request("Owner@Example.com"), &cfg, true);
+    let ok = router.auth.tailscale_for_test(
+        &tailscale_request("Owner@Example.com"),
+        &cfg,
+        48888,
+        true,
+        &THIS_MACHINE,
+    );
     assert_eq!(ok.status, 200);
     assert_eq!(json_response(&ok)["token"], "synthetic-tailscale-token");
     assert!(ok.cookies.is_empty());
@@ -1998,7 +2391,9 @@ fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https()
     );
 
     let refused = |r: &Request, cfg: &Config, root: bool| {
-        let response = router.auth.tailscale_for_test(r, cfg, root);
+        let response = router
+            .auth
+            .tailscale_for_test(r, cfg, 48888, root, &THIS_MACHINE);
         assert_eq!(response.status, 401);
         assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
     };
@@ -2035,6 +2430,141 @@ fn tailscale_sign_in_hands_the_token_only_to_a_listed_login_through_root_https()
     let mut direct = tailscale_request("owner@example.com");
     direct.remote_addr = "203.0.113.2:5000".into();
     refused(&direct, &cfg, true);
+    // Two X-Forwarded-Proto headers do not say which one the proxy wrote.
+    let mut twice = tailscale_request("owner@example.com");
+    twice
+        .headers
+        .push(("x-forwarded-proto".into(), "http".into()));
+    refused(&twice, &cfg, true);
+    let mut twice_https = tailscale_request("owner@example.com");
+    twice_https
+        .headers
+        .push(("x-forwarded-proto".into(), "https".into()));
+    refused(&twice_https, &cfg, true);
+}
+
+#[test]
+fn audit_c01_tailscale_sign_in_is_only_the_dashboards_own_fetch_from_another_device() {
+    let (_dir, router) = router();
+    let cfg = tailscale_config();
+    let refused = |r: &Request, this_machine: &[std::net::IpAddr]| {
+        let response = router
+            .auth
+            .tailscale_for_test(r, &cfg, 48888, true, this_machine);
+        assert_eq!(response.status, 401);
+        assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
+    };
+    // A program that sends no Fetch Metadata and no Origin (curl, a script).
+    let mut bare = tailscale_request("owner@example.com");
+    bare.headers
+        .retain(|(k, _)| k != "Sec-Fetch-Site" && k != "Origin");
+    refused(&bare, &THIS_MACHINE);
+    let mut no_origin = tailscale_request("owner@example.com");
+    no_origin.headers.retain(|(k, _)| k != "Origin");
+    refused(&no_origin, &THIS_MACHINE);
+    let mut cross = tailscale_request("owner@example.com");
+    for (k, v) in &mut cross.headers {
+        if k == "Sec-Fetch-Site" {
+            *v = "cross-site".into();
+        }
+    }
+    refused(&cross, &THIS_MACHINE);
+    let mut other_origin = tailscale_request("owner@example.com");
+    for (k, v) in &mut other_origin.headers {
+        if k == "Origin" {
+            *v = "https://evil.example".into();
+        }
+    }
+    refused(&other_origin, &THIS_MACHINE);
+    // The connection went out of this machine and back through the proxy: the
+    // address Tailscale saw is this machine's own, or loopback, or missing.
+    let mut own = tailscale_request("owner@example.com");
+    for (k, v) in &mut own.headers {
+        if k == "X-Forwarded-For" {
+            *v = "198.51.100.9".into();
+        }
+    }
+    refused(&own, &THIS_MACHINE);
+    let mut loopback = tailscale_request("owner@example.com");
+    for (k, v) in &mut loopback.headers {
+        if k == "X-Forwarded-For" {
+            *v = "127.0.0.1".into();
+        }
+    }
+    refused(&loopback, &[]);
+    let mut mapped = tailscale_request("owner@example.com");
+    for (k, v) in &mut mapped.headers {
+        if k == "X-Forwarded-For" {
+            *v = "::ffff:198.51.100.9".into();
+        }
+    }
+    refused(&mapped, &THIS_MACHINE);
+    let mut missing = tailscale_request("owner@example.com");
+    missing.headers.retain(|(k, _)| k != "X-Forwarded-For");
+    refused(&missing, &[]);
+    let mut two = tailscale_request("owner@example.com");
+    two.headers
+        .push(("X-Forwarded-For".into(), "198.51.100.3".into()));
+    refused(&two, &[]);
+    let mut list = tailscale_request("owner@example.com");
+    for (k, v) in &mut list.headers {
+        if k == "X-Forwarded-For" {
+            *v = "198.51.100.2, 198.51.100.9".into();
+        }
+    }
+    refused(&list, &[]);
+}
+
+// Audit 2026-12-18 M1/M6: root opened the connection, but the headers are
+// tailscaled's only behind its own HTTP(S) proxy. A raw TCP forward passes the
+// client's bytes (login, X-Forwarded-*, Origin, Sec-Fetch-Site) unchanged,
+// Funnel lets anyone in, and another app on the Hub's https origin can make
+// the dashboard's own same-origin request.
+#[test]
+fn tailscale_sign_in_trusts_only_tailscaleds_http_proxy_in_front_of_the_hub_alone() {
+    let (_dir, router) = router();
+    let cfg = tailscale_config();
+    let sign_in = |status: Option<&str>| {
+        router.auth.tailscale_served_for_test(
+            &tailscale_request("owner@example.com"),
+            &cfg,
+            48888,
+            true,
+            &THIS_MACHINE,
+            status,
+        )
+    };
+    let wizard = crate::process::tailscale_serve::tests::wizard_status(48888);
+    let ok = sign_in(Some(&wizard));
+    assert_eq!(ok.status, 200);
+    assert_eq!(json_response(&ok)["token"], "synthetic-tailscale-token");
+    let with = |patch: serde_json::Value| {
+        let mut status: serde_json::Value = serde_json::from_str(&wizard).unwrap();
+        for (key, value) in patch.as_object().unwrap() {
+            status[key] = value.clone();
+        }
+        status.to_string()
+    };
+    for status in [
+        // `tailscale serve --tcp` / `--tls-terminated-tcp` to the Hub's port.
+        serde_json::json!({"TCP": {"2222": {"TCPForward": "127.0.0.1:48888"}}}).to_string(),
+        serde_json::json!({"TCP": {"443": {"TCPForward": "127.0.0.1:48888", "TerminateTLS": "device.example.ts.net"}}}).to_string(),
+        // Funnel on the Hub's site.
+        with(serde_json::json!({"AllowFunnel": {"device.example.ts.net:443": true}})),
+        // Another app mounted on the same host:port (`serve --set-path`).
+        with(serde_json::json!({"Web": {"device.example.ts.net:443": {"Handlers": {
+            "/": {"Proxy": "http://127.0.0.1:48888"},
+            "/other": {"Proxy": "http://127.0.0.1:3000"}
+        }}}})),
+    ] {
+        let response = sign_in(Some(&status));
+        assert_eq!(response.status, 401, "{status}");
+        assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
+    }
+    // The CLI is missing, failed or did not answer: the token stays.
+    let response = sign_in(None);
+    assert_eq!(response.status, 401);
+    assert!(!String::from_utf8_lossy(&response.body).contains("synthetic-tailscale-token"));
 }
 
 #[test]
@@ -2063,10 +2593,62 @@ fn tailscale_sign_in_route_refuses_a_local_process_that_forges_the_headers() {
     host.host = "evil.invalid".into();
     assert_eq!(router.handle(&host, 1000).response.status, 403);
     let mut origin = tailscale_request("owner@example.com");
+    origin.headers.retain(|(k, _)| k != "Origin");
     origin
         .headers
         .push(("Origin".into(), "http://evil.invalid".into()));
     assert_eq!(router.handle(&origin, 1000).response.status, 403);
+}
+
+// Audit C02: the signed UI cookie is not handed to a request that holds
+// nothing. It comes with the first load that carries the token, and again
+// from the status call a dashboard makes when it reloads without the token.
+#[test]
+fn audit_c02_the_ui_cookie_goes_only_to_an_authenticated_request() {
+    let (_dir, router) = router();
+    let cookie_of = |response: &Response| {
+        response
+            .cookies
+            .iter()
+            .find(|c| c.starts_with(super::pin::UI_ORIGIN_COOKIE))
+            .and_then(|c| c.split(';').next())
+            .map(str::to_owned)
+    };
+    let get = |path: &str, query: &str| {
+        let mut r = request();
+        r.method = "GET".into();
+        r.path = path.into();
+        r.query = query.into();
+        r
+    };
+    // The page with no token, and with a wrong one: served, with no cookie.
+    let anonymous = router.handle(&get("/", ""), 1000).response;
+    assert_eq!(anonymous.status, 200);
+    assert!(cookie_of(&anonymous).is_none());
+    let wrong = router.handle(&get("/", "token=wrong"), 1000).response;
+    assert_eq!(wrong.status, 200);
+    assert!(cookie_of(&wrong).is_none());
+    // A load that carries the token gets it.
+    let loaded = router.handle(&get("/", "token=synthetic"), 1000).response;
+    let cookie = cookie_of(&loaded).expect("authenticated load");
+    // The dashboard reloads without the token in its address: the page gets
+    // nothing, the status call it makes with the token it kept does.
+    let mut status = get("/api/auth/status", "");
+    status
+        .headers
+        .push(("Authorization".into(), "Bearer synthetic".into()));
+    let renewed = router.handle(&status, 1000).response;
+    assert_eq!(renewed.status, 200);
+    assert!(cookie_of(&renewed).is_some());
+    // A cookie that still works is not replaced on every call.
+    status.headers.push(("Cookie".into(), cookie));
+    let again = router.handle(&status, 1000).response;
+    assert_eq!(again.status, 200);
+    assert!(cookie_of(&again).is_none());
+    // A status call with no token is refused and sets nothing.
+    let none = router.handle(&get("/api/auth/status", ""), 1000).response;
+    assert_eq!(none.status, 401);
+    assert!(cookie_of(&none).is_none());
 }
 
 #[test]
@@ -2085,4 +2667,40 @@ fn tailscale_logins_must_be_exact_login_names() {
     let mut cfg = config();
     cfg.hub.tailscale_logins = vec!["owner@example.com".into()];
     assert!(!about_logins(&cfg));
+}
+
+/// The board-run routes take only the picker's key (`board_run_routes`): a
+/// Hub that has no board-run owner keeps them closed, and the Hub's own token,
+/// in the query or as a Bearer, does not open them.
+#[test]
+fn board_run_routes_do_not_take_the_hub_token() {
+    let (_dir, router) = router();
+    for (method, path) in [
+        ("POST", "/api/board-runs"),
+        ("GET", "/api/board-runs/REQ-20260102-0a0b0c0d"),
+    ] {
+        let mut r = request();
+        r.method = method.into();
+        r.path = path.into();
+        assert_eq!(
+            router.preflight(&r, 1000).unwrap_err().status,
+            503,
+            "{path}"
+        );
+        r.query.clear();
+        r.headers
+            .push(("Authorization".into(), "Bearer synthetic".into()));
+        assert_eq!(
+            router.preflight(&r, 1000).unwrap_err().status,
+            503,
+            "{path}"
+        );
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answered = runtime.block_on(router.handle_async_at(&r, at)).response;
+        assert_eq!(answered.status, 503, "{path}");
+    }
 }

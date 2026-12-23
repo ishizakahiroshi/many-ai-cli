@@ -357,10 +357,12 @@ async fn a_registered_cli_gets_the_rules_in_the_project_file_it_declares() {
 }
 #[tokio::test]
 async fn a_cli_that_declares_no_file_or_is_reached_over_acp_is_left_alone() {
-    let _registry = registered_clis();
     let f = fixture();
-    let _silent = register(&f, "fixture-silent", 2061).await;
+    // An ACP provider can no longer register as a terminal session, so this
+    // session exists before the registry declares it ACP.
     let _acp = register(&f, "fixture-acp", 2062).await;
+    let _registry = registered_clis();
+    let _silent = register(&f, "fixture-silent", 2061).await;
     let _unknown = register(&f, "nobody-declares-this", 2063).await;
     let cancel = Cancellation::default();
     f.owner.change("enable", &cancel).await.unwrap();

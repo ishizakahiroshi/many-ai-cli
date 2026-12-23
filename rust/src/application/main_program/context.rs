@@ -43,6 +43,10 @@ impl MainContext {
             None => runtime_context::user_home()?,
         };
         let paths = runtime_context::runtime_paths(trial, &application_home)?;
+        // Plan C2: the risk reader keeps commands that name these folders high.
+        // Unit tests share one process; they pass their paths explicitly.
+        #[cfg(not(test))]
+        crate::approval::summary::register_hub_paths(&paths);
         crate::wrapper::launch_payload::cleanup_stale_payloads(&paths);
         let cwd = std::env::current_dir()?;
         if paths.is_trial() {

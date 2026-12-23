@@ -12,6 +12,7 @@ import { approvalUiAdapter, clearApprovalMarkerSuppressed, noteApprovalMarkerSup
 import { actionBarNeedsRepaint, actionBarOwnedByOther, releaseActionBarOwnership } from './approval-owner.js';
 import { chatHistoryCommitOutput, chatPaneAtBottom, getChatTimelineEl, pushMessage, scrollChatPaneToBottom } from './chat-history.js';
 import { apiFetch } from './util.js';
+import { showInvisible } from './visible-text.js';
 import { appConfirm, playNotificationSound, showDesktopApprovalNotification } from './settings.js';
 import { isActionBarCollapsed, setActionBarCollapsed, STORAGE_HIGH_RISK_CONFIRMATION_MODE_KEY } from './user-prefs.js';
 import { probe } from '../debug/probe.js';
@@ -380,7 +381,7 @@ function syncFoldedBand(id, folded) {
   if (summary) {
     const text = document.createElement('span');
     text.className = 'approval-fold-band-text';
-    text.textContent = summary;
+    text.textContent = showInvisible(summary);
     btn.appendChild(text);
   }
   const hint = document.createElement('span');
@@ -914,7 +915,7 @@ function appendApprovalPreamble(bar, preamble) {
     // 残っていると、CSS クラス側の max-height（5.5em/22em）より優先されて展開が効かない。
     body.style.maxHeight = '';
   };
-  body.textContent = text;
+  body.textContent = showInvisible(text);
   wrap.appendChild(head);
   wrap.appendChild(body);
   bar.appendChild(wrap);
@@ -953,6 +954,9 @@ function batchAllAnswered(sessionId, sections) {
 // 単一質問は横幅に余裕があるので短ラベル圧縮・詳細パネルは使わず、ボタンに全文を表示する
 // （プレビュー不要で 1 クリック・誤クリック防止）。自由入力肢（「N. User specifies」）は
 // 入力欄を開き、Enter で入力テキストをそのまま送る。
+// 単一質問の選択肢（自由入力を含む数）がこれ以上なら縦 1 列にする。
+const SINGLE_OPTS_STACK_THRESHOLD = 4;
+
 function showSingleSectionBar(bar, sessionId, section, ctx) {
   const { shouldStickToBottom, chatTlB, chatWasAtBottomB, forceStickToBottom } = ctx;
   const options = (section.options || []);
@@ -1003,9 +1007,9 @@ function showSingleSectionBar(bar, sessionId, section, ctx) {
   const label = document.createElement('span');
   label.className = 'action-bar-label';
   if (labelKind === 'sequential') {
-    label.textContent = `⚠ ${labelTitle || title}`;
+    label.textContent = `⚠ ${showInvisible(labelTitle || title)}`;
     label.classList.add('sequential-question-label');
-    label.title = labelTitle || title;
+    label.title = showInvisible(labelTitle || title);
   } else {
     label.textContent = '⚠ Approval needed';
   }
@@ -1030,8 +1034,8 @@ function showSingleSectionBar(bar, sessionId, section, ctx) {
   if (question) {
     const qhead = document.createElement('div');
     qhead.className = 'action-qhead action-single-qhead';
-    qhead.textContent = question;
-    qhead.title = question;
+    qhead.textContent = showInvisible(question);
+    qhead.title = qhead.textContent;
     pane.appendChild(qhead);
   }
 
@@ -1046,6 +1050,9 @@ function showSingleSectionBar(bar, sessionId, section, ctx) {
   //（詳細パネルでのプレビューが不要になり、見て 1 クリックで送れる）。
   const optsEl = document.createElement('div');
   optsEl.className = 'action-qopts action-qopts-full';
+  // 4 択以上は横に広げず縦 1 列にする（横長の画面でマウスを動かす距離を短くする）。
+  // YES/NO と 2〜3 択は横並びのまま。
+  if (options.length + (allowFree ? 1 : 0) >= SINGLE_OPTS_STACK_THRESHOLD) optsEl.classList.add('qopts-stack');
   for (const opt of options) {
     const btn = document.createElement('button');
     const isPermanent = /don[''']t ask again/i.test(opt.label);
@@ -1056,7 +1063,7 @@ function showSingleSectionBar(bar, sessionId, section, ctx) {
     if (isPermanent) cls += ' permanent';
     btn.className = cls;
     setActionBtnText(btn, `${opt.num}. ${opt.label}` + (isRecommendedOpt(opt) ? ` (${t('approval_recommended')})` : ''));
-    btn.title = `${opt.num}. ${opt.label}`;
+    btn.title = showInvisible(`${opt.num}. ${opt.label}`);
     if (isHighRiskApprove(opt)) {
       btn.classList.add('high-risk-approval');
       bindHighRiskApproval(btn, sessionId, opt.num);
@@ -1162,13 +1169,14 @@ function captureApprovalInputIdentity(sessionId): ApprovalInputIdentity | null {
   return { candidateKey: record.candidate_key, sourceEpoch: Number(record.source_epoch) || 0 };
 }
 
-// 選択肢ボタンの文言は span 1 つに入れる。.ui-button は中身を中央寄せする inline-flex で、
+// 選択肢ボタンの文言は span 1 つに入れる（見えない文字は U+XXXX の形にして出す。visible-text.ts）。
+// .ui-button は中身を中央寄せする inline-flex で、
 // 文字を直に入れると、コンパクト表示（1 行・はみ出しを隠す）で長い文が左右へ均等にはみ出し、
 // 先頭が見えなくなる（省略記号も出ない）。span を縮む flex 項目にして、そこで末尾を省略する。
 function setActionBtnText(btn: HTMLElement, text: string): void {
   const span = document.createElement('span');
   span.className = 'action-btn-text';
-  span.textContent = text;
+  span.textContent = showInvisible(text);
   btn.replaceChildren(span);
 }
 
@@ -1248,15 +1256,15 @@ function appendApprovalSummaryCard(bar, summary) {
 
   const command = document.createElement('span');
   command.className = 'approval-summary-command';
-  command.textContent = summary.command ? `${summary.command} を実行してよいか` : 'この操作を実行してよいか';
+  command.textContent = summary.command ? `${showInvisible(summary.command)} を実行してよいか` : 'この操作を実行してよいか';
   command.title = command.textContent;
   card.appendChild(command);
 
   for (const path of summary.paths || []) {
     const badge = document.createElement('span');
     badge.className = 'approval-path-badge';
-    badge.textContent = path;
-    badge.title = path;
+    badge.textContent = showInvisible(path);
+    badge.title = badge.textContent;
     card.appendChild(badge);
   }
 
@@ -1267,7 +1275,7 @@ function appendApprovalSummaryCard(bar, summary) {
     rawTitle.textContent = 'raw';
     raw.appendChild(rawTitle);
     const rawBody = document.createElement('pre');
-    rawBody.textContent = summary.raw;
+    rawBody.textContent = showInvisible(summary.raw);
     raw.appendChild(rawBody);
     card.appendChild(raw);
   }
@@ -1362,8 +1370,8 @@ export function showBatchActionBar(bar, sessionId, sections, forceStickToBottom 
     qn.textContent = `Q${idx + 1}`;
     const txt = document.createElement('span');
     txt.className = 'qlabel';
-    txt.textContent = sec.title;
-    txt.title = sec.title;
+    txt.textContent = showInvisible(sec.title);
+    txt.title = txt.textContent;
     const st = document.createElement('span');
     st.className = 'st';
     statusEls[idx] = st;
@@ -1394,8 +1402,8 @@ export function showBatchActionBar(bar, sessionId, sections, forceStickToBottom 
 
   const head = document.createElement('div');
   head.className = 'action-qhead';
-  head.textContent = `Q${activeQ + 1}/${sections.length} ${activeSec.title}`;
-  head.title = activeSec.title;
+  head.textContent = `Q${activeQ + 1}/${sections.length} ${showInvisible(activeSec.title)}`;
+  head.title = showInvisible(activeSec.title);
   pane.appendChild(head);
 
   // 選択肢（+ 自由入力肢）
@@ -1417,9 +1425,9 @@ export function showBatchActionBar(bar, sessionId, sections, forceStickToBottom 
     nEl.textContent = opt._free ? 'N' : `${opt.num}`;
     const lEl = document.createElement('span');
     lEl.className = 'opt-label';
-    lEl.textContent = batchShortText(opt);
+    lEl.textContent = showInvisible(batchShortText(opt));
     btn.appendChild(nEl); btn.appendChild(lEl);
-    btn.title = opt._free ? t('approval_free_input') : `${opt.num}. ${opt.label}`;
+    btn.title = opt._free ? t('approval_free_input') : showInvisible(`${opt.num}. ${opt.label}`);
     btn.onclick = (e) => { e.stopPropagation(); selectBatchOption(sessionId, activeQ, opt.num); };
     optsEl.appendChild(btn);
   });
@@ -1438,12 +1446,12 @@ export function showBatchActionBar(bar, sessionId, sections, forceStickToBottom 
       detail.className = 'action-qdetail';
       const lab = document.createElement('span');
       lab.className = 'detail-lab';
-      lab.textContent = opt._free ? t('approval_free_input') : `${opt.num}. ${batchShortText(opt)}`;
+      lab.textContent = opt._free ? t('approval_free_input') : showInvisible(`${opt.num}. ${batchShortText(opt)}`);
       detail.appendChild(lab);
       if (!opt._free) {
         const body = document.createElement('div');
         body.className = 'detail-body';
-        body.textContent = opt.label + (opt.isCurrent ? ` (${t('approval_recommended')})` : '');
+        body.textContent = showInvisible(opt.label) + (opt.isCurrent ? ` (${t('approval_recommended')})` : '');
         detail.appendChild(body);
       } else {
         const inp = document.createElement('input');
@@ -1760,8 +1768,8 @@ export function showMultiSelectActionBar(bar, sessionId, options, forceStickToBo
 
   const label = document.createElement('span');
   label.className = 'action-bar-label';
-  label.textContent = question ? `⚠ ${question}` : t('approval_multi_label');
-  if (question) label.title = question;
+  label.textContent = question ? `⚠ ${showInvisible(question)}` : t('approval_multi_label');
+  if (question) label.title = showInvisible(question);
   bar.appendChild(label);
 
   // 承認ブロック直前の地の文（前置き説明）があれば先頭に表示する。
@@ -1777,7 +1785,7 @@ export function showMultiSelectActionBar(bar, sessionId, options, forceStickToBo
     if (idx === multiSelectFocusIdx) cls += ' kbd-focus';
     btn.className = cls;
     setActionBtnText(btn, `${checked ? '☑' : '☐'} ${opt.num}. ${opt.label}`);
-    btn.title = `${opt.num}. ${opt.label}`;
+    btn.title = showInvisible(`${opt.num}. ${opt.label}`);
     btn.onclick = (e) => {
       e.stopPropagation();
       set_multiSelectFocusIdx(idx);

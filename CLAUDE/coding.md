@@ -1,6 +1,7 @@
 # many-ai-cli コーディング規約
 
-> 最終更新: 2026-12-20(日) 19:12:03 — Rust 版の build.rs 資産整合（web/src 新規 .ts 不可）・新規 HTTP ルート登録・API スキーマ照合の注意を追記
+> 最終更新: 2026-12-23(水) 09:42:56 — テスト方針の Web を、単体・見本・型の 3 本に書き直した（単体の命令が抜けていて、6 件の失敗が 5 日残った）
+> 2026-12-20(日) 19:12:03 — Rust 版の build.rs 資産整合（web/src 新規 .ts 不可）・新規 HTTP ルート登録・API スキーマ照合の注意を追記
 > 2026-10-19(月) 23:29:43 — 本線を Rust 版へ移したことを冒頭に注記（本文の Go 前提の記述は未改訂）
 >
 > **2026-10-19 から本線は Rust 版（develop）で、Go 版のソースは `go/` に凍結した。** 本書の Go 固有の記述（gofmt・go build・goreleaser・`internal/` のパス等）は凍結した Go 版の記録として読む。Rust 版のビルド・構文確認は `CLAUDE.md` の「AI 作業共通ルール」と `rust/README.md` を正とする。本書の Rust 版への書き換えは `docs/local/pending_rust-design-index-remap.md`。
@@ -109,8 +110,8 @@
 ## テスト方針
 
 - **Go:** `go test ./...` で単体テスト。PTY 関連は OS 別 build tag で分岐したテストファイル（`_unix_test.go` / `_windows_test.go`）
-- **Web:** `bun run check`（TypeScript）+ `bun run test`（approval-parser fixtures）。Hub 起動 → モックラッパー → UI 操作の E2E は未整備のため、フロント大変更後は手動ブラウザ確認が必要。
-  - **AI の確認では `bun run test` も `bun --cwd web test` も使わない。** package の `test` は先頭で `bun run build` を実行して `web/dist` を書き換える（ビルドはユーザーが行う決まり）。ビルドせずに走らせるには、`web` ディレクトリで `bun test ./tests/<name>.test.ts`、fixture なら `bun test ./src/app/<name>-fixtures.ts` を使う（2026-09-23 と 2026-09-24 に同じ取り違えが 2 回）
+- **Web:** 3 本ある。`web` ディレクトリで、単体が `bun test ./tests/`、見本（fixture）が `node scripts/run-fixtures.mjs --source`、型が `bun run check`。どれもビルドしない。**1 本の成功を、画面のテスト全部の成功と報告しない**（2026-12-18 に見本だけを回して、単体 6 件の失敗が 5 日残った）。Hub 起動 → モックラッパー → UI 操作の E2E は未整備のため、フロント大変更後は手動ブラウザ確認が必要。
+  - **AI の確認では `bun run test` も `bun --cwd web test` も使わない。** package の `test` は先頭で `bun run build` を実行して `web/dist` を書き換える（ビルドはユーザーが行う決まり）。1 ファイルだけ走らせるには、`web` ディレクトリで `bun test ./tests/<name>.test.ts`、fixture なら `bun test ./src/app/<name>-fixtures.ts` を使う（2026-09-23 と 2026-09-24 に同じ取り違えが 2 回）
 - **手動検証:** 4 ペイン（Claude × 2 / Codex × 2）並列起動 + Hub UI を別画面で常時表示して動作を確認する（画面の仕様は README とソースが正本）
 
 ### Rust 版の実装時の注意（build.rs・HTTP ルート・API 突き合わせ）
@@ -143,6 +144,8 @@ git worktree remove --force <tmp>
 ```
 
 **`web/dist` のコピーを忘れない。** gitignore されているので clean な worktree には存在せず、`internal/hub` は `go:embed` で参照するため、テストではなくパッケージの setup が落ちる（`FAIL ... [setup failed]`）。
+
+**Rust の `cargo test` は、古い `web/dist` の写しでは通らない。** `rust/build.rs` は、`web/dist/index.html` が無いと止まり、続けて `asset_contract::validate_web_assets` で、今の `web/src` から期待する成果物が `web/dist` に全部あるか・主なファイルが空でないか・`.src-hash` が 12 桁の 16 進か、を確かめる（ハッシュの値を今の `web/src` と突き合わせはしない）。そのため、別の作業ツリーの `web/dist` を写しても、`web/src` に足されたファイルの分が欠けていれば `generated Web asset validation failed` で止まる。新しい worktree で `cargo test` を回すには、その worktree の `web` で `bun install --frozen-lockfile` と `bun run build` を先に行う。画面のビルドはユーザーが行う決まりなので、AI はビルドしてよいかを先に聞く（2026-12-18、秘密のパスの判定を直したとき、写した `web/dist` で止まり、試験を回す前に聞き直した）。
 
 2026-09-08、引き継ぎ看板の実装後に `go test ./...` が落ち、実行ごとに違うテストが落ちた。HEAD の worktree で同じコマンドを回したところ同じテストが落ちたため、変更起因ではないと確定できた。
 

@@ -1,10 +1,14 @@
 //! `/api/acp/...`: the routes of ACP sessions (`application::acp_sessions`).
 //!
-//! Every route needs the dashboard's proof (`VerifiedUiOrigin`: the signed UI
-//! cookie, Fetch Metadata and Origin). A caller that holds only the Hub token
-//! (a child session, `orchestrate`, a routine, a board item) gets 403 here, so
-//! the "person at the screen" boundary is held by the server, not by hiding a
-//! button. The router has already applied the method/Host/Origin/PIN guards.
+//! Every route needs the dashboard's proof (`VerifiedUiOrigin`: a UI cookie
+//! this Hub issued and still remembers, Fetch Metadata and Origin). A caller
+//! without it (a child session or a conductor using its own credential,
+//! `orchestrate`, a routine, a board item) gets 403 here, so that boundary is
+//! held by the server, not by hiding a button. It is not a barrier against a
+//! local program holding the Hub's own token: such a program can ask the Hub
+//! for the cookie and send an allowed Origin, as the README says, and that
+//! token can already type into any session. The router has already applied the
+//! method/Host/Origin/PIN guards.
 use super::http::{Request, Response};
 use crate::{
     acp::PermissionDecision,
@@ -107,6 +111,7 @@ fn refused(error: AcpSessionError) -> Response {
         AcpSessionError::Unsupported(_) => Response::error(409, "unsupported", &text),
         AcpSessionError::Launch(_) => Response::error(500, "agent_launch_failed", &text),
         AcpSessionError::Agent(_) => Response::error(502, "agent_error", &text),
+        AcpSessionError::Refused(_) => Response::error(403, "refused", &text),
     }
 }
 
@@ -143,10 +148,19 @@ impl AcpHttp {
             );
         };
         match route {
-            Route::Sessions if request.method == "GET" => Response::json(
-                200,
-                &json!({"sessions": self.sessions.list(), "saved": self.sessions.saved()}),
-            ),
+            // `saved=0` leaves out the saved conversations (read from the log
+            // files): the sidebar's count of waiting conversations asks this way.
+            Route::Sessions if request.method == "GET" => {
+                let saved = if request.query("saved") == "0" {
+                    Vec::new()
+                } else {
+                    self.sessions.saved()
+                };
+                Response::json(
+                    200,
+                    &json!({"sessions": self.sessions.list(), "saved": saved}),
+                )
+            }
             Route::Sessions => {
                 let open: OpenBody = match body(request) {
                     Ok(open) => open,

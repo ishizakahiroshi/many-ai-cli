@@ -3,8 +3,8 @@
 use super::*;
 use crate::orchestration::initial_prompt::InitialPromptOutcome;
 
-const DONE_OPEN: &str = "[MANY-AI-CLI-DONE]";
-const DONE_CLOSE: &str = "[/MANY-AI-CLI-DONE]";
+pub(crate) const DONE_OPEN: &str = "[MANY-AI-CLI-DONE]";
+pub(crate) const DONE_CLOSE: &str = "[/MANY-AI-CLI-DONE]";
 const SUMMARY_OPEN: &str = "[MANY-AI-CLI-TURN-SUMMARY]";
 const SUMMARY_CLOSE: &str = "[/MANY-AI-CLI-TURN-SUMMARY]";
 #[cfg(test)]
@@ -19,6 +19,12 @@ pub(super) struct CompletionState {
     // Unanswered tool_use calls observed in structured transcript (e.g. Claude Bash/subagent/MCP).
     pub(super) provider_open_tools: bool,
     marker_seen: bool,
+    /// Where the last published DONE block was read from ("transcript" or
+    /// "terminal"); "terminal-unverified" marks a block that finished nothing.
+    pub(super) done_source: &'static str,
+    /// Blocks seen only in the raw terminal of a transcript provider.
+    pub(super) unverified_done: usize,
+    recent_unverified: std::collections::VecDeque<String>,
     last_notify: Option<Timestamp>,
     buffer: String,
     fallback: Option<FallbackCandidate>,
@@ -362,7 +368,7 @@ impl SessionEngine {
         let s = state.session(binding)?;
         if s.snapshot.provider != "codex"
             || (!s.transcript.native_log_path.is_empty()
-                && PathBuf::from(&s.transcript.native_log_path) != *current)
+                && std::path::Path::new(&s.transcript.native_log_path) != current.as_path())
         {
             return Err(SessionError::StaleBinding);
         }
@@ -448,6 +454,14 @@ impl SessionEngine {
                 }
                 s.approval.transcript_user_boundary();
             } else if message.role == "assistant" {
+                if !prime && !message.text.is_empty() {
+                    let done = extract_blocks(&message.text, DONE_OPEN, DONE_CLOSE);
+                    if !done.is_empty() {
+                        effects
+                            .0
+                            .extend(s.publish_done_texts(done, "transcript", now)?.0);
+                    }
+                }
                 let latest = crate::approval::marker::extract(&message.text);
                 if s.approval.record().is_some_and(|record| {
                     let data = record.data();
@@ -815,42 +829,25 @@ impl Session {
             let texts: Vec<String> = match screen.last() {
                 Some(text) => vec![text.clone()],
                 None => extract_blocks(&buffer, DONE_OPEN, DONE_CLOSE),
-            }
-            .into_iter()
-            .filter(|text| {
-                !self
-                    .completion
-                    .recent_done
-                    .contains(&truncate(&mask_secrets(text)))
-            })
-            .collect();
-            if !texts.is_empty() && self.ai_provider() {
-                self.completion.marker_seen = true;
-                if self.completion.last_notify.is_none_or(|at| {
-                    now.duration_since(at)
-                        .is_ok_and(|elapsed| elapsed >= Duration::from_secs(60))
-                }) {
-                    self.completion.last_notify = Some(now);
-                    for text in texts {
-                        if self.completion.recent_done.len() == RECENT_DONE {
-                            self.completion.recent_done.pop_front();
-                        }
-                        self.completion
-                            .recent_done
-                            .push_back(truncate(&mask_secrets(&text)));
-                        let summary = proto::DoneSummary {
-                            session_id: self.binding.session.0,
-                            provider: self.snapshot.provider.clone(),
-                            title: self.done_title(),
-                            text,
-                            at: timestamp(now)?,
-                            ..Default::default()
-                        };
-                        effects
-                            .0
-                            .extend(self.publish_completion(summary, true, now)?.0);
-                    }
-                }
+            };
+            if self
+                .marker_source
+                .transcript_or_undecided(&self.snapshot.provider)
+            {
+                // The assistant's own words are read from its transcript. A
+                // block in the raw terminal stream may just as well be a file
+                // or a command's output that happens to contain one, so it
+                // finishes nothing here (routine, handoff board, board sync).
+                // The same holds before the transcript is found: only when it
+                // has fallen back to the terminal does the terminal count.
+                // It is still shown on the card (never lost to a transcript that
+                // has stopped following the conversation), and the transcript
+                // confirms it later by carrying the same block.
+                effects.0.extend(self.show_unverified_done(texts, now)?.0);
+            } else {
+                effects
+                    .0
+                    .extend(self.publish_done_texts(texts, "terminal", now)?.0);
             }
         }
         if let Some(summary) = self.completion.summary.as_mut() {
@@ -871,6 +868,96 @@ impl Session {
                     }));
                 }
             }
+        }
+        Ok(effects)
+    }
+    /// Publishes DONE blocks whose source is trusted for this session: the
+    /// transcript for providers that have one, the terminal otherwise.
+    pub(super) fn publish_done_texts(
+        &mut self,
+        texts: Vec<String>,
+        source: &'static str,
+        now: Timestamp,
+    ) -> Result<CoreEffects, SessionError> {
+        let mut effects = CoreEffects::default();
+        let texts: Vec<String> = texts
+            .into_iter()
+            .filter(|text| {
+                !self
+                    .completion
+                    .recent_done
+                    .contains(&truncate(&mask_secrets(text)))
+            })
+            .collect();
+        if texts.is_empty() || !self.ai_provider() {
+            return Ok(effects);
+        }
+        self.completion.marker_seen = true;
+        if self.completion.last_notify.is_none_or(|at| {
+            now.duration_since(at)
+                .is_ok_and(|elapsed| elapsed >= Duration::from_secs(60))
+        }) {
+            self.completion.last_notify = Some(now);
+            self.completion.done_source = source;
+            for text in texts {
+                if self.completion.recent_done.len() == RECENT_DONE {
+                    self.completion.recent_done.pop_front();
+                }
+                self.completion
+                    .recent_done
+                    .push_back(truncate(&mask_secrets(&text)));
+                let summary = proto::DoneSummary {
+                    session_id: self.binding.session.0,
+                    provider: self.snapshot.provider.clone(),
+                    title: self.done_title(),
+                    text,
+                    at: timestamp(now)?,
+                    ..Default::default()
+                };
+                effects
+                    .0
+                    .extend(self.publish_completion(summary, true, now)?.0);
+            }
+        }
+        Ok(effects)
+    }
+    /// A DONE block only the terminal showed, for a session whose transcript is
+    /// read: it appears on the card, but publishes no completion event, so no
+    /// routine, handoff note or board entry follows from it.
+    fn show_unverified_done(
+        &mut self,
+        texts: Vec<String>,
+        now: Timestamp,
+    ) -> Result<CoreEffects, SessionError> {
+        let mut effects = CoreEffects::default();
+        for text in texts {
+            let text = truncate(&mask_secrets(&text));
+            if text.is_empty() || self.completion.recent_unverified.contains(&text) {
+                continue;
+            }
+            if self.completion.recent_unverified.len() == RECENT_DONE {
+                self.completion.recent_unverified.pop_front();
+            }
+            self.completion.recent_unverified.push_back(text.clone());
+            self.completion.unverified_done += 1;
+            self.completion.done_source = "terminal-unverified";
+            let summary = proto::DoneSummary {
+                session_id: self.binding.session.0,
+                provider: self.snapshot.provider.clone(),
+                title: self.done_title(),
+                kind: classify(&text).into(),
+                text,
+                at: timestamp(now)?,
+                ..Default::default()
+            };
+            self.done = Some(summary.clone());
+            effects.0.push(CoreEffect::Broadcast(proto::Message {
+                r#type: "done_summary".into(),
+                session_id: self.binding.session.0,
+                provider: summary.provider.clone(),
+                done_summary: Some(summary),
+                ..Default::default()
+            }));
         }
         Ok(effects)
     }

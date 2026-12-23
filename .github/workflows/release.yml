@@ -125,7 +125,7 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
     env:
-      RUSTUP_TOOLCHAIN: '1.90.0'
+      RUSTUP_TOOLCHAIN: '1.100.1'
       GOTOOLCHAIN: local
       MANY_AI_REVIEW_HEAD_SHA: ${{ needs.plan.outputs.source_sha }}
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
@@ -157,11 +157,11 @@ jobs:
       - name: Install pinned Rust (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - name: Install pinned Rust (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - name: Validate and build one formal native target (Unix)
         if: runner.os != 'Windows'
         shell: bash

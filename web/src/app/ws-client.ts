@@ -3,7 +3,8 @@ import { noteSessionListTurnEnd, preserveSessionListSelection } from './session-
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { PROVIDERS_UPDATED_EVENT, providersUpdatedDetail } from './providers-updated.js';
-import { ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
+import { checkProviderConfirmations } from './provider-confirm.js';
+import { apiFetch, ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
 import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
 import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
@@ -31,6 +32,7 @@ import { receiveSubagentTree, receiveWorkflowProgress, removeWorkflowSnapshot } 
 import { removeSubagentTree, setSubagentTree } from './workflow-store.js';
 import { dropDoneSummary, setDoneSummary } from './done-summary.js';
 import { clearAllSpawnConfirmationsForHubRestart, closeSpawnConfirmation, noteSpawnConfirmationRequested, openNextSpawnConfirmationFor } from './spawn-confirm.js';
+import { forgetLiveSessionIdsForHubRestart, refreshSessionCards, sessionCardForLive } from './session-cards.js';
 
 // Extracted from app.js. Keep classic-script global scope; no module wrapper.
 
@@ -130,6 +132,11 @@ function purgeLocalStateForHubRestart() {
   // 子 plan (plan_ux-notify-palette-review_c1_notify.md): 作業終了通知のベル
   // （セッションごとの OFF 一覧）も旧 ID を前提にしているため丸ごと消す。
   clearAllTurnEndBellMutes();
+  // 止まった会話のカード（plan_session-cards-resume-many-ai-cli.md の C3）: 画面の記録は上で
+  // 消したが、止まった物は Hub のデータベースに残っている。旧 ID の重なりを捨ててから
+  // /api/session-cards で取り直し、一覧の「最近の会話」へ戻す。
+  forgetLiveSessionIdsForHubRestart();
+  refreshSessionCards();
 }
 
 export function syncElapsedTimer() {
@@ -247,10 +254,16 @@ export function sessionLayoutSnapshot(s) {
 // (docs/local/bugfix_session-silent-auto-dismiss_2026-07-21.md) を受け、
 // 元の 5s から 24h へ延長。実質「席を戻したときはまだ残っている」を確保しつつ、
 // 何日も放置した死セッションは翌日には自動で片付く。
+//
+// 止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の A2）: Hub が動いている間に
+// 止まった物のうち、続きから開けるカードがある物（session-cards.ts の sessionCardForLive）は、
+// 24 時間でも片付けない。止まった物は人が × を押すまでカードとして残す。カードにならない物
+// （子・relay・shell・画面なしの実行）は今までどおり翌日に片付ける。
 function scheduleDeadSessionDismiss(sessionId: number): void {
   if (autoDismissTimers.has(sessionId)) return;
   const timer = setTimeout(() => {
     autoDismissTimers.delete(sessionId);
+    if (sessionCardForLive(sessionId)) return;
     dismissSession(sessionId);
   }, 24 * 60 * 60 * 1000);
   autoDismissTimers.set(sessionId, timer);
@@ -267,11 +280,25 @@ export function _connectWs() {
     if (_wsIntentionalClose) return;
     if (proof.outcome === 'verified' || proof.outcome === 'no-token') {
       _hubProofWarned = false;
-      _openWs();
+      // WebSocket の画面の印（Hub が出した UI cookie）は、開くときの要求に載る。Hub を
+      // 起動し直すと前の cookie は効かなくなるので、開く前に token で取り直しておく。
+      // 取り直せなくても開く（印の無い画面は、危険度の高い確認にだけ答えられない）。
+      void refreshUiCookie().finally(() => {
+        if (seq !== _wsConnectSeq || _wsIntentionalClose) return;
+        _openWs();
+      });
       return;
     }
     _retryUnverified(proof.outcome);
   });
+}
+
+// /api/auth/status は、token を持つ要求に、効く UI cookie が無ければ新しく出す（Hub の pin.rs）。
+async function refreshUiCookie(): Promise<void> {
+  if (!token) return;
+  try {
+    await apiFetch('/api/auth/status');
+  } catch (_) { /* 届かなければそのまま開く */ }
 }
 
 // 相手を確かめられなかった（届かない・答えが合わない・確かめの窓口が無い）。何も送らずに、
@@ -361,6 +388,8 @@ function _openWs() {
     _lastMsgAt = Date.now();
     // 全部承認は Hub のメモリにだけあり、Hub の起動し直しや 1 分の不在で消える。つなぐたびに読み直す。
     void refreshApproveAll();
+    // つなぐ前から待っている AI CLI の追加・削除の確認があれば出す。
+    void checkProviderConfirmations();
     // 切断中に他 UI が PTY をリサイズしている可能性があるため、
     // 「この寸法は通知済み」の記録は捨てて再送を許す。
     forgetSentPtySize();
@@ -379,6 +408,9 @@ function _openWs() {
     if (terminals.size > 0 || chatHistory.size > 0) {
       resetAllLocalSessionHistory();
     }
+    // 止まった会話のカードは画面の記録ではなく Hub のデータベースから戻る（/api/session-cards）。
+    // 上で画面の記録を消しても、つながるたびに取り直せば一覧の「最近の会話」に残る。
+    refreshSessionCards();
     _sendRegister();
     // 止まった git が残したロックは Hub が覚えている。つながるたびに一覧を取り直す。
     void refreshGitLockNotice();
@@ -511,6 +543,12 @@ function _openWs() {
     return;
   }
 
+  if (m.type === 'provider_confirmation') {
+    // 別の経路（CLI・AI）が AI CLI の追加・削除を頼んだ。反映せずに本人の確認を待っている。
+    void checkProviderConfirmations();
+    return;
+  }
+
   if (m.type === 'providers_updated') {
     // AI CLI の登録が変わった（別のタブ・端末・API・CLI を含む）。新しいセッションの一覧と
     // 設定の一覧が、このイベントで Hub の登録を読み直す。お知らせは出さない。
@@ -523,6 +561,13 @@ function _openWs() {
     // 常設バナーの描画は settings.ts が持つので CustomEvent で橋渡しする。
     // ページ読み込み時の /api/info と同じ関数を通るため、表示は 1 箇所に閉じたまま。
     try { window.dispatchEvent(new CustomEvent('many-binary-stale', { detail: { stale: !!m.binary_stale } })); } catch (_) {}
+    return;
+  }
+
+  if (m.type === 'input_refused') {
+    // 画面の印（Hub が出した UI cookie）を持たない画面からは、危険度の高い確認に答えられない
+    // （Hub の websocket.rs）。押したボタンや打った文字は届いていない。
+    showToast(t('toast_input_refused_proof', { id: m.session_id }));
     return;
   }
 
@@ -630,6 +675,8 @@ function _openWs() {
   if (m.type === 'session_history_reset') {
     if (m.session_id) resetLocalSessionHistory(m.session_id);
     else resetAllLocalSessionHistory();
+    // 画面の記録を消しても、止まった会話のカードは Hub から取り直して残す。
+    refreshSessionCards();
     showToast(t('session_history_reset_done'));
     return;
   }
@@ -740,6 +787,8 @@ function _openWs() {
     // 旧ピン留めの 1 回きりの変換。snapshot が入った直後（＝全セッションが揃った時点）に走らせる。
     migratePinnedSessionsOnce();
     renderSessionList();
+    // 今の一覧が揃ったので、止まった会話のカードを取り直して重なり（live_session_id）を合わせる。
+    refreshSessionCards();
     if (_pendingOpenSessionId && sessions.has(_pendingOpenSessionId)) {
       const id = _pendingOpenSessionId;
       _pendingOpenSessionId = 0;
@@ -923,6 +972,9 @@ function _openWs() {
     // C5: 新規セッションは非★グループ末尾（forceToFront=false）
     // 既存セッションの再登録（isNew=false）は位置を変えない
     addToSessionOrder(m.session_id, false);
+    // 新しく登録されたセッションが止まったカードの続き（［続ける］）なら、そのカードは Hub の一覧から
+    // 外れる。取り直して、続きの新しいカードと 2 枚にならないようにする。
+    if (isNew) refreshSessionCards();
     if (isNew && pendingAutoSwitch) {
       set_pendingAutoSwitch(false);
       activateSession(m.session_id);
@@ -949,13 +1001,19 @@ function _openWs() {
     removeApprovalAutoSwitchTarget(m.session_id);
     maybeAutoSwitchToNextApproval();
     // 画面なしで完了した実行も、ほかの終わったセッションと同じく翌日には片付ける。
+    // 続きから開けるカードがある物は、scheduleDeadSessionDismiss の中で片付けずに残す。
     const deadStates = headless ? ['completed', 'error', 'disconnected'] : ['error', 'disconnected'];
     if (deadStates.includes(m.state)) scheduleDeadSessionDismiss(m.session_id);
+    // 止まった物は Hub のデータベースではカードになる。取り直して、× のカードと結ぶ
+    // （live_session_id）。
+    refreshSessionCards();
   } else if (m.type === 'session_removed') {
     removeLocalSession(m.session_id);
     removeUsageCacheEntry(m.session_id);
     removeWorkflowSnapshot(m.session_id);
     dropDoneSummary(m.session_id);
+    // Hub の手元から外れた止まった物は、カードとして「最近の会話」へ移る（× で外した物は戻らない）。
+    refreshSessionCards();
   }
 
   if (fastRenderSessionId !== null && renderSessionStateUpdate(fastRenderSessionId)) return;

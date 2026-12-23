@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { isHttpUrl } from '../src/app/url-detect';
+import { markdownSanitizeConfig } from '../src/app/markdown-sanitize';
 
 // remote-file-view.ts（ssh 先のファイルを読み取り専用で開く画面）と、それが使う files-view.ts の
 // Markdown 変換（renderMarkdown の remote モード）の実コードを、合成 DOM / 合成 fetch で動かす。
@@ -221,6 +222,7 @@ describe('FilesPreview.renderMarkdown の remote モード', () => {
       escapeHtml: (s: unknown) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
       findUrlCandidates: () => [],
       isHttpUrl,
+      markdownSanitizeConfig,
       DOMPurify: { isSupported: true, sanitize: (html: string, config: any) => { sanitizeConfigs.push(config); return html; } },
       crypto: globalThis.crypto,
       hljs: undefined, Array, Object, String, RegExp, JSON, Uint8Array, Set, Number,

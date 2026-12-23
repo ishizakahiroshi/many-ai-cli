@@ -1,6 +1,7 @@
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { apiFetch, showToast, token } from './util.js';
+import { markHostOnly } from './host-actions.js';
 import { activeSessionId, sessions, terminals } from './state.js';
 import { basenameForPath, copyPathText } from './path-links.js';
 import { appendComposerAttachment, captureComposerOwner, inputEl, isComposerOwnerLive, isInteractiveFocusTarget, removeComposerAttachment, stagePastedText, updateInputAffordance } from '../app.js';
@@ -112,7 +113,8 @@ function showAgentLogPopup(anchor: HTMLButtonElement, sessionId: number, detail:
   copyBtn.addEventListener('click', () => {
     void copyPathText(path, copyBtn).catch(() => showToast(t('agent_log_copy_error'), copyBtn));
   });
-  const openBtn = document.createElement('button');
+  // フォルダを開くのは Hub の PC のデスクトップなので、離れた画面では出さない（パスのコピーは使える）。
+  const openBtn = markHostOnly(document.createElement('button'));
   openBtn.type = 'button';
   openBtn.className = 'ui-button ui-button--secondary ui-button--compact';
   openBtn.textContent = `📁 ${t('agent_log_open_folder')}`;

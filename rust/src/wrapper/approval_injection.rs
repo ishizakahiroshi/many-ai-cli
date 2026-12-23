@@ -17,7 +17,7 @@ const DELEGATE_END: &str = "<!-- /many-ai-cli:delegation -->";
 /// with: it is kept byte for byte for those cases and is not shipped.
 pub const RULES: &str = include_str!("approval_injection/rules_current.txt");
 /// First line of `RULES`. A central file or shared block without it is replaced.
-const RULES_VERSION: &str = "<!-- version: 26 -->";
+const RULES_VERSION: &str = "<!-- version: 27 -->";
 /// What an instruction file without imports receives instead of `RULES`: the
 /// two forms the dashboard needs most and where the full rules are. An AI CLI
 /// with a budget for always-on rules (Devin CLI: 32,768 bytes in total) drops

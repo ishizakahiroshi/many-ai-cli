@@ -1,6 +1,7 @@
 // --- ESM imports (generated) ---
 import { apiFetch, escapeHtml, showToast, ti18n, token, withAssetTicket } from './util.js';
 import { uiIconHtml } from './ui-components.js';
+import { HOST_ONLY_REASON_KEY, hostActionsAvailable, markHostOnly } from './host-actions.js';
 import { appendTextWithUrlLinks } from './url-links.js';
 import { splitChatPaths } from './chat-path-links.js';
 import { activeSessionId, chatHistory, chatHistoryAutoCommitTimers, chatHistoryIdSeq, chatHistoryOutputBuffers, chatHistorySubs, sessions, terminals } from './state.js';
@@ -1339,6 +1340,10 @@ if (typeof window !== 'undefined') {
     p.querySelectorAll('.tool-call').forEach(tc => tc.classList.remove('open'));
   }
   async function openRawLog() {
+    if (!hostActionsAvailable()) {
+      showToast(ti18n(HOST_ONLY_REASON_KEY, 'This works only on the dashboard of the PC that runs the Hub.'));
+      return;
+    }
     try {
       const sess = activeSessionId != null ? sessions.get(activeSessionId) : null;
       const targetPath = sess && (sess.jsonl_path || sess.log_path || sess.JSONLPath || sess.LogPath);
@@ -1524,7 +1529,7 @@ if (typeof window !== 'undefined') {
     const iconBtnDefs = [
       { id: 'btn-expand-all',   icon: '⊞', label: ti18n('btn_expand_all', '全展開'),       tip: ti18n('btn_expand_all_tooltip', '全てのツール呼び出しを展開'),       fn: () => expandAllTools() },
       { id: 'btn-collapse-all', icon: '⊟', label: ti18n('btn_collapse_all', '全折りたたみ'), tip: ti18n('btn_collapse_all_tooltip', '全てのツール呼び出しを折りたたみ'), fn: () => collapseAllTools() },
-      { id: 'btn-raw-log',      icon: '📄', label: ti18n('btn_raw_log', '生ログ'),           tip: ti18n('btn_raw_log_tooltip', '生ログを開く'),                       fn: () => openRawLog() },
+      { id: 'btn-raw-log',      icon: '📄', label: ti18n('btn_raw_log', '生ログ'),           tip: ti18n('btn_raw_log_tooltip', '生ログを開く'),                       fn: () => openRawLog(), hostOnly: true },
       { id: 'btn-db-restore',   icon: '↺', label: ti18n('btn_db_restore', 'DB復元'),         tip: ti18n('btn_db_restore_tooltip', 'SQLite からチャットを復元'),      fn: () => restoreCurrentChatFromStore() },
       { id: 'btn-global-search', icon: '⌕', label: ti18n('btn_global_search', '横断'),       tip: ti18n('btn_global_search_tooltip', 'SQLite の全セッション履歴を検索'), fn: () => runGlobalSearchFromBar() },
     ];
@@ -1536,6 +1541,8 @@ if (typeof window !== 'undefined') {
       ib.dataset.tooltip = def.tip;
       ib.innerHTML = `<span>${def.icon}</span><span>${def.label}</span>`;
       ib.addEventListener('click', (e) => { e.preventDefault(); def.fn(); });
+      // 生ログは Hub の PC のフォルダで開くので、離れた画面では出さない（host-actions.ts）。
+      if ((def as { hostOnly?: boolean }).hostOnly) markHostOnly(ib);
       actionGroup.appendChild(ib);
     }
 

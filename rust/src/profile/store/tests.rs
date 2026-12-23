@@ -115,6 +115,11 @@ fn new_user_ids_cannot_name_an_approval_pattern_file() {
     ] {
         assert!(validate_user_id(id).is_err(), "{id} must be refused");
     }
+    // The paths of the Hub's own routes under /api/providers/ (audit R3): a
+    // provider of that id could not be read back there.
+    for id in ["declarations", "confirmations"] {
+        assert!(validate_user_id(id).is_err(), "{id} must be refused");
+    }
     for id in ["fixture-cli", "my_cli2", "a-b"] {
         assert!(validate_user_id(id).is_ok(), "{id} must stay accepted");
     }

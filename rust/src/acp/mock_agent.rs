@@ -6,6 +6,9 @@
 //! - `plain`: two message chunks, then `end_turn`
 //! - `permission`: a tool call, then `session/request_permission` (id 900),
 //!   and the turn continues according to the answer
+//! - `permission-always-first`: the same, but `allow_always` is offered before
+//!   `allow_once`; `permission-always-only`: only `allow_always` and a reject;
+//!   `permission-foreign`: the request names another conversation
 //! - `hang`: no answer until `session/cancel` arrives
 //! - `garbage`: one line that is not JSON, then a chunk and `end_turn`
 //! - `crash`: one update, then the stream ends abruptly
@@ -28,6 +31,12 @@ pub struct MockConfig {
     pub bare_capabilities: bool,
     /// Advertise `session/load` but not `session/resume`.
     pub no_resume: bool,
+    /// Answer a prompt that names no script with these words in one chunk,
+    /// then `end_turn` (a prompt the Hub writes itself, such as board work).
+    pub reply: Option<String>,
+    /// Fail a prompt that names no script with this error message (an API
+    /// error such as a used-up allowance). Checked before `reply`.
+    pub fail_with: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -150,7 +159,10 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                 }
                                 say(ok(id, json!({"stopReason": "end_turn"}))).await;
                             }
-                            "permission" => {
+                            "permission"
+                            | "permission-always-first"
+                            | "permission-always-only"
+                            | "permission-foreign" => {
                                 say(update(
                                     &session,
                                     json!({
@@ -162,17 +174,29 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                     }),
                                 ))
                                 .await;
+                                let allow_once = json!({"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"});
+                                let allow_always = json!({"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"});
+                                let reject = json!({"optionId": "reject-once", "name": "Reject", "kind": "reject_once"});
+                                let options = match text.as_str() {
+                                    "permission-always-first" => {
+                                        vec![allow_always, allow_once, reject]
+                                    }
+                                    "permission-always-only" => vec![allow_always, reject],
+                                    _ => vec![allow_once, reject],
+                                };
+                                let asked = if text == "permission-foreign" {
+                                    "sess_other".to_owned()
+                                } else {
+                                    session.clone()
+                                };
                                 say(json!({
                                     "jsonrpc": "2.0",
                                     "id": 900,
                                     "method": "session/request_permission",
                                     "params": {
-                                        "sessionId": session,
+                                        "sessionId": asked,
                                         "toolCall": {"toolCallId": "call_001"},
-                                        "options": [
-                                            {"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
-                                            {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
-                                        ],
+                                        "options": options,
                                     },
                                 }))
                                 .await;
@@ -207,7 +231,24 @@ pub fn connect(config: MockConfig) -> (AcpClient, AcpEvents, MockHandle) {
                                     .await;
                                 return;
                             }
-                            _ => say(err(id, -32602, "unknown mock prompt")).await,
+                            _ if config.fail_with.is_some() => {
+                                let message = config.fail_with.clone().unwrap_or_default();
+                                say(err(id, -32000, &message)).await;
+                            }
+                            _ => match &config.reply {
+                                Some(reply) => {
+                                    say(update(
+                                        &session,
+                                        json!({
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": reply},
+                                        }),
+                                    ))
+                                    .await;
+                                    say(ok(id, json!({"stopReason": "end_turn"}))).await;
+                                }
+                                None => say(err(id, -32602, "unknown mock prompt")).await,
+                            },
                         }
                     }
                     (Some("session/list"), Some(id)) => {

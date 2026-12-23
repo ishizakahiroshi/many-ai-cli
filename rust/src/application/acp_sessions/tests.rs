@@ -71,7 +71,7 @@ pub(crate) fn fixture_for(
     };
     let logs = tempfile::tempdir().unwrap();
     Fixture {
-        sessions: AcpSessions::new(connector, Some(logs.path())),
+        sessions: AcpSessions::new(connector, Some(logs.path()), None),
         handles,
         connects,
         _registry: registry,
@@ -724,4 +724,614 @@ async fn the_antigravity_sample_runs_end_to_end_and_every_automatic_path_refuses
         .unwrap_err(),
         declared::ACP_HUMAN_ONLY
     );
+}
+
+fn answer_of(f: &Fixture) -> Value {
+    f.mock(0).find(|m| m["id"] == 900).expect("answer sent")
+}
+
+/// A bypass session still picks only a one-time allow: an "always" option would
+/// outlive the session it was chosen for.
+#[tokio::test]
+async fn a_bypass_session_picks_allow_once_even_when_allow_always_is_offered_first() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    f.sessions
+        .prompt(&human(), session.id, "permission-always-first")
+        .await
+        .unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    let answer = answer_of(&f);
+    assert_eq!(answer["result"]["outcome"]["outcome"], "selected");
+    assert_eq!(answer["result"]["outcome"]["optionId"], "allow-once");
+}
+
+#[tokio::test]
+async fn a_bypass_session_refuses_when_only_a_lasting_allow_is_offered() {
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    f.sessions
+        .prompt(&human(), session.id, "permission-always-only")
+        .await
+        .unwrap();
+    let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    assert_eq!(answer_of(&f)["result"]["outcome"]["outcome"], "cancelled");
+    assert!(view.pending_permissions.is_empty());
+}
+
+/// A request that names another conversation is closed as cancelled in either
+/// mode: bypass never answers it, and manual mode never parks it (a cancel of
+/// this session would not reach it).
+#[tokio::test]
+async fn a_permission_request_for_another_conversation_is_cancelled_never_approved_or_parked() {
+    for bypass in [true, false] {
+        let f = fixture(MockConfig::default());
+        let session = f.open_with(bypass).await;
+        f.sessions
+            .prompt(&human(), session.id, "permission-foreign")
+            .await
+            .unwrap();
+        let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+        assert_eq!(
+            answer_of(&f)["result"]["outcome"]["outcome"],
+            "cancelled",
+            "bypass={bypass}"
+        );
+        assert!(view.pending_permissions.is_empty(), "bypass={bypass}");
+        assert!(!has_kind(&view, "permission_answered"), "bypass={bypass}");
+        let request = view
+            .events
+            .iter()
+            .find(|e| e.kind == "permission_request")
+            .unwrap();
+        assert!(request.data.get("refused").is_some());
+        assert!(request.data.get("bypass").is_none());
+    }
+}
+
+/// A request that arrives while a saved conversation is being loaded is part of
+/// the replay: it is not answered on the person's behalf.
+#[tokio::test]
+async fn a_permission_request_during_a_replay_is_not_auto_approved() {
+    use crate::acp::{PermissionOption, PermissionRequest};
+    let f = fixture(MockConfig::default());
+    let session = f.open_with(true).await;
+    let live = f.sessions.get(session.id).unwrap();
+    live.lock().replaying = true;
+    live.handle_event(AcpEvent::PermissionRequest(PermissionRequest {
+        request_key: 7,
+        session_id: live.agent_session_id.clone(),
+        tool_call: json!({"toolCallId": "replayed"}),
+        options: vec![PermissionOption {
+            option_id: "allow-once".into(),
+            name: "Allow once".into(),
+            kind: "allow_once".into(),
+        }],
+    }));
+    let view = f
+        .sessions
+        .events(&human(), session.id, 0, Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert!(view.pending_permissions.is_empty());
+    assert!(!has_kind(&view, "permission_answered"));
+    let request = view
+        .events
+        .iter()
+        .find(|e| e.kind == "permission_request")
+        .unwrap();
+    assert!(request.data.get("refused").is_some());
+    assert!(request.data.get("bypass").is_none());
+}
+
+#[tokio::test]
+async fn skipping_the_permission_check_is_for_a_new_conversation_only() {
+    let f = fixture(MockConfig::default());
+    let error = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-acp",
+            f.folder.path().to_str().unwrap(),
+            Some("sess_a"),
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0, "no agent was started");
+}
+
+#[tokio::test]
+async fn a_provider_turned_off_is_not_started() {
+    let definition = Definition {
+        schema_version: 1,
+        id: "synthetic-off".into(),
+        display_name: "Synthetic off".into(),
+        connection: "acp".into(),
+        enabled: Some(false),
+        launch: Some(LaunchDefinition {
+            executable: "synthetic-off-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let registry = Registry::build(
+        Layers {
+            embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+            user: Some(vec![definition]),
+            ..Default::default()
+        },
+        &crate::profile::registry::default_adapters(),
+    );
+    let f = fixture_for(registry, "synthetic-off", MockConfig::default());
+    let error = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-off",
+            f.folder.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A folder too broad (a drive root, the person's home), or a network share,
+/// is refused before any agent is started.
+#[tokio::test]
+async fn a_session_is_not_opened_in_a_root_the_home_or_a_network_share() {
+    let f = fixture(MockConfig::default());
+    let root = std::env::temp_dir()
+        .ancestors()
+        .last()
+        .unwrap()
+        .to_path_buf();
+    let refused = |cwd: String| {
+        let sessions = f.sessions.clone();
+        let provider = f.provider;
+        async move {
+            sessions
+                .open(&human(), provider, &cwd, None, false)
+                .await
+                .unwrap_err()
+        }
+    };
+    for cwd in [
+        root.to_string_lossy().into_owned(),
+        r"\\synthetic-host\share\folder".to_owned(),
+        "//synthetic-host/share/folder".to_owned(),
+    ] {
+        let error = refused(cwd.clone()).await;
+        assert!(
+            matches!(error, AcpSessionError::BadRequest(_)),
+            "{cwd}: {error}"
+        );
+        // A share is refused by its spelling, before any file system call
+        // (which would reach out to the other host); the root, by its size.
+        let expected = if cwd == root.to_string_lossy() {
+            "too broad"
+        } else {
+            "cwd must be a local folder"
+        };
+        assert!(error.to_string().contains(expected), "{cwd}: {error}");
+    }
+    // The person's home folder (the one given at wiring) is refused too, while
+    // a project folder inside it is not.
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let connector: Connector = Arc::new(|_, _| Err("synthetic: never started".into()));
+    let sessions = AcpSessions::new(connector, None, Some(home.path()));
+    let error = sessions
+        .open(
+            &human(),
+            f.provider,
+            home.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    let error = sessions
+        .open(&human(), f.provider, project.to_str().unwrap(), None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::Launch(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// An update that names another conversation is not recorded into this one.
+#[tokio::test]
+async fn an_update_for_another_conversation_is_not_recorded() {
+    let f = fixture(MockConfig::default());
+    let session = f.open().await;
+    let live = f.sessions.get(session.id).unwrap();
+    live.handle_event(AcpEvent::Update {
+        session_id: "sess_other".into(),
+        update: json!({"sessionUpdate": "agent_message_chunk"}),
+    });
+    live.handle_event(AcpEvent::Update {
+        session_id: live.agent_session_id.clone(),
+        update: json!({"sessionUpdate": "agent_message_chunk"}),
+    });
+    let view = f
+        .sessions
+        .events(&human(), session.id, 0, Duration::from_millis(50))
+        .await
+        .unwrap();
+    let updates: Vec<_> = view.events.iter().filter(|e| e.kind == "update").collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates[0].data["session_id"],
+        live.agent_session_id.as_str()
+    );
+}
+
+// ---- Board work (`open_for_board`) ----------------------------------------
+
+pub(crate) fn board_registry(marked: bool) -> Registry {
+    let definition = Definition {
+        schema_version: 1,
+        id: "synthetic-board".into(),
+        display_name: "Synthetic board agent".into(),
+        connection: "acp".into(),
+        unattended_board_runs: marked,
+        launch: Some(LaunchDefinition {
+            executable: "synthetic-board-bin".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Registry::build(
+        Layers {
+            embedded: Some(crate::profile::registry::embedded_definitions().unwrap()),
+            user: Some(vec![definition]),
+            ..Default::default()
+        },
+        &crate::profile::registry::default_adapters(),
+    )
+}
+
+fn board_run() -> BoardRun {
+    BoardRun::after_board_checks("synthetic-project", "backlog/1", "REQ-20260102-0a0b0c0d")
+}
+
+impl Fixture {
+    async fn open_for_board(&self, prompt: &str) -> Result<SessionView, AcpSessionError> {
+        self.sessions
+            .open_for_board(
+                &board_run(),
+                self.provider,
+                self.folder.path().to_str().unwrap(),
+                prompt,
+            )
+            .await
+    }
+}
+
+/// The Hub opens a marked ACP provider for board work and sends the work as
+/// the first prompt, once. The record says who opened it and for which item.
+#[tokio::test]
+async fn the_board_opens_a_marked_provider_and_sends_its_work_once() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let session = f
+        .open_for_board("plain")
+        .await
+        .expect("opened for the board");
+    assert!(!session.bypass_permissions);
+    let board = session.board.clone().expect("the board work is shown");
+    assert_eq!(board.item_id, "backlog/1");
+    assert_eq!(board.request_id, "REQ-20260102-0a0b0c0d");
+    let view = f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    assert_eq!(
+        f.mock(0).methods(),
+        ["initialize", "session/new", "session/prompt"]
+    );
+    let meta = view.events.iter().find(|e| e.kind == "meta").unwrap();
+    assert_eq!(meta.data["opened_by"], "board");
+    assert_eq!(meta.data["board"]["item_id"], "backlog/1");
+    assert_eq!(meta.data["bypass_permissions"], false);
+    let prompts: Vec<_> = view
+        .events
+        .iter()
+        .filter(|e| e.kind == "user_prompt")
+        .collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].data["by"], "board");
+    assert_eq!(prompts[0].data["text"], "plain");
+}
+
+/// Without the person's mark the door stays shut, and no agent is started.
+#[tokio::test]
+async fn the_board_cannot_open_an_unmarked_or_unknown_provider() {
+    let f = fixture_for(
+        board_registry(false),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let error = f.open_for_board("plain").await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AcpSessionError::Refused(declared::BOARD_RUN_NOT_MARKED)
+        ),
+        "{error}"
+    );
+    let error = f
+        .sessions
+        .open_for_board(
+            &board_run(),
+            "no-such-provider",
+            f.folder.path().to_str().unwrap(),
+            "plain",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AcpSessionError::Refused(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+    assert!(f.sessions.list().is_empty());
+}
+
+/// Empty work is not sent, and nothing is opened for it.
+#[tokio::test]
+async fn the_board_does_not_open_a_conversation_for_empty_work() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let error = f.open_for_board("  ").await.unwrap_err();
+    assert!(matches!(error, AcpSessionError::BadRequest(_)), "{error}");
+    assert_eq!(f.connects.load(Ordering::SeqCst), 0);
+}
+
+/// A conversation the board opened is still the person's to answer: its
+/// permission requests wait for them, never for the Hub.
+#[tokio::test]
+async fn a_permission_request_of_board_work_waits_for_the_person() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    let session = f.open_for_board("permission").await.unwrap();
+    let view = f
+        .until(session.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    assert_eq!(view.pending_permissions.len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        f.mock(0).find(|m| m["id"] == 900).is_none(),
+        "the Hub must not answer a permission request of board work"
+    );
+    // The next prompt is the person's: the turn is still running, so even the
+    // person waits, and there is no other way to send one.
+    let busy = f
+        .sessions
+        .prompt(&human(), session.id, "plain")
+        .await
+        .unwrap_err();
+    assert!(matches!(busy, AcpSessionError::Busy), "{busy}");
+}
+
+/// The picker reads how its work went: the agent's words of the turn and how
+/// the turn ended. A conversation the person opened is not readable this way.
+#[tokio::test]
+async fn a_board_run_reports_the_turns_words_and_end_but_a_persons_session_does_not() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            reply: Some("finished the work".into()),
+            ..Default::default()
+        },
+    );
+    let session = f
+        .open_for_board("the board's own words for the work")
+        .await
+        .unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_end")).await;
+    let state = f.sessions.board_run_state(session.id).expect("a board run");
+    assert_eq!(state.turn_text, "finished the work");
+    assert_eq!(
+        state.last_turn,
+        Some(TurnOutcome::Ended {
+            stop_reason: "end_turn".into()
+        })
+    );
+    assert_eq!(state.phase, Phase::Idle);
+    assert_eq!(state.pending_permissions, 0);
+    assert_eq!(state.board.item_id, "backlog/1");
+    let person = f
+        .sessions
+        .open(
+            &human(),
+            "synthetic-board",
+            f.folder.path().to_str().unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(f.sessions.board_run_state(person.id).is_none());
+}
+
+#[test]
+fn the_turns_words_keep_their_tail_within_the_limit() {
+    let mut buffer = String::new();
+    append_tail(&mut buffer, &"あ".repeat(TURN_TEXT_MAX));
+    append_tail(&mut buffer, "end");
+    assert!(buffer.len() <= TURN_TEXT_MAX);
+    assert!(buffer.ends_with("end"));
+    assert!(buffer.is_char_boundary(0));
+}
+
+/// Only the board-run check builds a `BoardRun`, after the board confirmed the
+/// work. Its constructor is called from no other file, so no other path can
+/// open a conversation for board work.
+#[test]
+fn only_the_board_run_check_builds_a_board_run() {
+    const ALLOWED: &[&str] = &[
+        "application/acp_sessions/tests.rs",
+        "application/board_runs.rs",
+        "application/board_runs/tests.rs",
+    ];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    let callers: Vec<String> = files
+        .iter()
+        .filter(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .contains("BoardRun::after_board_checks(")
+        })
+        .map(|path| {
+            path.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert!(!callers.is_empty());
+    for caller in &callers {
+        assert!(
+            ALLOWED.contains(&caller.as_str()),
+            "{caller} builds a BoardRun"
+        );
+    }
+}
+
+/// A board run tells its notices (a permission request waits, a turn ended)
+/// without its words; a conversation the person opened tells none.
+#[tokio::test]
+async fn a_board_run_tells_its_notices_and_a_persons_session_does_not() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            reply: Some("finished".into()),
+            ..Default::default()
+        },
+    );
+    let seen: Arc<Mutex<Vec<BoardNotice>>> = Arc::default();
+    let sink = seen.clone();
+    f.sessions
+        .set_board_notices(Arc::new(move |notice| sink.lock().unwrap().push(notice)));
+    let waiting = f.open_for_board("permission").await.unwrap();
+    f.until(waiting.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    let ended = f.open_for_board("the board's own words").await.unwrap();
+    f.until(ended.id, |v| has_kind(v, "turn_end")).await;
+    let person = f.open().await;
+    f.sessions
+        .prompt(&human(), person.id, "permission")
+        .await
+        .unwrap();
+    f.until(person.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    let notices = seen.lock().unwrap().clone();
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices.iter().any(|notice| matches!(
+        notice,
+        BoardNotice::PermissionWaiting { session, board, .. }
+            if *session == waiting.id && board.item_id == "backlog/1"
+    )));
+    assert!(notices.iter().any(|notice| matches!(
+        notice,
+        BoardNotice::TurnEnded { session, failed: false, .. } if *session == ended.id
+    )));
+}
+
+/// A turn that fails because the paid allowance ran out says so, once.
+#[tokio::test]
+async fn a_used_up_allowance_is_told_apart_from_another_error() {
+    assert!(credit_exhausted(
+        "Your credit balance is too low to access the Anthropic API."
+    ));
+    assert!(!credit_exhausted("unknown mock prompt"));
+    assert!(!credit_exhausted("rate limited, try again"));
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig {
+            fail_with: Some("Your credit balance is too low to access the Anthropic API.".into()),
+            ..Default::default()
+        },
+    );
+    let seen: Arc<Mutex<Vec<BoardNotice>>> = Arc::default();
+    let sink = seen.clone();
+    f.sessions
+        .set_board_notices(Arc::new(move |notice| sink.lock().unwrap().push(notice)));
+    let session = f.open_for_board("the board's own words").await.unwrap();
+    f.until(session.id, |v| has_kind(v, "turn_error")).await;
+    let notices = seen.lock().unwrap().clone();
+    assert!(
+        matches!(
+            notices.as_slice(),
+            [BoardNotice::AllowanceUsedUp { provider, .. }] if provider == "synthetic-board"
+        ),
+        "{notices:?}"
+    );
+}
+
+/// A stopping Hub waits for a running turn of board work, but not for one
+/// that waits for a person's answer, nor for a conversation the person opened.
+#[tokio::test]
+async fn a_stopping_hub_waits_only_for_board_turns_that_wait_for_no_one() {
+    let f = fixture_for(
+        board_registry(true),
+        "synthetic-board",
+        MockConfig::default(),
+    );
+    assert_eq!(
+        f.sessions.wait_board_turns(Duration::from_millis(50)).await,
+        0
+    );
+    let person = f.open().await;
+    f.sessions
+        .prompt(&human(), person.id, "hang")
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sessions.wait_board_turns(Duration::from_millis(50)).await,
+        0
+    );
+    let hang = f.open_for_board("hang").await.unwrap();
+    assert_eq!(
+        f.sessions
+            .wait_board_turns(Duration::from_millis(300))
+            .await,
+        1
+    );
+    let waiting = f.open_for_board("permission").await.unwrap();
+    f.until(waiting.id, |v| !v.pending_permissions.is_empty())
+        .await;
+    assert_eq!(
+        f.sessions
+            .wait_board_turns(Duration::from_millis(300))
+            .await,
+        1
+    );
+    f.sessions.cancel(&human(), hang.id).await.unwrap();
+    assert_eq!(f.sessions.wait_board_turns(WAIT).await, 0);
 }

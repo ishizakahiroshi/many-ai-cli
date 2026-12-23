@@ -147,6 +147,16 @@ async fn the_dashboard_can_open_prompt_answer_and_end_a_session() {
             break pending["request_key"].as_u64().unwrap();
         }
     };
+    // The list says how many requests wait (the sidebar counts them), without
+    // reading the saved conversations when asked with `saved=0`.
+    let (status, list) = call(
+        &http,
+        with_query(request("GET", "/api/acp/sessions", Value::Null), "saved=0"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(list["sessions"][0]["waiting_permissions"], 1);
+    assert_eq!(list["saved"], json!([]));
     let (status, _) = call(
         &http,
         request(
@@ -194,6 +204,7 @@ async fn the_dashboard_can_open_prompt_answer_and_end_a_session() {
     let (status, list) = call(&http, request("GET", "/api/acp/sessions", Value::Null)).await;
     assert_eq!(status, 200);
     assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["sessions"][0]["waiting_permissions"], 0);
     assert_eq!(list["saved"].as_array().unwrap().len(), 1);
 
     let (status, ended) = call(&http, request("POST", &format!("{base}/end"), Value::Null)).await;

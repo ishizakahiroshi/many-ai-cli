@@ -9,6 +9,9 @@ import {
   selectOldestPendingConfirmation,
   selectOldestPendingConfirmationFor,
   approvalForSelection,
+  relayRolesFromMessageData,
+  relayPlanAckFromMessageData,
+  relayConfirmationUnreadable,
   childPermissionPreviewFor,
   recordFromMessage,
   setLaunchOptionChoices,
@@ -562,5 +565,48 @@ describe('登録した AI CLI を子に選ぶ', () => {
       { value: 'devin-cli', label: 'Devin CLI' },
       { value: 'no-name', label: 'no-name' },
     ]);
+  });
+});
+
+describe('relay confirmation roles', () => {
+  const encode = (value: unknown): string => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
+  test('lists every role of the plan with its tier and folder', () => {
+    const roles = relayRolesFromMessageData(encode({
+      version: 1,
+      relay_roles: [
+        { role: 'implementation', provider: 'codex', tier: 'full', folder: '/work/repo', dangerous: true },
+        { role: 'review', provider: 'claude', tier: 'bounded', folder: '/work/repo', dangerous: false },
+      ],
+    }));
+    expect(roles.map((r) => [r.role, r.provider, r.tier, r.folder, r.dangerous])).toEqual([
+      ['implementation', 'codex', 'full', '/work/repo', true],
+      ['review', 'claude', 'bounded', '/work/repo', false],
+    ]);
+  });
+  test('an ordinary confirmation and broken data carry no roles', () => {
+    expect(relayRolesFromMessageData(encode({ version: 1 }))).toEqual([]);
+    expect(relayRolesFromMessageData('not base64!')).toEqual([]);
+    expect(relayRolesFromMessageData(undefined)).toEqual([]);
+  });
+});
+
+describe('a relay confirmation is never shown as an ordinary one', () => {
+  const encode = (value: unknown): string => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))));
+  const ack = 'a'.repeat(64);
+  const roles = [{ role: 'implementation', provider: 'codex', tier: 'bounded', folder: '/work/repo', dangerous: false }];
+  test('the plan fingerprint is read, and only a well formed one', () => {
+    expect(relayPlanAckFromMessageData(encode({ relay_roles: roles, relay_plan_ack: ack }))).toBe(ack);
+    expect(relayPlanAckFromMessageData(encode({ relay_roles: roles, relay_plan_ack: 'short' }))).toBe('');
+    expect(relayPlanAckFromMessageData('not base64!')).toBe('');
+  });
+  test('a relay whose roles or fingerprint cannot be read is unreadable (deny only)', () => {
+    const view = relayRolesFromMessageData(encode({ relay_roles: roles }));
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: view, relayPlanAck: ack })).toBe(false);
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: [], relayPlanAck: ack })).toBe(true);
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: view, relayPlanAck: '' })).toBe(true);
+    // The oversized data path: nothing is read, and it is still a relay.
+    expect(relayConfirmationUnreadable({ role: 'relay', relayRoles: relayRolesFromMessageData('A'.repeat(70000)), relayPlanAck: '' })).toBe(true);
+    // An ordinary spawn confirmation is not affected.
+    expect(relayConfirmationUnreadable({ role: 'review', relayRoles: [], relayPlanAck: '' })).toBe(false);
   });
 });

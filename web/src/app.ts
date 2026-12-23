@@ -8,9 +8,11 @@ import { probeSpan } from './debug/probe.js';
 import { t } from './i18n.js';
 import { DEFAULT_NOTIFY_SOUND_VOLUME, setNotificationVolume } from './app/notification-volume.js';
 import { apiFetch, cleanCopiedText, showToast } from './app/util.js';
+import { hostActionsAvailable } from './app/host-actions.js';
 import { DEFAULT_VOICE_GRACE_SEC, STORAGE_APPROVAL_AUTO_SWITCH_KEY, STORAGE_AUTO_APPROVAL_ENABLED_KEY, STORAGE_HIGH_RISK_CONFIRMATION_MODE_KEY, STORAGE_MOBILE_VOICE_HINT_SHOWN_KEY, STORAGE_NOTIFY_SOUND_CUSTOM_KEY, _putUserPrefsNow, getDefaultTriggerPhrase, getDefaultWakeWordPhrase, setUserPref, setVoiceEngine } from './app/user-prefs.js';
 import { DOUBLE_SEND_GUARD_MS, actionBarFocusIdx, actionBarShownAt, activeSessionId, batchFreeText, approvalAutoSwitchQueue, autoDismissTimers, batchSelections, composeEndSendTimer, isComposing, lastDoSendAt, maybeAutoSwitchToNextApproval, pendingSend, removeApprovalAutoSwitchTarget, removeFromSessionOrder, sequentialChoiceCache, sessionInputState, sessions, set_actionBarFocusIdx, set_activeSessionId, set_composeEndSendTimer, set_isComposing, set_lastDoSendAt, set_pendingSend, terminals, forgetAllAnsweredApprovals, forgetAnsweredApprovals } from './app/state.js';
 import { activateSession, render, renderSessionList, switchSessionByTab } from './app/session-list.js';
+import { resetSessionCardLimitSetting, saveSessionCardLimitSetting } from './app/session-cards.js';
 import { isApproveAllEverySession, onApproveAllChange, setApproveAll, useApproveAllConfirm } from './app/approve-all.js';
 import { orderSessions } from './app/state.js';
 import { projectKeyForSession } from './app/sidebar-tree.js';
@@ -2173,14 +2175,17 @@ inputEl.addEventListener('blur', (e) => {
   async function openDirOrCopy(btn, kind) {
     const path = btn.dataset.tooltip;
     if (!path || path === t('loading')) return;
-    try {
-      const res = await apiFetch('/api/open-dir', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind }),
-      });
-      if (res.ok) return;
-    } catch (_) {}
+    // 離れた画面では Hub がフォルダを開かない（host-actions.ts）。頼まずにパスのコピーへ進む。
+    if (hostActionsAvailable()) {
+      try {
+        const res = await apiFetch('/api/open-dir', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind }),
+        });
+        if (res.ok) return;
+      } catch (_) {}
+    }
     try {
       await navigator.clipboard.writeText(path);
       const prev = btn.dataset.tooltip;
@@ -2428,6 +2433,7 @@ inputEl.addEventListener('blur', (e) => {
 
   window.__settingsSaveAll = async () => {
     await saveIdleTimeout();
+    await saveSessionCardLimitSetting();
     await saveReconnectGrace();
 		await saveBoardNotifyMode();
     await saveLogConfig();
@@ -2525,6 +2531,7 @@ inputEl.addEventListener('blur', (e) => {
     const logMaxSizeEl = document.getElementById('log-max-size');
     const logMaxBackupsEl = document.getElementById('log-max-backups');
     if (idleTimeoutEl) idleTimeoutEl.value = '60';
+    resetSessionCardLimitSetting();
     if (reconnectGraceEl) reconnectGraceEl.value = '60';
     if (logEnabledEl) logEnabledEl.checked = true;
     const logSessionEnabledEl2 = document.getElementById('log-session-enabled');

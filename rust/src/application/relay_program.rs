@@ -212,7 +212,23 @@ pub struct RelayProgram {
     git: RelayGit,
     state: Mutex<State>,
     started: std::sync::atomic::AtomicBool,
+    /// How long a relay an AI conductor started waits for a person (ms).
+    confirm_timeout_ms: std::sync::atomic::AtomicU64,
+    /// What a person approved, per relay id. Held only in memory: it is never
+    /// read back from `relay.json`, so editing that file and restarting the Hub
+    /// cannot widen or drop it.
+    approvals: Mutex<BTreeMap<String, RelayApproval>>,
 }
+/// The approval a relay runs under.
+#[derive(Clone, Debug)]
+enum RelayApproval {
+    /// A person started it from the dashboard (or turned confirmations off).
+    Person,
+    /// A person approved this plan when an AI conductor started it.
+    Plan(Vec<RelayRoleDisclosure>),
+}
+/// A relay start nobody answers in this long is refused.
+pub(crate) const RELAY_CONFIRM_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 pub struct RelayGuard {
     cancel: TaskCancellation,
     join: Option<tokio::task::JoinHandle<()>>,
@@ -367,6 +383,8 @@ impl RelayProgram {
             deps,
             state: Mutex::new(State::default()),
             started: false.into(),
+            confirm_timeout_ms: RELAY_CONFIRM_TIMEOUT_MS.into(),
+            approvals: Mutex::new(BTreeMap::new()),
         }))
     }
     pub fn tasks(&self) -> HubTaskHandle {
@@ -650,6 +668,7 @@ impl RelayProgram {
             }
         }
         let cfg = self.cfg()?;
+        validate_role_presets(&roles)?;
         if requires_bypass_ack(&cfg.orchestration, &roles) && !request.acknowledge_child_full_bypass
         {
             return Err(RelayError::new(
@@ -679,7 +698,31 @@ impl RelayProgram {
                 ),
             ));
         }
+        // The folders a relay runs in meet the same refusals as a spawn-child.
+        self.refuse_relay_folder(&core, &parent.snapshot, Path::new(&parent.snapshot.cwd))?;
+        if request.mode == "worktree" {
+            if let Some(repository) = repository_around(Path::new(&parent.snapshot.cwd)) {
+                self.refuse_relay_folder(&core, &parent.snapshot, &repository)?;
+            }
+            self.refuse_relay_folder(
+                &core,
+                &parent.snapshot,
+                &RelayGit::root(Path::new(&parent.snapshot.cwd), &cfg.orchestration),
+            )?;
+        }
+        // A relay an AI conductor starts is shown to a person first, once, as
+        // the whole plan; the children then start without asking again, but only
+        // inside what was approved.
+        let approval = if start_needs_a_person(actor, &roles, &cfg.orchestration) {
+            RelayApproval::Plan(
+                self.confirm_relay(&parent, &request.mode, &roles, &cfg, now)
+                    .await?,
+            )
+        } else {
+            RelayApproval::Person
+        };
         let id = format!("r{}-{}", parent.binding.session.0, now.unix_nanos());
+        lock(&self.approvals).insert(id.clone(), approval);
         let start_id_claim = self.claim_start_id(&id)?;
         let _start_parent_claim = self.claim_start_parent(parent.binding.session)?;
         let mut admission = self.reserve(parent.binding.session, 2)?;
@@ -1224,6 +1267,8 @@ impl RelayProgram {
             .details(LiveSessionId(run.file.parent_session_id))
             .ok_or_else(RelayError::parent)?;
         let role_settings = run.file.roles.get(role).cloned().unwrap_or_default();
+        self.check_approved_child(run, role, &role_settings)?;
+        self.refuse_relay_folder(&core, &parent.snapshot, Path::new(&run.file.child_cwd))?;
         let extra_admission = if replace.is_none()
             && (role == STRONG
                 || !core.admission_matches(&run.admission, parent.binding.session, 1))
@@ -1458,11 +1503,241 @@ pub fn requires_bypass_ack(
                 .values()
                 .any(|r| r.permission_preset.trim().is_empty()))
 }
+/// A permission preset the schema does not know is refused. The tier table
+/// treats any other string as full access, so letting one through would turn
+/// a typo (or a hostile value) into a full bypass child.
+fn validate_role_presets(roles: &BTreeMap<String, Role>) -> Result<(), RelayError> {
+    for (name, role) in roles {
+        let preset = config::normalize_permission_preset(&role.permission_preset);
+        config::validate_permission_preset(&preset).map_err(|error| {
+            RelayError::new(400, "bad_request", format!("role {name}: {error}"))
+        })?;
+    }
+    Ok(())
+}
+/// Whether a relay start must be shown to a person: it came from a session's own
+/// credential (an AI conductor, not the dashboard) and `spawn_confirm_mode`
+/// asks for confirmations of the roles it would run.
+fn start_needs_a_person(
+    actor: RelayParent,
+    roles: &BTreeMap<String, Role>,
+    cfg: &config::OrchestrationConfig,
+) -> bool {
+    actor.binding.is_some() && confirmations_apply(roles, cfg)
+}
+/// Whether `spawn_confirm_mode` asks for a confirmation of these roles.
+fn confirmations_apply(roles: &BTreeMap<String, Role>, cfg: &config::OrchestrationConfig) -> bool {
+    match config::effective_spawn_confirm_mode(&cfg.spawn_confirm_mode) {
+        "off" => false,
+        "providers" => roles.values().any(|role| {
+            cfg.spawn_confirm_providers
+                .iter()
+                .any(|name| name.trim().eq_ignore_ascii_case(role.provider.trim()))
+        }),
+        _ => true,
+    }
+}
+impl RelayProgram {
+    /// Puts the plan up on the dashboard (through the same confirmation the
+    /// spawn dialog uses) and waits for the person. Approval counts only with
+    /// the dashboard's proof (the executor checks it). A refusal, a timeout or
+    /// a shutdown means the relay does not start.
+    async fn confirm_relay(
+        &self,
+        parent: &SessionDetails,
+        mode: &str,
+        roles: &BTreeMap<String, Role>,
+        cfg: &config::Config,
+        now: Timestamp,
+    ) -> Result<Vec<RelayRoleDisclosure>, RelayError> {
+        let parent_cwd = parent.snapshot.cwd.clone();
+        let folder = if mode == "worktree" {
+            RelayGit::root(Path::new(&parent_cwd), &cfg.orchestration)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            parent_cwd.clone()
+        };
+        let repository = repository_around(Path::new(&parent_cwd));
+        let runs_in = if mode == "worktree" {
+            format!(
+                "a new worktree of the repository at {}, made under {folder}",
+                repository
+                    .as_deref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| parent_cwd.clone())
+            )
+        } else {
+            format!("{parent_cwd} itself (no worktree)")
+        };
+        let providers = self.deps.orchestration.child_providers();
+        let mut listed = Vec::new();
+        for role in [IMPLEMENTATION, REVIEW, STRONG] {
+            let Some(settings) = roles.get(role) else {
+                continue;
+            };
+            let tier = crate::orchestration::child_options::resolve_permission(
+                &settings.provider,
+                &settings.permission_preset,
+                &settings.execution_mode,
+                &VerifiedSpawnOrigin::Autonomous,
+                &cfg.orchestration,
+            )
+            .tier;
+            listed.push(RelayRoleDisclosure {
+                role: role.into(),
+                provider: settings.provider.clone(),
+                dangerous: tier == config::PERMISSION_PRESET_FULL
+                    || providers.launch_bypass(&settings.provider),
+                own_args: crate::orchestration::child_options::is_registered_child_provider(
+                    &settings.provider,
+                ),
+                runs_in: runs_in.clone(),
+                tier,
+                folder: folder.clone(),
+            });
+        }
+        let first = listed
+            .first()
+            .map(|entry| entry.provider.clone())
+            .unwrap_or_default();
+        let body = ResolvedChildSpawn::from_request(
+            ChildSpawnRequest {
+                role: "relay".into(),
+                provider: first.clone(),
+                initial_prompt: "relay approval".into(),
+                cwd: parent_cwd,
+                force: true,
+                relay_gate: listed.clone(),
+                ..Default::default()
+            },
+            None,
+            InternalSpawnGrants::default(),
+        )?;
+        let core = self.core()?;
+        let registration = SpawnConfirmations::register(
+            core.as_ref(),
+            ConfirmationRequest {
+                parent: parent.binding.session,
+                requested_provider: first,
+                body,
+                requested_at: now,
+            },
+        )
+        .map_err(|error| {
+            RelayError::from(crate::orchestration::child_launch::admission_error(error))
+        })?;
+        self.effects(registration.effects).await?;
+        // However this wait ends (a timeout, a cancel, or the caller going away),
+        // the confirmation must not stay on the dashboard holding a slot.
+        let mut withdraw = WithdrawOnDrop {
+            core: core.clone(),
+            sink: self.deps.effects.clone(),
+            id: Some(registration.pending.id.clone()),
+        };
+        let timeout = Duration::from_millis(
+            self.confirm_timeout_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let waited = tokio::time::timeout(
+            timeout,
+            registration.waiter.wait(HttpWaitCancellation::default()),
+        )
+        .await;
+        if matches!(waited, Ok(ConfirmationWaitOutcome::Decided(_))) {
+            withdraw.id = None;
+        }
+        match waited {
+            Err(_) => Err(RelayError::new(
+                408,
+                "relay_confirmation_timeout",
+                "nobody confirmed the relay in the dashboard in time; it was not started",
+            )),
+            Ok(ConfirmationWaitOutcome::Decided(ConfirmationOutcome::Approved(_))) => Ok(listed),
+            Ok(ConfirmationWaitOutcome::Decided(ConfirmationOutcome::Refused)) => {
+                Err(RelayError::new(
+                    403,
+                    "relay_refused",
+                    "the relay was refused in the dashboard; it was not started",
+                ))
+            }
+            Ok(ConfirmationWaitOutcome::Decided(ConfirmationOutcome::SpawnFailed(error))) => {
+                Err(RelayError::from(error))
+            }
+            Ok(ConfirmationWaitOutcome::Decided(_)) => Err(RelayError::new(
+                409,
+                "relay_confirmation_closed",
+                "the relay confirmation is no longer pending; it was not started",
+            )),
+            Ok(_) => Err(RelayError::new(
+                503,
+                "relay_cancelled",
+                "the relay confirmation was cancelled; it was not started",
+            )),
+        }
+    }
+    /// A child must be one a person approved when an AI conductor started the
+    /// relay: the same role and provider, a tier no higher than the approved
+    /// one, and a folder inside the approved one.
+    fn check_approved_child(
+        &self,
+        run: &Run,
+        role: &str,
+        settings: &Role,
+    ) -> Result<(), RelayError> {
+        let approved_roles = match lock(&self.approvals)
+            .get(&run.file.orchestration_id)
+            .cloned()
+        {
+            Some(RelayApproval::Person) => return Ok(()),
+            Some(RelayApproval::Plan(list)) => list,
+            // Nothing the Hub holds: a restart dropped it (or `relay.json` was
+            // edited). A person approves again by resuming from the dashboard.
+            None => {
+                return Err(RelayError::new(
+                    503,
+                    "relay_approval_required",
+                    "this relay has no approval held by the Hub; resume it from the dashboard to approve it again",
+                ));
+            }
+        };
+        let cfg = self.cfg()?;
+        let tier = crate::orchestration::child_options::resolve_permission(
+            &settings.provider,
+            &settings.permission_preset,
+            &settings.execution_mode,
+            &VerifiedSpawnOrigin::Autonomous,
+            &cfg.orchestration,
+        )
+        .tier;
+        let cwd = Path::new(&run.file.child_cwd);
+        let allowed = approved_roles.iter().any(|approved| {
+            approved.role == role
+                && approved.provider == settings.provider
+                && crate::orchestration::child_options::tier_rank(&tier)
+                    <= crate::orchestration::child_options::tier_rank(&approved.tier)
+                && crate::orchestration::child_launch::within(cwd, Path::new(&approved.folder))
+        });
+        if allowed {
+            Ok(())
+        } else {
+            Err(RelayError::new(
+                403,
+                "relay_child_not_approved",
+                format!(
+                    "role {role} ({} at {tier}) is not in what was approved for this relay",
+                    settings.provider
+                ),
+            ))
+        }
+    }
+}
 fn validate_roles(
     mut roles: BTreeMap<String, Role>,
     cfg: &config::Config,
     providers: &crate::orchestration::child_options::RegisteredProviders,
 ) -> Result<BTreeMap<String, Role>, RelayError> {
+    validate_role_presets(&roles)?;
     roles.retain(|role, _| ROLES.contains(&role.as_str()));
     for role in [IMPLEMENTATION, REVIEW, STRONG] {
         if role == STRONG && !roles.contains_key(role) {
@@ -1524,4 +1799,54 @@ fn validate_roles(
         })?;
     }
     Ok(roles)
+}
+/// Withdraws a relay confirmation that is still pending when the wait ends
+/// without an answer (timeout, cancel, dropped request).
+struct WithdrawOnDrop {
+    core: Arc<SessionEngine>,
+    sink: Weak<dyn CoreEffectSink>,
+    id: Option<SpawnConfirmationId>,
+}
+impl Drop for WithdrawOnDrop {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else {
+            return;
+        };
+        let effects = self.core.withdraw_confirmation(&id);
+        if let Some(sink) = self.sink.upgrade()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = sink.apply(effects).await;
+            });
+        }
+    }
+}
+/// The nearest folder at or above `path` that holds a `.git` entry.
+fn repository_around(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+impl RelayProgram {
+    /// The folder refusals a spawn-child applies (home or a drive root, a
+    /// credential folder, a share or device path), applied to a relay folder.
+    /// A folder that does not exist yet is judged by its nearest existing
+    /// ancestor, and a worktree is never made in a repository that is itself
+    /// home or a drive root.
+    fn refuse_relay_folder(
+        &self,
+        core: &SessionEngine,
+        snapshot: &SessionSnapshot,
+        folder: &Path,
+    ) -> Result<(), RelayError> {
+        let Some(existing) = folder.ancestors().find(|ancestor| ancestor.exists()) else {
+            return Ok(());
+        };
+        let executor = core.confirmation_executor()?;
+        executor
+            .child_folder(snapshot, &existing.to_string_lossy())
+            .map(|_| ())
+            .map_err(RelayError::from)
+    }
 }

@@ -44,6 +44,30 @@ pub fn claude_project_name(cwd: &str) -> String {
     }
     name
 }
+/// An AI CLI's own conversation id in the shape the Hub keeps on a session's
+/// row and may later hand back to that CLI as an argument: letters, digits,
+/// `-` and `_`, starting with a letter or digit, at most 128 bytes. A path or
+/// an option is never such an id.
+pub fn conversation_id_shape(id: &str) -> bool {
+    id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+/// The conversation id a transcript file is named after, read from the name
+/// alone (the file is not opened): a stem that is a UUID (`<uuid>.jsonl`), or
+/// a stem that ends in `-<uuid>` (`rollout-<time>-<uuid>.jsonl`). The same
+/// rule for every provider; a name without one gives `None`.
+pub fn conversation_id_in_file_name(path: &std::path::Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    if uuid(stem) {
+        return Some(stem.to_owned());
+    }
+    let start = stem.len().checked_sub(37)? + 1;
+    let tail = stem.get(start..)?;
+    (stem.as_bytes()[start - 1] == b'-' && uuid(tail)).then(|| tail.to_owned())
+}
 pub fn codex_user_thread(parent: &str, source: &str) -> bool {
     parent.is_empty() && matches!(source, "" | "user")
 }
@@ -212,4 +236,51 @@ pub fn grok_path_unescape(raw: &str) -> Option<String> {
         }
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    const ID: &str = "0f0e0d0c-0b0a-4908-8706-050403020100";
+    #[test]
+    fn a_conversation_id_is_read_from_the_file_name_only_in_the_two_known_shapes() {
+        let id = |name: &str| conversation_id_in_file_name(&Path::new("synthetic").join(name));
+        assert_eq!(id(&format!("{ID}.jsonl")).as_deref(), Some(ID));
+        assert_eq!(
+            id(&format!("rollout-2026-01-02T03-04-05-{ID}.jsonl")).as_deref(),
+            Some(ID)
+        );
+        for name in [
+            "transcript.jsonl".to_owned(),
+            "synthetic-session.jsonl".to_owned(),
+            format!("rollout{ID}.jsonl"),
+            format!("{ID}-suffix.jsonl"),
+            format!("x{ID}.jsonl"),
+            ID[1..].to_owned() + ".jsonl",
+            String::new(),
+        ] {
+            assert_eq!(id(&name), None, "{name}");
+        }
+    }
+    #[test]
+    fn only_an_argument_safe_conversation_id_is_kept() {
+        for good in [ID, "sess_a", "A1-b2"] {
+            assert!(conversation_id_shape(good), "{good}");
+        }
+        let long = "a".repeat(129);
+        for bad in [
+            "",
+            "-rf",
+            "_x",
+            "../x",
+            "a b",
+            "a/b",
+            r"a\b",
+            "--resume",
+            long.as_str(),
+        ] {
+            assert!(!conversation_id_shape(bad), "{bad}");
+        }
+    }
 }

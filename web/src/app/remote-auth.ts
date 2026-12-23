@@ -1,6 +1,6 @@
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
-import { apiFetch, apiFetchVerified, showToast } from './util.js';
+import { adoptRotatedToken, apiFetch, apiFetchVerified, showToast } from './util.js';
 import { appConfirm } from './settings.js';
 
 // ---- リモートアクセス保護（plan_hub-remote-auth.md C3）----
@@ -35,12 +35,12 @@ async function revokeAll(btn: HTMLElement): Promise<void> {
       return;
     }
     const data = await res.json().catch(() => ({}));
-    // このPC自身も新URLでの再ログインになる。新 token 入り URL へ誘導する。
-    if (data && typeof data.hub_url === 'string' && data.hub_url) {
-      location.href = data.hub_url;
-    } else {
-      location.reload();
-    }
+    // この画面自身も新しい token に切り替わる。新 token は、今この画面を開いている origin
+    // （送る前に hub-proof で確かめた相手）の保存先にだけ入れ、URL には載せない。
+    // 固定の 127.0.0.1 の URL へ移すと、別の端末・別のポートでは token が別のプログラムへ
+    // 渡るか、履歴に残る（監査 C03）。保存できなければ、token なしの再読み込みで再認証へ進む。
+    adoptRotatedToken(data?.token);
+    location.reload();
   } catch (_) {
     showToast(t('revoke_all_failed'), btn);
   }

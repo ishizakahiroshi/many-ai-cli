@@ -100,7 +100,7 @@ Hub のパーサと同じ正規表現で **「表の行数」と「パーサが�
 実ファイルをパーサに通して、新コマンドが取得できるか確認できる。`rust/src/application/slash_commands/tests.rs` に一時テストを置き、`markdown::parse` に実ファイルの中身を渡す:
 
 ```powershell
-cargo +1.90.0 test --manifest-path rust/Cargo.toml <一時テスト名> -- --nocapture
+cargo +1.100.1 test --manifest-path rust/Cargo.toml <一時テスト名> -- --nocapture
 ```
 
 - パース件数とファイルの行数（`| \`/` で始まる行数）が一致すればパース漏れなし。

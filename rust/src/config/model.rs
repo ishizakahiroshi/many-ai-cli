@@ -558,6 +558,42 @@ pub struct HubConfig {
     pub terminal_color: String,
     #[serde(rename = "ai_launch_shell")]
     pub ai_launch_shell: String,
+    /// How many stopped sessions the session cards keep: 10, 20 or 30
+    /// (`session_card_limit`). Unset (0) is the default 20. A value written by
+    /// hand that is none of these is kept as written (or as -1 when it is not
+    /// a number) so `warnings` can name it, and the default applies. Rust only.
+    #[serde(
+        rename = "session_card_limit",
+        deserialize_with = "deserialize_lenient_int"
+    )]
+    pub session_card_limit: i64,
+}
+/// The numbers of stopped sessions the session cards may keep.
+pub const SESSION_CARD_LIMITS: [i64; 3] = [10, 20, 30];
+pub const SESSION_CARD_LIMIT_DEFAULT: i64 = 20;
+/// The number of session cards in effect for a saved value.
+pub fn session_card_limit(saved: i64) -> i64 {
+    if SESSION_CARD_LIMITS.contains(&saved) {
+        saved
+    } else {
+        SESSION_CARD_LIMIT_DEFAULT
+    }
+}
+/// A whole number a person may write by hand. An integer (or text that reads
+/// as one) is kept; anything else (other text, a fraction, a list) becomes -1,
+/// never a failure of the whole file. Null keeps 0.
+fn deserialize_lenient_int<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i64, D::Error> {
+    Ok(lenient_int(&Value::deserialize(deserializer)?))
+}
+fn lenient_int(value: &Value) -> i64 {
+    match value {
+        Value::Null => 0,
+        Value::Number(n) => n.as_i64().unwrap_or(-1),
+        Value::String(s) => s.trim().parse().unwrap_or(-1),
+        _ => -1,
+    }
 }
 impl Default for HubConfig {
     fn default() -> Self {
@@ -577,6 +613,7 @@ impl Default for HubConfig {
             env_kind: String::new(),
             terminal_color: String::new(),
             ai_launch_shell: "auto".into(),
+            session_card_limit: 0,
         }
     }
 }
@@ -2207,6 +2244,13 @@ pub(super) fn schema(kind: &str) -> &'static [Field] {
                 yomit: false,
                 jomit: false,
             },
+            Field {
+                yaml: "session_card_limit",
+                json: "session_card_limit",
+                kind: "LenientInt",
+                yomit: true,
+                jomit: true,
+            },
         ],
         "InputConfig" => &[Field {
             yaml: "deferred_enter_ms",
@@ -3116,7 +3160,7 @@ fn zero(kind: &str) -> Value {
     }
     match kind {
         "bool" => Value::Bool(false),
-        "int" => Value::from(0),
+        "int" | "LenientInt" => Value::from(0),
         _ => Value::String(String::new()),
     }
 }
@@ -3138,6 +3182,11 @@ fn normalize_node(
                 .map(Value::from)
                 .collect(),
         ));
+    }
+    // A Rust-only number a person may write by hand: whatever it holds, the
+    // file still loads (see `lenient_int`; `warnings` names a bad value).
+    if kind == "LenientInt" {
+        return Ok(Value::from(lenient_int(&value)));
     }
     if kind == "SubscriptionProfiles" {
         let mut out = Map::new();
@@ -3450,6 +3499,10 @@ impl Config {
             out.push(format!("custom_providers entry {id:?} duplicates another custom provider id and will not appear as a spawn option"));
         }
         out.extend(self.orchestration.launch_warnings());
+        let cards = self.hub.session_card_limit;
+        if cards != 0 && !SESSION_CARD_LIMITS.contains(&cards) {
+            out.push(format!("hub.session_card_limit is not one of 10/20/30; the session cards keep the default ({SESSION_CARD_LIMIT_DEFAULT})."));
+        }
         let raw = self.handoff.note_on_threshold.trim();
         if !matches!(raw, "" | "ask" | "auto" | "off") {
             out.push(format!("handoff.note_on_threshold {raw:?} is not one of ask/auto/off; the handoff memo button keeps the built-in default (ask)."));
@@ -3883,13 +3936,117 @@ pub struct ConfigSnapshot {
     pub revision: u64,
     pub config: Config,
 }
+/// What to do about the mode of an existing `config.yaml` (Unix).
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+enum ConfigModePlan {
+    /// Nothing is open to the group or others.
+    Keep,
+    /// Drop the group and other bits. The owner's bits are kept as they are,
+    /// so a file made read-only by its owner does not become writable.
+    Chmod(u32),
+    /// The mode cannot be changed (another user's file, or the change failed).
+    /// `readable` is whether the group or others can read it.
+    Unfixable { readable: bool },
+}
+#[allow(dead_code)]
+fn plan_config_mode(mode: u32, owned: bool) -> ConfigModePlan {
+    if mode & 0o077 == 0 {
+        ConfigModePlan::Keep
+    } else if owned {
+        ConfigModePlan::Chmod(mode & 0o700)
+    } else {
+        ConfigModePlan::Unfixable {
+            readable: mode & 0o044 != 0,
+        }
+    }
+}
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ConfigFileCheck {
+    repaired: bool,
+    warning: Option<&'static str>,
+}
+/// Makes an existing `config.yaml` private without following a symlink and
+/// without resolving the path again. A missing file is left for creation.
+/// Where the mode cannot be fixed, the Hub still starts unless the group or
+/// others can read the file (it holds the Hub token); otherwise a warning is
+/// returned for the log.
+fn secure_existing_config_file(
+    directory: &crate::files::safe_fs::Dir,
+) -> Result<ConfigFileCheck, ConfigError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let file = match directory.open_file("config.yaml", false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(ConfigFileCheck::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        let mode = metadata.mode() & 0o777;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let owned = metadata.uid() == unsafe { libc::geteuid() };
+        let plan = match plan_config_mode(mode, owned) {
+            ConfigModePlan::Chmod(target)
+                if file
+                    .set_permissions(std::fs::Permissions::from_mode(target))
+                    .is_err() =>
+            {
+                ConfigModePlan::Unfixable {
+                    readable: mode & 0o044 != 0,
+                }
+            }
+            plan => plan,
+        };
+        match plan {
+            ConfigModePlan::Keep => Ok(ConfigFileCheck {
+                repaired: false,
+                warning: (!owned).then_some("config.yaml belongs to another user"),
+            }),
+            ConfigModePlan::Chmod(_) => Ok(ConfigFileCheck {
+                repaired: true,
+                warning: None,
+            }),
+            ConfigModePlan::Unfixable { readable: true } => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "config.yaml can be read by others and its permissions cannot be changed",
+            )
+            .into()),
+            ConfigModePlan::Unfixable { readable: false } => Ok(ConfigFileCheck {
+                repaired: false,
+                warning: Some("config.yaml permissions could not be tightened"),
+            }),
+        }
+    }
+    #[cfg(windows)]
+    {
+        match directory.claim_private_file("config.yaml", false) {
+            Ok(()) => Ok(ConfigFileCheck::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ConfigFileCheck::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = directory;
+        Ok(ConfigFileCheck::default())
+    }
+}
 pub struct ConfigStore {
     paths: RuntimePaths,
     state: Mutex<ConfigSnapshot>,
     recovered_from_invalid_yaml: bool,
+    config_permissions_repaired: bool,
+    config_permission_warning: Option<&'static str>,
     directory: Mutex<Option<Arc<crate::files::safe_fs::Dir>>>,
 }
 impl ConfigStore {
+    pub(crate) fn runtime_paths(&self) -> &RuntimePaths {
+        &self.paths
+    }
+
     pub fn new(paths: RuntimePaths, mut config: Config) -> Result<Self, ConfigError> {
         config.apply_defaults(&paths);
         config.validate()?;
@@ -3901,6 +4058,8 @@ impl ConfigStore {
                 config,
             }),
             recovered_from_invalid_yaml: false,
+            config_permissions_repaired: false,
+            config_permission_warning: None,
             directory: Mutex::new(None),
         })
     }
@@ -4064,6 +4223,9 @@ impl ConfigStore {
         if paths.is_trial() {
             checked_trial_path(&paths, &path)?;
         }
+        // The folder alone is not enough: a config.yaml copied or restored with
+        // a loose mode or ACL keeps it, and holds the Hub token (audit C30).
+        let checked = secure_existing_config_file(&directory)?;
         let mut recovered = false;
         let text = directory
             .read("config.yaml", 8 * 1024 * 1024 + 1)
@@ -4103,7 +4265,20 @@ impl ConfigStore {
         let mut store = Self::new(paths, config)?;
         store.directory = Mutex::new(Some(directory));
         store.recovered_from_invalid_yaml = recovered;
+        store.config_permissions_repaired = checked.repaired;
+        store.config_permission_warning = checked.warning;
         Ok(store)
+    }
+    /// Whether loading found `config.yaml` readable by others and made it
+    /// private (Unix only: on Windows the ACL is reset without reporting a
+    /// change). The Hub notes this in its log.
+    pub fn config_permissions_repaired(&self) -> bool {
+        self.config_permissions_repaired
+    }
+    /// A note for the Hub log when `config.yaml` could not be made private but
+    /// nothing else can read it.
+    pub fn config_permission_warning(&self) -> Option<&'static str> {
+        self.config_permission_warning
     }
     pub fn recovered_from_invalid_yaml(&self) -> bool {
         self.recovered_from_invalid_yaml
@@ -4464,7 +4639,8 @@ const CLAUDE_SANDBOXED_BOUNDED_TOOLS: &[&str] = &[
     "Bash(git log)",
     "Bash(git log *)",
     "Bash(git add *)",
-    "Bash(git commit *)",
+    "Bash(git commit -m *)",
+    "Bash(git commit -am *)",
     "Bash(go test *)",
     "Bash(go vet *)",
     "Bash(gofmt *)",
@@ -4476,7 +4652,10 @@ const CLAUDE_SANDBOXED_BOUNDED_TOOLS: &[&str] = &[
 /// `go vet -vettool`, `bun run check`) or writes where its flags say (`git log`
 /// and `git diff --output`, `gofmt -w`) would do so with the user's full
 /// rights, so the list keeps reads, edits, `git add` and `git commit` (the
-/// wrapper turns the repository's Git hooks off for it). Claude Code still
+/// wrapper turns the repository's Git hooks off for it). A commit is allowed
+/// only as `git commit -m` / `-am`: Git refuses `-m` together with the options
+/// that read a message or a commit from elsewhere (`-F`, `-C`, `-c`), however
+/// they are spelled or joined (followup of audit C09). Claude Code still
 /// runs the read-only forms of `git status`, `git diff` and `git log` without
 /// a rule, and asks for, so in this tier refuses, a form that writes (U49).
 const CLAUDE_UNSANDBOXED_BOUNDED_TOOLS: &[&str] = &[
@@ -4488,18 +4667,18 @@ const CLAUDE_UNSANDBOXED_BOUNDED_TOOLS: &[&str] = &[
     "NotebookEdit",
     "TodoWrite",
     "Bash(git add *)",
-    "Bash(git commit *)",
+    "Bash(git commit -m *)",
+    "Bash(git commit -am *)",
 ];
 
 /// Copilot has no sandbox either. A tool outside its list waits for the user's
 /// answer in the Hub rather than being refused, so tests, checks and Git's
-/// reading commands stay possible with that answer (U49).
-const COPILOT_BOUNDED_TOOLS: &[&str] = &[
-    "write",
-    "shell(git status:*)",
-    "shell(git add:*)",
-    "shell(git commit:*)",
-];
+/// reading commands stay possible with that answer (U49). `git add` and
+/// `git commit` wait for that answer too: Copilot's rules cannot be limited to
+/// the `-m` form, and `git commit -F <file>` or `--pathspec-from-file` would
+/// read a file outside the folder into the commit or the error (followup of
+/// audit C09, 2026-12-16). The dashboard shows the whole command.
+const COPILOT_BOUNDED_TOOLS: &[&str] = &["write", "shell(git status:*)"];
 
 fn default_bounded_allowed_tools(provider: &str) -> &'static [&'static str] {
     match provider {
@@ -4870,12 +5049,10 @@ fn session_order_http(bytes: &[u8]) -> Vec<i64> {
                         }
                     }
                 }
-                Some(b'-' | b'0'..=b'9') => {
-                    if !source.parse::<f64>().is_ok_and(f64::is_finite) {
-                        return Err(<serde_json::Error as serde::de::Error>::custom(
-                            "session-order number overflows float64",
-                        ));
-                    }
+                Some(b'-' | b'0'..=b'9') if !source.parse::<f64>().is_ok_and(f64::is_finite) => {
+                    return Err(<serde_json::Error as serde::de::Error>::custom(
+                        "session-order number overflows float64",
+                    ));
                 }
                 _ => {}
             }
@@ -5133,9 +5310,21 @@ mod launch_helper_tests {
         };
         for list in [CLAUDE_UNSANDBOXED_BOUNDED_TOOLS, COPILOT_BOUNDED_TOOLS] {
             assert!(!list.iter().any(|tool| runs_or_writes(tool)), "{list:?}");
-            // Committing stays possible; the wrapper turns the hooks off.
-            assert!(list.iter().any(|tool| tool.contains("git commit")));
         }
+        // Claude commits only with `-m` (the wrapper turns the hooks off);
+        // Copilot asks the person for every `git add` and `git commit`.
+        for list in [
+            CLAUDE_SANDBOXED_BOUNDED_TOOLS,
+            CLAUDE_UNSANDBOXED_BOUNDED_TOOLS,
+        ] {
+            let commits: Vec<_> = list.iter().filter(|t| t.contains("git commit")).collect();
+            assert_eq!(
+                commits,
+                [&"Bash(git commit -m *)", &"Bash(git commit -am *)"],
+                "{list:?}"
+            );
+        }
+        assert_eq!(COPILOT_BOUNDED_TOOLS, ["write", "shell(git status:*)"]);
         // In the sandbox, Claude keeps the list the Go version had.
         assert!(CLAUDE_SANDBOXED_BOUNDED_TOOLS.contains(&"Bash(go test *)"));
         let expected = if CLAUDE_SANDBOX {
@@ -5153,7 +5342,7 @@ mod launch_helper_tests {
     fn bounded_tools_keep_narrow_defaults_and_explicit_empty_overrides() {
         let mut config = OrchestrationConfig::default();
         let default = config.bounded_allowed_tools_for(" claude ");
-        assert_eq!(default.len(), if CLAUDE_SANDBOX { 20 } else { 9 });
+        assert_eq!(default.len(), if CLAUDE_SANDBOX { 21 } else { 10 });
         assert_eq!(default[0], "Read");
         for forbidden in [
             "Bash(git push *)",
@@ -5163,7 +5352,7 @@ mod launch_helper_tests {
         ] {
             assert!(!default.iter().any(|tool| tool == forbidden));
         }
-        assert_eq!(config.bounded_allowed_tools_for("copilot").len(), 4);
+        assert_eq!(config.bounded_allowed_tools_for("copilot").len(), 2);
         for provider in ["codex", "opencode", "grok", "CLAUDE", ""] {
             assert!(config.bounded_allowed_tools_for(provider).is_empty());
         }
@@ -5332,5 +5521,27 @@ mod launch_helper_tests {
         }
         let error = split_command_line("my-cli\n").unwrap_err();
         assert!(error.to_string().contains("control character (0x0a)"));
+    }
+}
+
+#[cfg(test)]
+mod config_mode_tests {
+    use super::*;
+    #[test]
+    fn audit_c8_config_mode_plan_never_adds_write_and_refuses_only_readable_unfixable() {
+        assert_eq!(plan_config_mode(0o600, true), ConfigModePlan::Keep);
+        assert_eq!(plan_config_mode(0o400, true), ConfigModePlan::Keep);
+        assert_eq!(plan_config_mode(0o644, true), ConfigModePlan::Chmod(0o600));
+        assert_eq!(plan_config_mode(0o444, true), ConfigModePlan::Chmod(0o400));
+        assert_eq!(plan_config_mode(0o755, true), ConfigModePlan::Chmod(0o700));
+        assert_eq!(
+            plan_config_mode(0o644, false),
+            ConfigModePlan::Unfixable { readable: true }
+        );
+        assert_eq!(
+            plan_config_mode(0o620, false),
+            ConfigModePlan::Unfixable { readable: false }
+        );
+        assert_eq!(plan_config_mode(0o600, false), ConfigModePlan::Keep);
     }
 }

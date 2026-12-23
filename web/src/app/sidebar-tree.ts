@@ -23,6 +23,7 @@
 // 由来: docs/local/plan_sidebar-placement-tree_c2_tree-fn.md
 
 import type { SessionSnapshot } from '../types/proto.js';
+import { sessionCardActivityMs, type SessionCard } from './session-cards-model.js';
 
 /** git 管理外など、プロジェクトを特定できないセッションが入る器。 */
 export const NO_PROJECT_KEY = '__no_project__';
@@ -307,6 +308,44 @@ export function moveToSiblingFront(order: number[], sessions: SessionSnapshot[],
   const anchor = next.indexOf(firstID);
   next.splice(anchor === -1 ? 0 : anchor, 0, id);
   return next;
+}
+
+// ---- 止まった会話のカード（「最近の会話」） -----------------------------------
+//
+// 動いている物は上の木に全部入る。止まった物（Hub の /api/session-cards）は木の後ろの
+// 1 つの器「最近の会話」に、新しい順で並べる。ここも配置を決める唯一の場所に含める。
+//
+// 規則:
+//   1. Hub がまだその止まったセッションを持っていて（live_session_id）、それが今の一覧
+//      （上の木）に居るなら、器には入れない。同じ会話のカードを 2 枚にしない
+//   2. 同じ行（session_db_id）は 1 枚だけ
+//   3. 新しい順（最後の出力 → 終わった時刻 → 始めた時刻）。同じなら番号の大きい方が先
+//   4. 本数は設定の本数まで。動いている物の数では減らさない
+//   5. 木（multi-pane のスロット順・スワイプ順）には入れない。押すと前の画面が出るだけで、
+//      セッションとして開くものではないため
+
+export interface StoppedCardListInput {
+  cards: SessionCard[];
+  /** 今の一覧（WebSocket の snapshot）に居るセッションの番号。 */
+  liveSessionIds: Iterable<number>;
+  /** 設定の本数（10・20・30）。 */
+  limit: number;
+}
+
+export function buildStoppedCardList(input: StoppedCardListInput): SessionCard[] {
+  const live = new Set<number>();
+  for (const id of input.liveSessionIds) live.add(Number(id));
+  const seen = new Set<number>();
+  const picked: SessionCard[] = [];
+  for (const card of Array.isArray(input.cards) ? input.cards : []) {
+    if (!card || seen.has(card.session_db_id)) continue;
+    seen.add(card.session_db_id);
+    if (card.live_session_id !== null && live.has(card.live_session_id)) continue;
+    picked.push(card);
+  }
+  picked.sort((a, b) => sessionCardActivityMs(b) - sessionCardActivityMs(a) || b.session_db_id - a.session_db_id);
+  const limit = Math.max(0, Math.floor(Number(input.limit) || 0));
+  return picked.slice(0, limit);
 }
 
 /**

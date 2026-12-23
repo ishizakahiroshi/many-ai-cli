@@ -76,11 +76,10 @@ fn pin_lockout_message(alert: &crate::hub::pin::LockoutAlert) -> (String, String
 }
 pub fn request_device_hash(request: &Request) -> String {
     let mut identity = request.remote_addr.clone();
-    if auth::is_loopback(&identity) {
-        let login = simple_lower(request.header("Tailscale-User-Login").trim());
-        if !login.is_empty() {
-            identity = format!("tailscale:{login}");
-        }
+    // Only a login `tailscaled` set stands for a person; the header alone is
+    // what any local program can send (audit C06).
+    if let Some(login) = auth::verified_tailscale_login(request) {
+        identity = format!("tailscale:{}", simple_lower(&login));
     }
     let identity = auth::remote_ip(&identity)
         .map(|ip| ip.to_string())

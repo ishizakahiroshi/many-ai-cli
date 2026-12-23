@@ -110,7 +110,7 @@ impl SocketRegistry {
     }
     fn next_id(&self) -> Result<u64, SessionError> {
         self.next_connection
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map(|n| n + 1)
             .map_err(|_| SessionError::InvalidRequest("socket connection IDs exhausted".into()))
     }

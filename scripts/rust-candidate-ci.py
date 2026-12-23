@@ -363,7 +363,7 @@ def main() -> None:
         **stamp,
     }, indent=2) + "\n", encoding="utf-8")
     rustc = capture(["rustc", "--version", "--verbose"])
-    if not rustc.startswith("rustc 1.90.0 ") or host_from_verbose(rustc) != args.target:
+    if not rustc.startswith("rustc 1.100.1 ") or host_from_verbose(rustc) != args.target:
         raise SystemExit("native runner host or pinned Rust version does not match matrix target")
     go = capture(["go", "version"])
     bun = capture(["bun", "--version"])
@@ -375,7 +375,7 @@ def main() -> None:
         raise SystemExit("source changed during toolchain validation")
     env = os.environ.copy()
     env.update({
-        "RUSTUP_TOOLCHAIN": "1.90.0", "GOTOOLCHAIN": "local",
+        "RUSTUP_TOOLCHAIN": "1.100.1", "GOTOOLCHAIN": "local",
         "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
         "CARGO_PROFILE_TEST_DEBUG": "0", "CARGO_BUILD_JOBS": "2",
         "MANY_AI_BUILD_VERSION": stamp['version'],

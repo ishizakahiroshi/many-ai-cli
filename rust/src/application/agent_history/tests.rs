@@ -342,10 +342,7 @@ fn metadata_nearest_ignores_bad_candidates_and_refuses_claude_tie_codex_subsecon
     );
     assert!(discovery::structured_path(&f.paths, &identity).is_none());
     identity.provider = "codex".into();
-    let date = crate::proto::time::utc(now())
-        .unwrap()
-        .with_timezone(&chrono::Local);
-    use chrono::Datelike;
+    let date = crate::proto::time::local_date(now()).unwrap();
     let dir = Path::new(&identity.home_dir)
         .join(".codex/sessions")
         .join(format!(
@@ -372,12 +369,10 @@ async fn codex_chat_waits_for_own_rollout_when_other_threads_share_the_workspace
     let f = fixture();
     let binding = register(&f, "codex", 1304, "").await;
     let identity = f.owner.identity(binding.session).unwrap();
-    let date = crate::proto::time::utc(now())
-        .unwrap()
-        .with_timezone(&chrono::Local);
+    let date = crate::proto::time::local_date(now()).unwrap();
     let dir = Path::new(&identity.home_dir)
         .join(".codex/sessions")
-        .join(date.format("%Y/%m/%d").to_string());
+        .join(date.strftime("%Y/%m/%d").to_string());
     let rollout = |name: &str, stamp: &str, source: &str, parent: &str| {
         let meta = json!({"type":"session_meta","payload":{
             "cwd":identity.cwd,"timestamp":stamp,"thread_source":source,"parent_thread_id":parent

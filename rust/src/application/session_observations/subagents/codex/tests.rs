@@ -11,7 +11,7 @@ fn fixture() -> (
     let installed = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::trial(root.path(), 49317, installed.path()).unwrap();
     let now = Timestamp::now();
-    let date = utc(now).unwrap().with_timezone(&Local);
+    let date = local_date(now).unwrap();
     let dir = root
         .path()
         .join("profile/sessions")

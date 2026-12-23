@@ -7,10 +7,10 @@ use crate::{
     config::RuntimePaths,
     proto::{
         core::*,
-        time::{Timestamp, parse_rfc3339, utc},
+        time::{Timestamp, parse_rfc3339},
     },
 };
-use chrono::{Datelike, Local};
+use jiff::ToSpan;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -117,9 +117,9 @@ pub(super) fn thread_switch(
                     })
             })
             .collect();
-        let start_date = utc(start).ok()?.with_timezone(&Local).date_naive();
-        let end_date = utc(now).ok()?.with_timezone(&Local).date_naive();
-        let mut day = start_date.max(end_date - chrono::Duration::days(2));
+        let start_date = crate::proto::time::local_date(start).ok()?;
+        let end_date = crate::proto::time::local_date(now).ok()?;
+        let mut day = start_date.max(end_date.checked_sub(2.days()).ok()?);
         let mut best: Option<(Timestamp, PathBuf)> = None;
         while day <= end_date {
             let dir = root
@@ -199,7 +199,7 @@ pub(super) fn thread_switch(
                     }
                 }
             }
-            day = day.succ_opt()?;
+            day = day.tomorrow().ok()?;
         }
         if best.is_some() && !peers.is_empty() {
             Some((None, true))

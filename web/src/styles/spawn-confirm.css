@@ -139,6 +139,72 @@
   font-size: var(--fs-sm);
 }
 
+/* ── relay の役の一覧（spawn-confirm.ts の relayRolesHtml） ──
+   全部の役を承認する前に読ませる表。危険（全許可）の行は警告色で目立たせ、
+   長いパスは表の幅の中で折り返す（はみ出すと右端の役が読めない）。 */
+.spawn-confirm-relay {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.spawn-confirm-relay-intro {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+.spawn-confirm-relay-roles {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+.spawn-confirm-relay-roles th,
+.spawn-confirm-relay-roles td {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.spawn-confirm-relay-roles th {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--bg-elev);
+}
+.spawn-confirm-relay-roles th:last-child,
+.spawn-confirm-relay-roles td:last-child { width: 40%; }
+.spawn-confirm-relay-roles td.spawn-confirm-path {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+  word-break: break-all;
+}
+.spawn-confirm-relay-roles tr.spawn-confirm-relay-danger td {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+.spawn-confirm-relay-danger-mark {
+  color: var(--danger);
+  font-weight: 700;
+}
+.spawn-confirm-relay-runs-in,
+.spawn-confirm-relay-own-args {
+  margin-top: 2px;
+  font-family: inherit;
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+}
+/* 見えない文字を含む値の注記（AI が渡したモデル名など。入力の値そのものは変えない）。 */
+.spawn-confirm-invisible-note {
+  color: var(--danger);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+
 /* ── 変更できる情報（CLI / モデル） ── */
 .spawn-confirm-fields {
   display: grid;
@@ -263,6 +329,9 @@
   flex-shrink: 0;
 }
 .spawn-confirm-status[hidden] { display: none; }
+/* 本文の中に出す知らせ（relay の役の一覧を読めないとき）は、本文の余白に合わせ、警告色にする。 */
+.spawn-confirm-body .spawn-confirm-status { padding: 0; }
+.spawn-confirm-status.is-error { color: var(--danger); }
 .spawn-confirm-processing {
   font-size: var(--fs-md);
   color: var(--muted);

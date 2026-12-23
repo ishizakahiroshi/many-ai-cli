@@ -1,5 +1,4 @@
 use super::*;
-use chrono::{Timelike, Utc};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -10,14 +9,8 @@ pub fn revision_id(provider: &str, parent: &str, digest: &str, created: &str) ->
     content_digest(format!("{provider}\n{parent}\n{digest}\n{created}").as_bytes())[..24].into()
 }
 fn now() -> String {
-    let time = Utc::now();
-    let mut out = time.format("%Y-%m-%dT%H:%M:%S").to_string();
-    if time.nanosecond() != 0 {
-        out.push('.');
-        out.push_str(format!("{:09}", time.nanosecond()).trim_end_matches('0'));
-    }
-    out.push('Z');
-    out
+    crate::proto::time::format_with_offset(crate::proto::time::Timestamp::now(), 0, true)
+        .unwrap_or_default()
 }
 fn revision_component(revision: &str) -> Result<()> {
     crate::files::safe_fs::basename(revision)
@@ -289,7 +282,10 @@ impl HistoryStore {
         };
         // Go QuarantineFile copies HEAD and intentionally leaves it in place until publication.
         let quarantine = self.backup.open(true)?.child_dir("quarantine", true)?;
-        let name = format!("{}-HEAD", Utc::now().format("%Y%m%dT%H%M%S.%9fZ"));
+        let name = format!(
+            "{}-HEAD",
+            jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S.%9fZ")
+        );
         quarantine.create_new(&name, &raw, 0o600)?;
         let payload = if revision.is_empty() {
             Definition {
@@ -405,7 +401,10 @@ impl HistoryStore {
                         && let Ok(root) = self.backup.open(true)
                         && let Ok(quarantine) = root.child_dir("quarantine", true)
                     {
-                        let name = format!("{}-HEAD", Utc::now().format("%Y%m%dT%H%M%S.%9fZ"));
+                        let name = format!(
+                            "{}-HEAD",
+                            jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S.%9fZ")
+                        );
                         let _ = quarantine.create_new(&name, &raw, 0o600);
                     }
                     loaded.diagnostics.push(diag(

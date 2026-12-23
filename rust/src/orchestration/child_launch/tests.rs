@@ -33,6 +33,7 @@ fn roots() -> (TempDir, RuntimePaths) {
     (temp, paths)
 }
 fn git_env(temp: &Path) -> BTreeMap<OsString, Option<OsString>> {
+    crate::process::git::test_gate::hold_real_git_slot();
     let empty = temp.join("empty-git-config");
     fs::write(&empty, "").unwrap();
     BTreeMap::from([
@@ -215,6 +216,223 @@ fn cwd_resolution_uses_parent_then_hub_and_preserves_source_lexical_paths() {
         Path::new("/synthetic/home/project"),
         Some(Path::new("/synthetic/home"))
     ));
+}
+#[test]
+fn broad_folder_check_ignores_case_and_the_verbatim_prefix() {
+    assert!(
+        cwd_too_broad(
+            Path::new("/Synthetic/Home"),
+            Some(Path::new("/synthetic/home"))
+        ) == cfg!(windows)
+    );
+    #[cfg(windows)]
+    for path in [
+        r"\\?\C:\Windows",
+        r"\\?\c:\users",
+        r"C:\USERS",
+        r"C:\Program Files\",
+        r"c:/windows",
+    ] {
+        assert!(cwd_too_broad(Path::new(path), None), "{path}");
+    }
+    #[cfg(windows)]
+    {
+        assert!(cwd_too_broad(
+            Path::new(r"\\?\C:\Synthetic\HOME"),
+            Some(Path::new(r"c:\synthetic\home"))
+        ));
+        assert!(cwd_too_broad(
+            Path::new(r"c:\SYNTHETIC"),
+            Some(Path::new(r"C:\Synthetic\home"))
+        ));
+        assert!(!cwd_too_broad(
+            Path::new(r"C:\Synthetic\home\project"),
+            Some(Path::new(r"c:\synthetic\HOME"))
+        ));
+    }
+}
+#[test]
+fn child_cwd_refuses_network_and_device_spellings_before_touching_the_disk() {
+    let (root, paths) = roots();
+    let preparer = prep(&paths, root.path());
+    let parent = parent(root.path());
+    for raw in [
+        r"\\attacker.example\share\repo",
+        "//attacker.example/share/repo",
+        r"\\?\UNC\attacker.example\share",
+        r"\\.\pipe\x",
+    ] {
+        let error = preparer.resolve_cwd(&parent, raw).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (400, "bad_request"),
+            "{raw}"
+        );
+        assert!(
+            error.detail.contains("network share"),
+            "{raw}: {}",
+            error.detail
+        );
+        assert_eq!(
+            preparer.confine_cwd(&parent, raw).unwrap_err().status,
+            400,
+            "{raw}"
+        );
+    }
+}
+#[test]
+fn a_child_that_no_person_placed_stays_inside_the_parents_workspace() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("app/inner")).unwrap();
+    fs::create_dir_all(root.path().join("secrets")).unwrap();
+    fs::create_dir_all(root.path().join("project-sibling")).unwrap();
+    let preparer = prep(&paths, root.path());
+    // The parent works in a sub folder; the Git repository around it is the workspace.
+    let parent = parent(&repo.join("app"));
+    for inside in ["", "inner", "../app/inner", "..", "../.."] {
+        let resolved = preparer.confine_cwd(&parent, inside);
+        let expected_ok = inside != "../..";
+        assert_eq!(resolved.is_ok(), expected_ok, "{inside}: {resolved:?}");
+    }
+    for outside in [
+        root.path().join("secrets").to_string_lossy().into_owned(),
+        root.path()
+            .join("project-sibling")
+            .to_string_lossy()
+            .into_owned(),
+        "../../secrets".to_owned(),
+        "../../project-sibling".to_owned(),
+    ] {
+        let error = preparer.confine_cwd(&parent, &outside).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (403, "cwd_outside_workspace"),
+            "{outside}"
+        );
+    }
+    // Case does not move a folder out of the workspace on Windows.
+    #[cfg(windows)]
+    {
+        let upper = repo.to_string_lossy().to_uppercase();
+        assert!(preparer.confine_cwd(&parent, &upper).is_ok());
+    }
+}
+#[test]
+fn a_parent_working_in_the_home_folder_cannot_start_a_child_in_a_credential_folder() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    for dir in [".ssh", ".many-ai-cli", ".claude", ".config/tool", "project"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let preparer = prep(&paths, root.path());
+    let parent = parent(&home);
+    for secret in [".ssh", ".many-ai-cli", ".claude", ".config/tool", "project"] {
+        let error = preparer.confine_cwd(&parent, secret).unwrap_err();
+        assert!(
+            error.status == 400 || error.code == "cwd_outside_workspace",
+            "{secret}: {error:?}"
+        );
+    }
+    // A parent in a project below home still cannot reach a sibling secret folder.
+    let project = parent_in(&home.join("project"));
+    assert!(preparer.confine_cwd(&project, "../.ssh").is_err());
+}
+fn parent_in(cwd: &Path) -> SessionSnapshot {
+    parent(cwd)
+}
+#[test]
+fn the_checked_folder_is_returned_as_an_absolute_path() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("app/inner")).unwrap();
+    let preparer = prep(&paths, root.path());
+    let checked = preparer
+        .confine_cwd(&parent(&repo.join("app")), "inner")
+        .unwrap();
+    assert!(checked.is_absolute());
+    assert_eq!(
+        checked,
+        plain_disk_path(fs::canonicalize(repo.join("app/inner")).unwrap())
+    );
+}
+/// A directory link (a symlink; a junction on Windows, which needs no privilege).
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:LINK_PATH -Target $env:LINK_TARGET | Out-Null",
+            ])
+            .env("LINK_PATH", link)
+            .env("LINK_TARGET", target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+#[test]
+fn a_credential_folder_that_is_a_link_is_refused_by_where_it_really_is() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    let dev = root.path().join("dev");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(dev.join(".claude")).unwrap();
+    // `~/.claude` is a link to a folder next to the project.
+    link_dir(&home.join(".claude"), &dev.join(".claude"));
+    let preparer = prep(&paths, root.path());
+    let error = preparer.confine_cwd(&parent(&dev), ".claude").unwrap_err();
+    assert_eq!(error.code, "cwd_outside_workspace");
+}
+#[test]
+fn a_link_in_the_middle_is_resolved_before_the_launch() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("real")).unwrap();
+    link_dir(&repo.join("alias"), &repo.join("real"));
+    let preparer = prep(&paths, root.path());
+    let checked = preparer.confine_cwd(&parent(&repo), "alias").unwrap();
+    assert_eq!(
+        checked,
+        plain_disk_path(fs::canonicalize(repo.join("real")).unwrap())
+    );
+}
+#[test]
+fn a_conductor_in_a_broad_folder_is_told_to_start_in_the_project_folder() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    fs::create_dir_all(home.join("project")).unwrap();
+    let preparer = prep(&paths, root.path());
+    for requested in ["project", ""] {
+        let error = preparer.confine_cwd(&parent(&home), requested).unwrap_err();
+        assert!(
+            error
+                .detail
+                .contains("start the conductor in the project folder"),
+            "{requested:?}: {}",
+            error.detail
+        );
+    }
+}
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_workspace_cannot_lead_a_child_out_of_it() {
+    let (root, paths) = roots();
+    let repo = root.path().join("project");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(root.path().join("secrets")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("secrets"), repo.join("escape")).unwrap();
+    let preparer = prep(&paths, root.path());
+    let error = preparer.confine_cwd(&parent(&repo), "escape").unwrap_err();
+    assert_eq!(error.code, "cwd_outside_workspace");
 }
 #[test]
 fn boards_create_once_append_serially_and_preserve_ordinary_hardlink_identity() {
@@ -1034,4 +1252,72 @@ async fn confirmation_changes_record_original_resolved_provider_on_the_real_boar
     );
     let notes = f.services.notices.lock().unwrap();
     assert!(notes[0].contains("permission_preset: requested=\"full\" decided=\"attended\""));
+}
+#[tokio::test]
+async fn no_worktree_is_made_outside_the_parent_from_a_repository_that_is_home() {
+    let (root, paths) = roots();
+    let home = root.path().join("home");
+    // A dotfiles repository: the home folder itself holds the `.git`.
+    fs::create_dir_all(home.join(".git")).unwrap();
+    fs::create_dir_all(home.join("work/app")).unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let preparer = prep(&paths, root.path());
+    let cancel = TaskCancellation::default();
+    let body = ChildSpawnRequest {
+        role: "review".into(),
+        cwd: home.join("work/app").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let error = preparer
+        .prepare(
+            &parent(&project),
+            &body,
+            &worktree_config(),
+            now(),
+            &cancel,
+            |_, _| std::future::ready(Ok(())),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, SessionError::ChildLaunch { status: 403, code, .. } if code == "worktree_in_broad_repository"),
+        "{error:?}"
+    );
+    assert!(!home.join(".many-ai-cli").exists());
+}
+
+// Followups F3-5: the spawn confirmation says where an approved child runs.
+#[test]
+fn the_confirmation_names_a_new_worktree_or_the_folder_and_why() {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let plain = root.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let cfg = OrchestrationConfig::default();
+    let parent = repo.to_string_lossy().into_owned();
+    let worktree = runs_in(&parent, "sub", None, &cfg);
+    assert_eq!(worktree.kind, "worktree");
+    assert_eq!(worktree.folder, repo.join("sub").to_string_lossy());
+    assert_eq!(worktree.repository, repo.to_string_lossy());
+    let same = runs_in(&parent, "", Some(true), &cfg);
+    assert_eq!(
+        (same.kind.as_str(), same.reason.as_str()),
+        ("folder", "same_tree")
+    );
+    assert_eq!(same.folder, parent);
+    let outside = runs_in(&parent, &plain.to_string_lossy(), None, &cfg);
+    assert_eq!(
+        (outside.kind.as_str(), outside.reason.as_str()),
+        ("folder", "not_git")
+    );
+    let mut off = cfg.clone();
+    off.worktree_auto = Some(false);
+    let disabled = runs_in(&parent, "sub", None, &off);
+    assert_eq!(
+        (disabled.kind.as_str(), disabled.reason.as_str()),
+        ("folder", "disabled")
+    );
 }
