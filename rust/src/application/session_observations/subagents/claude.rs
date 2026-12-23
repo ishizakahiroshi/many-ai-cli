@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Deserializer};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
@@ -81,6 +81,15 @@ pub struct State {
     parent_stamp: Option<Stamp>,
     signals: BTreeMap<String, Signal>,
     /// agent id -> tool_use id of its newest resume (SendMessage whose result has `resumedAgentId`).
+    resumes: BTreeMap<String, String>,
+    /// Agent id of a child that started its own children -> what its transcript says
+    /// about them. A nested child's end is recorded there, never in the parent's.
+    nested: BTreeMap<String, Nested>,
+}
+#[derive(Clone)]
+struct Nested {
+    stamp: Stamp,
+    signals: BTreeMap<String, Signal>,
     resumes: BTreeMap<String, String>,
 }
 #[derive(Default, Deserialize)]
@@ -344,11 +353,38 @@ fn read_inner(
             (state.signals, state.resumes) = scan_parent(paths, parent, budget.read_time, stats);
             state.parent_stamp = stamp;
         }
+        let spawners: BTreeSet<String> = nodes
+            .values()
+            .filter(|n| nodes.contains_key(&n.parent_id))
+            .map(|n| n.parent_id.clone())
+            .collect();
+        state.nested.retain(|id, _| spawners.contains(id));
+        for id in spawners {
+            let path = subdir.join(format!("agent-{id}.jsonl"));
+            let Ok(stamp) = Stamp::read(paths, &path) else {
+                continue;
+            };
+            if state.nested.get(&id).is_none_or(|n| n.stamp != stamp) {
+                let (signals, resumes) = scan_parent(paths, &path, budget.read_time, stats);
+                state.nested.insert(
+                    id,
+                    Nested {
+                        stamp,
+                        signals,
+                        resumes,
+                    },
+                );
+            }
+        }
         for (id, node) in &mut nodes {
             let child = state.children.get_mut(id).expect("node owns child cache");
             // A newer resume starts a new run: forget the earlier verdict and judge by the
             // resume's own completion notice. Records without `resumedAgentId` never get here.
-            if let Some(run) = state.resumes.get(id)
+            let nested = state.nested.get(&node.parent_id);
+            if let Some(run) = state
+                .resumes
+                .get(id)
+                .or_else(|| nested.and_then(|n| n.resumes.get(id)))
                 && child.run_id != *run
             {
                 child.run_id = run.clone();
@@ -363,7 +399,11 @@ fn read_inner(
                 } else {
                     &child.run_id
                 };
-                if let Some(signal) = state.signals.get(key) {
+                if let Some(signal) = state
+                    .signals
+                    .get(key)
+                    .or_else(|| nested.and_then(|n| n.signals.get(key)))
+                {
                     if signal.resolved {
                         child.resolved = true;
                         child.failed = signal.failed;
@@ -401,8 +441,37 @@ fn read_inner(
                 node.finished_at = child.finished_at;
             }
         }
+        end_quiet_children_of_ended_agents(&mut state, &mut nodes, now);
     }
     Ok((finish_tree(nodes, since, budget.max_nodes, now), state))
+}
+/// The record that ends a nested child can fall out of the bounded tail of its spawner's
+/// transcript. A child whose spawner has ended and which has written nothing for FRESH_MS
+/// is over too; its last write is the end.
+fn end_quiet_children_of_ended_agents(
+    state: &mut State,
+    nodes: &mut BTreeMap<String, SubagentNode>,
+    now: i64,
+) {
+    let ended: BTreeSet<String> = nodes
+        .iter()
+        .filter(|(_, n)| matches!(n.state.as_str(), "done" | "failed"))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for (id, node) in nodes {
+        if !ended.contains(&node.parent_id) {
+            continue;
+        }
+        let Some(child) = state.children.get_mut(id) else {
+            continue;
+        };
+        if !child.resolved && now.saturating_sub(child.stamp.millis()) > FRESH_MS {
+            child.resolved = true;
+            child.finished_at = child.stamp.millis();
+            node.state = "done".into();
+            node.finished_at = child.finished_at;
+        }
+    }
 }
 fn read_head(
     paths: &RuntimePaths,

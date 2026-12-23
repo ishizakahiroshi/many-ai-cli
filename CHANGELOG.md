@@ -30,6 +30,8 @@ Release artifacts are published at
 
 ### Fixed
 
+- The subagent list no longer shows an agent started by another agent as
+  running after it has finished.
 - A failed AI CLI update now shows what the update command itself said under
   the row, not only the exit code.
 - The completion tags no longer show up in the terminal when the CLI wraps a

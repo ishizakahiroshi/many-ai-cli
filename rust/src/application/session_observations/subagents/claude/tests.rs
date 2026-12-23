@@ -457,3 +457,77 @@ fn tail_scan_cut_off_comes_from_the_budget_not_the_machine_speed() {
     assert_eq!(node.last_tool_name, "Bash");
     assert_eq!(node.last_tool_summary, "git status");
 }
+
+// ---- 子がさらに立てた子。終了は立てた子の記録にだけ残る。 ----
+const NESTED_META: &str = r#"{"agentType":"web-fetch","description":"nested","toolUseId":"tool-n","spawnDepth":2,"parentAgentId":"a"}"#;
+fn foreground(at: u64, id: &str) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"{}\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Agent\"}}]}}}}\n{{\"type\":\"user\",\"timestamp\":\"{}\",\"toolUseResult\":{{\"status\":\"completed\"}},\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\"}}]}}}}\n",
+        ts(at),
+        ts(at)
+    )
+}
+fn nested_states(
+    paths: &RuntimePaths,
+    parent: &Path,
+    state: State,
+    at: u64,
+) -> (Vec<(String, String)>, State) {
+    let (tree, state) = read(
+        parent,
+        now() - Duration::from_secs(3600),
+        state,
+        &ReadBudget::unhurried(),
+        paths,
+        now() + Duration::from_secs(at),
+    )
+    .unwrap();
+    let states = tree
+        .unwrap()
+        .nodes
+        .into_iter()
+        .map(|n| (n.id, n.state))
+        .collect();
+    (states, state)
+}
+fn expect(states: &[(String, String)], id: &str, want: &str) {
+    let got = states
+        .iter()
+        .find(|(i, _)| i == id)
+        .map(|(_, s)| s.as_str());
+    assert_eq!(got, Some(want), "{id}");
+}
+#[test]
+fn nested_child_ends_by_the_record_in_its_spawners_transcript() {
+    let (_root, paths, parent) = fixture();
+    child(&parent, "a", META, BODY, now());
+    child(&parent, "n", NESTED_META, BODY, now());
+    write(&parent, agent_launch(1, "tool-a").as_bytes(), now());
+    let (states, state) = nested_states(&paths, &parent, State::default(), 2);
+    expect(&states, "n", "running");
+    // 立てた子はまだ動いていて、大もとの記録は変わらない。
+    child(
+        &parent,
+        "a",
+        META,
+        &(BODY.to_owned() + &foreground(5, "tool-n")),
+        now() + Duration::from_secs(5),
+    );
+    let (states, _) = nested_states(&paths, &parent, state, 6);
+    expect(&states, "a", "running");
+    expect(&states, "n", "done");
+}
+#[test]
+fn nested_child_of_an_ended_spawner_does_not_stay_running_once_quiet() {
+    let (_root, paths, parent) = fixture();
+    child(&parent, "a", META, BODY, now());
+    child(&parent, "n", NESTED_META, BODY, now());
+    write(&parent, agent_launch(1, "tool-a").as_bytes(), now());
+    let (_, state) = nested_states(&paths, &parent, State::default(), 2);
+    let log = agent_launch(1, "tool-a") + &notice(10, "tool-a", "completed");
+    write(&parent, log.as_bytes(), now() + Duration::from_secs(10));
+    let (states, state) = nested_states(&paths, &parent, state, 11);
+    expect(&states, "n", "running");
+    let (states, _) = nested_states(&paths, &parent, state, 700);
+    expect(&states, "n", "done");
+}
