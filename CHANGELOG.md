@@ -24,6 +24,8 @@ Release artifacts are published at
   secret formats masked, in the history database (off by default).
 - A single approval question with four or more choices now lists them in one
   column (at most 640px wide) on wide screens, so the pointer travels less.
+- Side-rail session tabs are back to their compact height, and Ctrl+wheel (⌘ on
+  Mac) over the rail now resizes them together with their icons.
 - The approval rules handed to every AI CLI are about 3.4 KB shorter (now version
   27), so less of each conversation goes to them. The forms the dashboard reads are
   unchanged.

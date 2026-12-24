@@ -93,9 +93,9 @@ dialog.session-list-tab-dialog:not([open]) {
   #session-list.tabs-vertical .session-list-tab.drop-before { box-shadow: inset 0 3px var(--accent); }
   #session-list.tabs-vertical .session-list-tab.drop-after { box-shadow: inset 0 -3px var(--accent); }
   #session-list.tabs-vertical #session-list-tab-add { flex: 0 0 24px; align-self: center; }
-  /* 縦の列は押しやすいように 1 つを高くする（34px → 56px）。 */
-  #session-list.tabs-vertical .session-list-tab { min-height: 56px; }
-  #session-list.tabs-vertical .session-list-recent { flex: 0 0 auto; margin-top: var(--space-2); min-height: 60px; border-top: 1px solid var(--line); }
+  /* 縦の列の大きさは利用者が Ctrl+ホイールで決める（session-list-tab-layout.ts）。高さと文字（絵文字）を一緒に変える。 */
+  #session-list.tabs-vertical .session-list-tab { min-height: calc(24px * var(--rail-tab-scale, 1)); font-size: calc(var(--fs-sm) * var(--rail-tab-scale, 1)); }
+  #session-list.tabs-vertical .session-list-recent { flex: 0 0 auto; margin-top: var(--space-2); border-top: 1px solid var(--line); }
 }
 @media (max-width: 720px) {
   body.mobile-drawer-open #new-session-bar { display: flex; order: -3; }

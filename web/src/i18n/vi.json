@@ -1667,7 +1667,7 @@
   "session_tab_valign_center": "Giữa",
   "session_tab_valign_bottom": "Dưới",
   "settings_session_tabs_valign_label": "Vị trí dọc của thanh thẻ",
-  "settings_session_tabs_layout_desc": "Đặt thanh thẻ ở trên, bên trái, bên phải hoặc bên dưới danh sách phiên. Bạn cũng có thể chọn Vị trí ngay trên thanh thẻ. Khi thanh thẻ nằm dọc, Căn dọc ghim các thẻ lên trên, vào giữa hoặc xuống dưới. Trên màn hình hẹp và thiết bị cảm ứng, thanh thẻ luôn nằm ở trên. Lựa chọn được lưu trong trình duyệt này.",
+  "settings_session_tabs_layout_desc": "Đặt thanh thẻ ở trên, bên trái, bên phải hoặc bên dưới danh sách phiên. Bạn cũng có thể chọn Vị trí ngay trên thanh thẻ. Khi thanh thẻ nằm dọc, Căn dọc ghim các thẻ lên trên, vào giữa hoặc xuống dưới. Khi thanh thẻ nằm dọc, giữ Ctrl (⌘ trên Mac) và lăn chuột trên thanh thẻ để đổi kích thước thẻ. Trên màn hình hẹp và thiết bị cảm ứng, thanh thẻ luôn nằm ở trên. Lựa chọn được lưu trong trình duyệt này.",
   "settings_layout_preset_label": "Bố cục màn hình",
   "settings_layout_preset_bottom": "Dưới (giữ nguyên)",
   "settings_layout_preset_top": "Trên",

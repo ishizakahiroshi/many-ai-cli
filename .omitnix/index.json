@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "c4fcf4f2e57c81c827fb3ccd4cf29008677b72d3",
+    "commit": "f6f76f724dfefe53823a238829f94a69bebaeb03",
     "dirty": false,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2261,
-    "analyzed": 1788,
+    "discovered": 2262,
+    "analyzed": 1789,
     "unresolved": 20,
     "unknown": 0,
     "unclaimed": 453,
@@ -55960,6 +55960,36 @@
         "summary": {
           "state": "value",
           "value": "止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の C3）の、画面の決まりを固定する。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/session-list-tab-scale.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
         },
         "authentication": {
           "state": "not_configured"
