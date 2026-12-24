@@ -379,6 +379,8 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* 選択肢の文は左揃え。.ui-button の中央寄せより強くするため 2 クラスで指定する。 */
+.action-btn.ui-button { justify-content: flex-start; }
 
 .action-btn.current,
 .action-btn.permanent,
@@ -853,6 +855,9 @@ body.close-left .action-collapse-btn { right: auto; left: calc(12px + var(--cont
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 単問の選択肢は、詰めた表示でも全文を折り返して見せる（選ぶ文が切れると答えられない）。 */
+#action-bar.collapsed .action-qopts-full .action-btn { max-width: 100%; white-space: normal; }
+#action-bar.collapsed .action-qopts-full .action-btn-text { overflow: visible; white-space: normal; }
 /* 質問タブの形（単問・一括承認・複数質問。approval.ts の showSingleSectionBar /
    showBatchActionBar）と、その前後の要素も 1 行に詰める。以前は上の .action-section 系
    （今は描かれない旧形式）とボタンだけが対象で、一括承認では ⊟ を押しても高さが変わらず、
