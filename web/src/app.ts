@@ -1192,8 +1192,11 @@ inputEl.addEventListener('keydown', (e) => {
       ? stopKeyForActiveSession()
       : specialKeys[e.key];
     sendText(activeSessionId, keyText);
-    inputEl.value = ''; // TUI 操作中の誤入力を流さないようにクリア
-    updateInputClearButton();
+    // 打ちかけがある Esc は下書きを残す。空の Esc と、メニュー操作用の矢印は従来どおり消す。
+    if (!(e.key === 'Escape' && inputEl.value !== '')) {
+      inputEl.value = ''; // TUI 操作中の誤入力を流さないようにクリア
+      updateInputClearButton();
+    }
     e.preventDefault(); return;
   }
   if (e.ctrlKey && e.key === 'c') {

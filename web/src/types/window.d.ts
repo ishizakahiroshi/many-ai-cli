@@ -76,6 +76,7 @@ interface Window {
     closeMobileSessionDrawer?: () => void;
     renderMobileHome?: () => void;
     updateMobileHomeCard?: (id: number) => void;
+    refreshMobileElapsed?: () => void;
     refreshMobileTerminalLite?: () => void;
     _c5SidebarUpdating?: boolean;
 

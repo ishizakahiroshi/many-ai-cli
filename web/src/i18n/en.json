@@ -182,6 +182,8 @@
   "no_project": "No project",
   "last_output": "Last output: ",
   "dismiss_session": "Close session",
+  "dismiss_running_session_confirm": "This stops the running AI.",
+  "dismiss_running_project_confirm": "This stops every running AI in this project.",
   "dismiss_disabled_pending_spawn_tooltip": "Can't close while a child spawn is awaiting confirmation",
   "toast_session_dismiss_blocked_pending_spawn": "Can't close while a child spawn is awaiting confirmation",
   "card_board_button_tooltip": "Open board.md",

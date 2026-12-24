@@ -182,6 +182,8 @@
   "no_project": "Không có project",
   "last_output": "Đầu ra gần nhất: ",
   "dismiss_session": "Đóng session",
+  "dismiss_running_session_confirm": "Thao tác này sẽ dừng AI đang chạy.",
+  "dismiss_running_project_confirm": "Thao tác này sẽ dừng mọi AI đang chạy trong project này.",
   "dismiss_disabled_pending_spawn_tooltip": "Không thể đóng khi còn xác nhận khởi động phiên con đang chờ",
   "toast_session_dismiss_blocked_pending_spawn": "Không thể đóng khi còn xác nhận khởi động phiên con đang chờ",
   "card_board_button_tooltip": "Mở board.md",

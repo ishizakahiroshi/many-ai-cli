@@ -12,7 +12,7 @@ import { openServerModal } from './server-modal.js';
 import { escapeHtml } from './util.js';
 import { getSessionAgentInfo } from './token-statusbar.js';
 // 止まった会話のカード（「最近の会話」）。PC のサイドバーと同じ写し・同じ前の画面を使う。
-import { SESSION_CARDS_CHANGED_EVENT } from './session-cards-model.js';
+import { SESSION_CARDS_CHANGED_EVENT, elapsedMinutesSince } from './session-cards-model.js';
 import { buildStoppedCardsSection, isStoppedLiveState, sessionCardForLive } from './session-cards.js';
 import { openSessionCardView } from './session-card-view.js';
 
@@ -179,9 +179,13 @@ function statusChipText(bucket: SessionBucket): string {
   return t('mobile_state_idle');
 }
 
-function progressText(bucket: SessionBucket): string {
+function progressText(bucket: SessionBucket, id?: number): string {
   if (bucket === 'pending') return t('mobile_status_waiting_approval');
-  if (bucket === 'running') return t('mobile_status_running', { min: 0 });
+  if (bucket === 'running') {
+    const min = elapsedMinutesSince(id == null ? '' : sessions.get(id)?.started_at);
+    if (min == null) return t('mobile_state_running');
+    return t('mobile_status_running', { min: String(min) });
+  }
   if (bucket === 'error') return t('mobile_status_disconnected');
   return t('mobile_status_idle');
 }
@@ -209,7 +213,8 @@ function buildSessionRow(id: number, compact = false): HTMLElement {
 
   const progress = document.createElement('div');
   progress.className = 'mh-row-progress';
-  progress.textContent = progressText(bucket);
+  progress.textContent = progressText(bucket, id);
+  if (bucket === 'running') progress.dataset.mhElapsed = String(id);
 
   main.append(title, progress);
 
@@ -266,7 +271,7 @@ function buildMonitoringRow(id: number): HTMLElement {
   row.className = `ui-button ui-button--secondary ui-button--regular mh-monitor-row mh-monitor-row--${bucket}${s?.color ? ` mh-monitor-row--${s.color}` : ''}`;
   row.dataset.sessionId = String(id);
   row.classList.toggle('is-active', id === activeSessionId);
-  row.setAttribute('aria-label', `${sessionTitle(s)}, ${providerModelText(id)}, ${statusChipText(bucket)}`);
+  row.setAttribute('aria-label', `${sessionTitle(s)}, ${providerModelText(id)}, ${progressText(bucket, id)}`);
 
   const main = document.createElement('div');
   main.className = 'mh-monitor-main';
@@ -298,6 +303,13 @@ function buildMonitoringRow(id: number): HTMLElement {
   chip.className = `mh-state-chip mh-state-chip--${bucket}`;
   chip.textContent = statusChipText(bucket);
   status.appendChild(chip);
+  if (bucket === 'running') {
+    const elapsed = document.createElement('span');
+    elapsed.className = 'mh-monitor-elapsed';
+    elapsed.dataset.mhElapsed = String(id);
+    elapsed.textContent = progressText(bucket, id);
+    status.appendChild(elapsed);
+  }
 
   // スマホには D&D が無いので、優先度をいじる手段はここだけになる。
   // 器（プロジェクト、または親セッション）の中で先頭へ動かす。
@@ -476,7 +488,7 @@ function renderMobileHomeResults(): void {
 
   if (sessions.size === 0) {
     // 動いている物が無くても、止まった会話のカードは残る（Hub を閉じた・落ちたあと）。
-    const stopped = stoppedCardsSection();
+    const stopped = stoppedCardsSection(mobileHomeSearch);
     if (stopped) { results.appendChild(stopped); return; }
     const empty = document.createElement('div');
     empty.className = 'mh-empty';
@@ -493,11 +505,14 @@ function renderMobileHomeResults(): void {
   // ピン留めだけを集めた節は廃止した。所属（どのプロジェクトの下か）を画面から
   // 消してしまうため。優先度は各行の「先頭へ」でプロジェクトの中を並べ替える。
   const remainingIds = allIds;
+  const stopped = stoppedCardsSection(mobileHomeSearch);
   if (remainingIds.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'mh-empty mh-empty--compact';
-    empty.textContent = t('mobile_home_search_empty');
-    results.appendChild(empty);
+    if (!stopped) {
+      const empty = document.createElement('div');
+      empty.className = 'mh-empty mh-empty--compact';
+      empty.textContent = t('mobile_home_search_empty');
+      results.appendChild(empty);
+    }
   } else {
     const groups = new Map<string, number[]>();
     for (const id of remainingIds) {
@@ -508,18 +523,28 @@ function renderMobileHomeResults(): void {
     }
     groups.forEach((ids, name) => appendProjectGroup(results, name, ids));
   }
-  const stopped = stoppedCardsSection();
   if (stopped) results.appendChild(stopped);
 }
 
-/** スマホの「最近の会話」。止まったカードが無ければ null。 */
-function stoppedCardsSection(): HTMLElement | null {
+/** スマホの「最近の会話」。止まったカードが無ければ null。検索語があればそれに合う物だけ。 */
+function stoppedCardsSection(query = ''): HTMLElement | null {
   return buildStoppedCardsSection({
+    query,
     onOpen: (card, origin) => {
       (window as any).closeMobileSessionDrawer?.();
       openSessionCardView(card, origin);
     },
   });
+}
+
+/** 実行中の経過分だけを書き換える。一覧全体は作り直さない（タップ中の行を消さない）。 */
+export function refreshMobileElapsed(): void {
+  if (!isMobileViewport()) return;
+  for (const el of document.querySelectorAll<HTMLElement>('[data-mh-elapsed]')) {
+    const id = parseInt(el.dataset.mhElapsed || '', 10);
+    if (!Number.isFinite(id)) continue;
+    el.textContent = progressText(getSessionBucket(id), id);
+  }
 }
 
 export function updateMobileHomeCard(id: number) {
@@ -618,17 +643,19 @@ function renderMobileDrawerResults(): void {
   const list = document.createElement('section');
   list.className = 'mobile-drawer-section';
   list.appendChild(buildSectionHeader('mobile_home_section_sessions'));
+  const stopped = stoppedCardsSection(mobileDrawerSearch);
   if (ids.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'mh-empty mh-empty--compact';
-    empty.textContent = t('mobile_home_search_empty');
-    list.appendChild(empty);
+    if (!stopped) {
+      const empty = document.createElement('div');
+      empty.className = 'mh-empty mh-empty--compact';
+      empty.textContent = t('mobile_home_search_empty');
+      list.appendChild(empty);
+    }
   } else {
     for (const id of sessionIds) list.appendChild(buildDrawerSessionEntry(id));
   }
   body.appendChild(list);
 
-  const stopped = stoppedCardsSection();
   if (stopped) {
     stopped.classList.add('mobile-drawer-section');
     body.appendChild(stopped);
@@ -699,4 +726,5 @@ document.addEventListener(SESSION_CARDS_CHANGED_EVENT, () => {
 
 window.renderMobileHome = renderMobileHome;
 window.updateMobileHomeCard = updateMobileHomeCard;
+window.refreshMobileElapsed = refreshMobileElapsed;
 (window as any).renderMobileSessionDrawer = renderMobileSessionDrawer;

@@ -273,6 +273,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .mh-monitor-elapsed {
+    color: var(--text-soft);
+    font-size: var(--fs-2xs);
+    line-height: 1.2;
+    text-align: right;
+  }
   .mh-note-indicator {
     flex: 0 0 auto;
     color: var(--accent);

@@ -125,6 +125,35 @@ export function sessionCardTitle(card: Pick<SessionCard, 'name' | 'cwd' | 'sessi
   return card.name.trim() || sessionCardFolderName(card.cwd) || `#${card.session_db_id}`;
 }
 
+/** 開始時刻からの経過分。読めなければ null（0 分と偽らない）。 */
+export function elapsedMinutesSince(startedAt: unknown, nowMs = Date.now()): number | null {
+  const start = Date.parse(String(startedAt || ''));
+  if (!Number.isFinite(start)) return null;
+  return Math.max(0, Math.floor((nowMs - start) / 60000));
+}
+
+/** スマホの検索。題・名前・フォルダ・番号のどれかに含まれれば残す。空の検索は全部残す。 */
+export function sessionCardMatchesQuery(
+  card: Pick<SessionCard, 'session_db_id' | 'name' | 'label' | 'auto_title' | 'display_name' | 'cwd' | 'provider' | 'live_session_id'>,
+  query: string,
+): boolean {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  const hay = [
+    String(card.session_db_id),
+    sessionCardTitle(card),
+    card.name,
+    card.label,
+    card.auto_title,
+    card.display_name,
+    card.cwd,
+    sessionCardFolderName(card.cwd),
+    card.provider,
+    card.live_session_id == null ? '' : String(card.live_session_id),
+  ].join(' ').toLowerCase();
+  return hay.includes(q);
+}
+
 /**
  * 終わり方の札。履歴とカードの詳しい画面で同じ規則を使う。
  *   running  … まだ終わっていない（ended_at が無く、state も終わりの値でない）

@@ -15,7 +15,7 @@ import { isApproveAllEverySession, isApproveAllOn, isApproveAllSessionOn, setApp
 import { dismissSession, inputEl, requestSessionHistoryReset, restoreInputStateFor, saveInputStateFor, updateInputAffordance } from '../app.js';
 import { renderZeroSessionEmptyState } from './zero-session-empty-state.js';
 import { attachTerminal, claimPtyResizeOwnership, ensureTerminal, refitAndStickTerminalToBottomAfterLayoutSettles, refitAndStickTerminalToBottomSoon, revealApprovalPromptForSession, scrollTerminalToBottomSoon, syncLiveStatusLongproc, syncPtySizeToViewportAfterLayout, updateScrollLockBtn } from './terminal.js';
-import { applyActiveSessionViewMode, filterFirstMessage, getQuickCommand, openCardCtxMenu, renderSessionInfoChip, setActiveTab, updateChatCountBadge } from './settings.js';
+import { appConfirm, applyActiveSessionViewMode, filterFirstMessage, getQuickCommand, openCardCtxMenu, renderSessionInfoChip, setActiveTab, updateChatCountBadge } from './settings.js';
 import { pickRestoreSession } from './project-view-memory.js';
 import { readOpenProjectKey, readProjectView, runWithProjectViewRestore, saveOpenProjectKey, saveProjectView } from './project-view-store.js';
 import { syncElapsedTimer } from './ws-client.js';
@@ -644,17 +644,53 @@ function sessionCardElementFor(id: number): HTMLElement | null {
   return document.querySelector<HTMLElement>(`#sessions .card[data-session-id="${Number(id)}"]`);
 }
 
-/**
- * 一覧の × で外す。動いているセッションは今までどおり WebSocket の dismiss（AI も止まる）。
- * Hub が動いている間に止まったセッション（× のカード）は、Hub の手元から外すだけでは
- * 開き直したときにカードとして戻ってくるので、先にカードの側も外す（POST
- * /api/session-cards/dismiss）。どちらも履歴には残る。
- */
-export function dismissFromList(id: number): void {
+let dismissConfirmOpen = false;
+
+async function confirmRunningDismiss(messageKey: string): Promise<boolean> {
+  if (dismissConfirmOpen) return false;
+  dismissConfirmOpen = true;
+  try {
+    return await appConfirm({ action: 'close', message: t(messageKey), kind: 'danger' });
+  } finally {
+    dismissConfirmOpen = false;
+  }
+}
+
+function dismissListedSession(id: number): void {
   const s: any = sessions.get(id);
   if (!s) return;
   if (!isStoppedLiveState(s.state)) { dismissSession(id); return; }
   void dismissCardOfStoppedLive(id).finally(() => dismissSession(id));
+}
+
+/**
+ * 一覧の × で外す。動いているセッションは、確認してから WebSocket の dismiss（AI も止まる）。
+ * 止まったセッションは確認しない。Hub が動いている間に止まったセッション（× のカード）は、
+ * Hub の手元から外すだけでは開き直したときにカードとして戻ってくるので、先にカードの側も
+ * 外す（POST /api/session-cards/dismiss）。どちらも履歴には残る。
+ * 終わったあとの自動の片付けは、この関数を通らない。
+ */
+export async function dismissFromList(id: number, opts?: { confirmed?: boolean }): Promise<void> {
+  const s: any = sessions.get(id);
+  if (!s) return;
+  if (!opts?.confirmed && !isStoppedLiveState(s.state)) {
+    const ok = await confirmRunningDismiss('dismiss_running_session_confirm');
+    if (!ok) return;
+  }
+  dismissListedSession(id);
+}
+
+/** プロジェクトの ×。実行中が 1 件でもあれば、まとめて 1 回だけ確かめる。 */
+export async function dismissGroupFromList(ids: number[]): Promise<void> {
+  const running = ids.some((id) => {
+    const s: any = sessions.get(id);
+    return !!s && !isStoppedLiveState(s.state);
+  });
+  if (running) {
+    const ok = await confirmRunningDismiss('dismiss_running_project_confirm');
+    if (!ok) return;
+  }
+  for (const id of ids) await dismissFromList(id, { confirmed: true });
 }
 
 /**
@@ -1407,7 +1443,7 @@ export function renderSessionList() {
       projXBtn.disabled = groupHasPendingSpawnConfirm;
       projXBtn.onclick = (e) => {
         e.stopPropagation();
-        groupSessions.forEach(s => dismissFromList(s.id));
+        void dismissGroupFromList(groupSessions.map(s => s.id));
       };
       projActions.appendChild(projXBtn);
     }
@@ -1677,7 +1713,7 @@ export function renderSessionList() {
       const hasPendingSpawnConfirm = pendingSpawnConfirmationCount(s.id) > 0;
       xBtn.title = hasPendingSpawnConfirm ? t('dismiss_disabled_pending_spawn_tooltip') : t('dismiss_session');
       xBtn.disabled = hasPendingSpawnConfirm;
-      xBtn.onclick = (e) => { e.stopPropagation(); dismissFromList(s.id); };
+      xBtn.onclick = (e) => { e.stopPropagation(); void dismissFromList(s.id); };
       actions.appendChild(xBtn);
 
       // D&Dドラッグ順序変更
@@ -1803,6 +1839,7 @@ export function updateMainTabStatus() {
   // カードのライブ情報（ctx% / 応答経過 / 長時間バッジ）も毎秒・state 変化時に追従させる。
   // syncElapsedTimer の 1Hz interval がここを呼ぶため、応答経過が毎秒伸びる。
   updateAllCardsLiveInfo();
+  window.refreshMobileElapsed?.();
   // ライブ帯（入力欄上）の「長時間処理中」も同じ 1Hz で更新する。応答が無音のまま
   // 長時間続く場合は PTY フレームが来ず renderLiveStatusDom が呼ばれないため、ここで
   // しきい値超過を毎秒判定して帯の右側へ出す。

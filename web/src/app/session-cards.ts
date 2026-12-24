@@ -25,6 +25,7 @@ import {
   normalizeSessionCardLimit,
   parseSessionCardsResponse,
   sessionCardFolderName,
+  sessionCardMatchesQuery,
   sessionCardTitle,
   type SessionCard,
 } from './session-cards-model.js';
@@ -164,6 +165,8 @@ export function isStoppedLiveState(state: unknown): boolean {
 export interface StoppedCardsSectionOptions {
   /** カードを押したとき（前の画面を開く）。 */
   onOpen: (card: SessionCard, origin: HTMLElement) => void;
+  /** スマホの検索語。空なら全部出す。 */
+  query?: string;
 }
 
 function cardTimeText(card: SessionCard): string {
@@ -220,7 +223,7 @@ function mobileRow(card: SessionCard, onOpen: StoppedCardsSectionOptions['onOpen
  * 動いている物の印（状態の記号）は付けない。止まった物は印を持たない。
  */
 export function buildStoppedCardsSection(options: StoppedCardsSectionOptions): HTMLElement | null {
-  const list = stoppedCardsForList();
+  const list = stoppedCardsForList().filter(card => sessionCardMatchesQuery(card, options.query || ''));
   if (list.length === 0) return null;
   const section = document.createElement('section');
   section.className = 'mh-section stopped-cards stopped-cards--mobile';

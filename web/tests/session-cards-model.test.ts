@@ -6,6 +6,8 @@ import {
   normalizeSessionCardLimit,
   parseSessionCardsResponse,
   resumeReaction,
+  elapsedMinutesSince,
+  sessionCardMatchesQuery,
   sessionCardPrimary,
   sessionCardTitle,
   sessionEndKind,
@@ -184,5 +186,21 @@ describe('前の画面に出す発言', () => {
   test('要約で始めるときに写す文は、履歴の「選択を新規 spawn へ」と同じ `[role] 本文` の並び', () => {
     const lines = transcriptLines([{ role: 'user', text: 'Q' }, { role: 'assistant', tools: [{ name: 'Bash' }] }, { role: 'assistant', text: 'A' }]);
     expect(transcriptSummaryText(lines)).toBe('[user] Q\n\n[ai] A');
+  });
+});
+
+describe('経過分とスマホの検索', () => {
+  test('開始時刻から経過分を出し、読めない時刻は null', () => {
+    expect(elapsedMinutesSince('2026-01-02T03:00:00Z', Date.parse('2026-01-02T03:32:10Z'))).toBe(32);
+    expect(elapsedMinutesSince('', Date.now())).toBeNull();
+    expect(elapsedMinutesSince('not-a-time', Date.now())).toBeNull();
+  });
+
+  test('検索は題とフォルダに当たり、空の検索は全部残す', () => {
+    const [card] = parseSessionCardsResponse({ cards: [raw({ name: 'Fix the login form', cwd: '/repos/example-app' })] }).cards;
+    expect(sessionCardMatchesQuery(card, '')).toBe(true);
+    expect(sessionCardMatchesQuery(card, 'login')).toBe(true);
+    expect(sessionCardMatchesQuery(card, 'example-app')).toBe(true);
+    expect(sessionCardMatchesQuery(card, 'unrelated-title')).toBe(false);
   });
 });

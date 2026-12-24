@@ -32,6 +32,12 @@ Release artifacts are published at
 
 ### Fixed
 
+- Clicking `×` on a running session now asks before the AI is stopped.
+  Stopped cards still close without that question. Closing a whole project
+  asks once if any session in it is still running.
+- Pressing Esc while the input still has text no longer clears that draft.
+- Phone home and the session drawer now show the real running minutes, and
+  phone search also filters recent conversations.
 - The subagent list no longer shows an agent started by another agent as
   running after it has finished.
 - A failed AI CLI update now shows what the update command itself said under

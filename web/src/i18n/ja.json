@@ -182,6 +182,8 @@
   "no_project": "プロジェクト未設定",
   "last_output": "最終応答: ",
   "dismiss_session": "セッションを閉じる",
+  "dismiss_running_session_confirm": "実行中の AI を止めます。",
+  "dismiss_running_project_confirm": "このプロジェクトの実行中の AI をすべて止めます。",
   "dismiss_disabled_pending_spawn_tooltip": "子起動の確認待ちがあるため閉じられません",
   "toast_session_dismiss_blocked_pending_spawn": "子起動の確認待ちがあるため閉じられません",
   "card_board_button_tooltip": "board.md を開く",
