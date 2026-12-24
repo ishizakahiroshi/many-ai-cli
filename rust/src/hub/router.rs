@@ -789,6 +789,10 @@ impl ServiceRouter {
             });
             return Dispatch::response(response);
         }
+        #[cfg(debug_assertions)]
+        if request.path == super::terminal_grid_observe::PATH {
+            return Dispatch::response(super::terminal_grid_observe::handle(request, &self.paths));
+        }
         if super::diagnostic_routes::DiagnosticHttp::methods(&request.path).is_some() {
             let Some(owner) = &self.diagnostics else {
                 return Dispatch::response(Response::error(
@@ -2088,6 +2092,10 @@ fn validate_bound_port(paths: &RuntimePaths, port: u16) -> std::io::Result<()> {
     Ok(())
 }
 pub(crate) fn needs_owned_request(path: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if path == super::terminal_grid_observe::PATH {
+        return true;
+    }
     path == super::iris_execution::PATH
         || super::board_run_routes::is_route(path)
         || super::diagnostic_routes::DiagnosticHttp::methods(path).is_some()

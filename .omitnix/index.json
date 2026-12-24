@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "27ccf19b6a93e6ece0cda9e27155019d842110ba",
+    "commit": "c1e137b7ad656de4bf8c39cceae47bf115b0bf12",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2264,
-    "analyzed": 1791,
+    "discovered": 2266,
+    "analyzed": 1793,
     "unresolved": 20,
     "unknown": 0,
     "unclaimed": 453,
@@ -33943,6 +33943,35 @@
       "unresolved": []
     },
     {
+      "path": "rust/src/hub/terminal_grid_observe.rs",
+      "adapter": "rust",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "Temporary observation sink for terminal grid size. Debug builds only."
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "out_of_scope"
+        }
+      },
+      "unresolved": []
+    },
+    {
       "path": "rust/src/hub/tests.rs",
       "adapter": "rust",
       "status": "analyzed",
@@ -52912,6 +52941,36 @@
         "summary": {
           "state": "value",
           "value": "probe.ts — 恒久の観測フック。sink が 1 つも無ければ完全な no-op。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/src/debug/terminal-grid-observe.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "value",
+          "value": "一時観測: 全面描画の端末で、画面の格子と Hub へ送った寸法がずれた瞬間を残す。"
         },
         "authentication": {
           "state": "not_configured"

@@ -604,6 +604,40 @@
       "reason": "2026-12-02 利用者報告: Codex の session 52 で完了マーカーの開始・終了タグが端末に出た。修正 9ffaa297（カーソルが行頭へ戻った直後を隠す）の後、実行ファイルにそれが入っていることとブラウザが新しい JS であることまで確認したが、端末のバイト列が残っておらず原因を特定できない。利用者判断: 約 1 週間そのまま使い、出たら後追いで調べる\n2026-12-04 v0.12.0 のリリースのため、漏れが未修正のまま一度撤去\n2026-12-10 利用者報告: Codex の session で開始・終了タグが端末に出た。利用者の承認を得て再登録\n2026-12-15 利用者: 出るたびにダウンロードされて邪魔。ダウンロードをやめ、localStorage だけに残す形にした",
       "removedIn": "unreleased",
       "removedOn": "2026-12-17"
+    },
+    {
+      "id": "terminal-grid-observe",
+      "status": "active",
+      "purpose": "全面描画の端末で画面が崩れた瞬間に、xterm の桁と行、入れ物の画素、1 文字の大きさ、Hub へ最後に送った寸法、見えている各行の右端だけを残す",
+      "addedIn": "unreleased",
+      "due": "2027-01-08",
+      "gate": "opt-in: Web は MAI_DEBUG=1、Hub は debug_assertions のビルドだけ。通常ビルドには入れない",
+      "files": [
+        "web/src/debug/terminal-grid-observe.ts",
+        "rust/src/hub/terminal_grid_observe.rs"
+      ],
+      "sharedFiles": [
+        "web/src/debug/index.ts",
+        "web/src/app/terminal.ts",
+        "rust/src/hub/mod.rs",
+        "rust/src/hub/router.rs",
+        "rust/src/hub/route_coverage.json"
+      ],
+      "channels": [
+        "geo.fit",
+        "geo.send",
+        "geo.apply",
+        "geo.scroll"
+      ],
+      "endpoints": [
+        "/api/debug/terminal-grid-observe"
+      ],
+      "artifactNeedles": [
+        "/api/debug/terminal-grid-observe",
+        "terminal-grid-observe.ndjson"
+      ],
+      "removalCondition": "崩れた瞬間の桁と行を読んだあと、または次回リリース前の早い方で撤去する。purge は専用ファイルと index の import だけを外す。router・mod・route_coverage の共有フックは同じ撤去で手で外す",
+      "reason": "2026-12-25、全面描画の端末画面が崩れた報告。ログ再生では一定の格子だけでは、切れていない行と右へ寄った表示が同時に再現しなかった。崩れた瞬間の画面の桁と行は記録に残っていない。会話の本文は残さない"
     }
   ]
 }

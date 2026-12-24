@@ -44,6 +44,8 @@ pub mod runtime_routes;
 pub mod server_routes;
 pub mod slash_routes;
 pub mod subscription_routes;
+#[cfg(debug_assertions)]
+pub mod terminal_grid_observe;
 pub mod update_routes;
 pub mod usage_routes;
 
