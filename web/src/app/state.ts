@@ -153,6 +153,12 @@ function readStorageArray(key: string): any[] {
   }
 }
 
+// Hub とのつなぎ直しの間、直前の端末と一覧を画面に残しているか。別のタブから戻った直後の
+// つなぎ直しで画面が空になるのを防ぐ。入り切りは ws-client.ts だけが行う。
+let reconnectHeld = false;
+export function isReconnectHeld(): boolean { return reconnectHeld; }
+export function setReconnectHeld(held: boolean): void { reconnectHeld = held; }
+
 export function isSessionLiveRenderedInMultiPane(id: number): boolean {
   const multiView = document.getElementById('multi-view');
   const mgr = window.multiPaneManager;

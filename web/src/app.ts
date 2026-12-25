@@ -1782,7 +1782,9 @@ export function requestSessionHistoryReset(id) {
   }
 }
 
-export function resetTerminalHistoryForSession(id) {
+// keepScreen: つなぎ直しのとき。画面に出ている端末は、Hub が履歴を送り直すまで直前の表示を
+// 残し、履歴を書く直前に消す（terminal.ts の writePTYChunk）。先に消すと、届くまで空になる。
+export function resetTerminalHistoryForSession(id, keepScreen = false) {
   const t = terminals.get(id);
   if (!t) return;
   t.pendingChunks = [];
@@ -1790,16 +1792,18 @@ export function resetTerminalHistoryForSession(id) {
   t.markerFilterCarry = new Uint8Array(0);
   t.screenClearSeqCarry = new Uint8Array(0);
   t.autoScroll = true;
+  t.clearBeforeReplay = keepScreen && t.everAttached && !!t.container?.isConnected;
+  if (t.clearBeforeReplay) return;
   try { t.term.clear(); } catch (_) {}
   try { t.term.scrollToBottom(); } catch (_) {}
 }
 
-export function resetAllLocalSessionHistory() {
+export function resetAllLocalSessionHistory(keepScreen = false) {
   sessions.forEach(s => {
     s.first_message = '';
     s.last_message = '';
   });
-  terminals.forEach((_t, id) => resetTerminalHistoryForSession(id));
+  terminals.forEach((_t, id) => resetTerminalHistoryForSession(id, keepScreen));
   sequentialChoiceCache.clear();
   // sessions は再接続の onclose で既に空なので、セッションごとではなく全部を捨てる。
   forgetAllAnsweredApprovals();

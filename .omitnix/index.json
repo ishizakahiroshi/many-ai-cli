@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated": {
-    "commit": "c1e137b7ad656de4bf8c39cceae47bf115b0bf12",
+    "commit": "35973c05025a7f55c08125c054fa1c7392f579fc",
     "dirty": true,
     "tool": "omitnix 0.1.4",
     "partial": false,
@@ -138,8 +138,8 @@
     "discovery_note": ""
   },
   "coverage": {
-    "discovered": 2266,
-    "analyzed": 1793,
+    "discovered": 2267,
+    "analyzed": 1794,
     "unresolved": 20,
     "unknown": 0,
     "unclaimed": 453,
@@ -55719,6 +55719,36 @@
         "summary": {
           "state": "value",
           "value": "最近の会話タブ（plan_recent-conversations-tab.md の C3）の、画面の決まりを固定する。"
+        },
+        "authentication": {
+          "state": "not_configured"
+        },
+        "authorization": {
+          "state": "not_configured"
+        },
+        "reads": {
+          "state": "none_observed",
+          "value": []
+        },
+        "writes": {
+          "state": "none_observed",
+          "value": []
+        },
+        "screen_to_api": {
+          "state": "none_observed",
+          "value": []
+        }
+      },
+      "unresolved": []
+    },
+    {
+      "path": "web/tests/reconnect-hold.test.ts",
+      "adapter": "tsjs",
+      "status": "analyzed",
+      "fields": {
+        "summary": {
+          "state": "none_observed",
+          "value": null
         },
         "authentication": {
           "state": "not_configured"

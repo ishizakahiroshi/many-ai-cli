@@ -32,6 +32,12 @@ Release artifacts are published at
 
 ### Fixed
 
+- Coming back to the dashboard from another browser tab no longer shows a dark,
+  empty screen for a second or two. Browsers drop the connection of a tab they
+  suspended in the background; the last terminal and session list now stay on
+  screen until the reconnected ones replace them. If the Hub cannot be reached
+  within 5 seconds, the screen clears as before.
+- Text you were still typing is no longer lost when the dashboard reconnects.
 - Clicking `×` on a running session now asks before the AI is stopped.
   Stopped cards still close without that question. Closing a whole project
   asks once if any session in it is still running.

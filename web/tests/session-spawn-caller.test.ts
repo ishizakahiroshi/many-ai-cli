@@ -103,7 +103,7 @@ test('actual snapshot caller builds the FULL session map before family correlati
  const text=source('ws-client.ts'),start=text.indexOf("  if (m.type === 'snapshot') {"),end=text.indexOf("  } else if (m.type === 'session_update')",start);
  const sessions=new Map();let seen:number[]=[];
  const noop=()=>{};const ctx:any={receiveHeadlessProgress,setHeadlessConnected,isHeadlessSession:(s:any)=>s?.execution_mode==='headless',scheduleDeadSessionDismiss:noop,
-  sessions,_hubInstance:'',_pendingOpenSessionId:0,pendingOpenFromReconnect:false,
+  sessions,_hubInstance:'',_pendingOpenSessionId:0,pendingOpenFromReconnect:false,_draftSessionId:0,releaseReconnectHold:()=>false,clearHeldScreenWithoutSession:noop,
   purgeLocalStateForHubRestart:noop,setApprovalFoldScope:noop,requestSessionDismiss:noop,deriveProjectKeyFromCwd:()=> 'example',addToSessionOrder:noop,
   noteSpawnSnapshot:(_instance:string,all:any[])=>{seen=all.map(s=>s.id);assert.equal(all.find(s=>s.id===2).parent_session_id,1);},
   document:{dispatchEvent:noop,getElementById:()=>({textContent:''})},Event:class{},window:{},t:(key:string)=>key,
@@ -228,7 +228,7 @@ test('actual snapshot caller keeps a completed headless run with its final progr
  const text=source('ws-client.ts'),start=text.indexOf("  if (m.type === 'snapshot') {"),end=text.indexOf("  } else if (m.type === 'session_update')",start);
  const sessions=new Map();const dismissed:number[]=[],scheduled:number[]=[];const noop=()=>{};let cardRefreshes=0;
  const ctx:any={receiveHeadlessProgress,setHeadlessConnected,isHeadlessSession:isHeadless,scheduleDeadSessionDismiss:(id:number)=>scheduled.push(id),
-  sessions,_hubInstance:'',_pendingOpenSessionId:0,pendingOpenFromReconnect:false,purgeLocalStateForHubRestart:noop,setApprovalFoldScope:noop,
+  sessions,_hubInstance:'',_pendingOpenSessionId:0,pendingOpenFromReconnect:false,_draftSessionId:0,releaseReconnectHold:()=>false,clearHeldScreenWithoutSession:noop,purgeLocalStateForHubRestart:noop,setApprovalFoldScope:noop,
   requestSessionDismiss:(id:number)=>dismissed.push(id),deriveProjectKeyFromCwd:()=> 'example',addToSessionOrder:noop,noteSpawnSnapshot:noop,
   document:{dispatchEvent:noop,getElementById:()=>({textContent:''})},Event:class{},window:{},t:(key:string)=>key,
   migratePinnedSessionsOnce:noop,renderSessionList:noop,checkApprovalOnStartup:noop,syncElapsedTimer:noop,refreshSessionCards:()=>{cardRefreshes++;}};

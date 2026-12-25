@@ -7,10 +7,11 @@ import { checkProviderConfirmations } from './provider-confirm.js';
 import { apiFetch, ensureHubVerified, resetHubProof, showToast, token, webSocketTicketQuery } from './util.js';
 import { APPROVE_ALL_RULE_ID, noteApproveAllApplied, refreshApproveAll } from './approve-all.js';
 import { isDetachedTabView } from './detached-view-mode.js';
-import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
-import { dismissSession, removeLocalSession, requestSessionDismiss, resetAllLocalSessionHistory, resetLocalSessionHistory, updateInputAffordance } from '../app.js';
+import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isReconnectHeld, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, setReconnectHeld, terminals, utf8Decoder, utf8Encoder } from './state.js';
+import { dismissSession, removeLocalSession, requestSessionDismiss, resetAllLocalSessionHistory, resetLocalSessionHistory, saveInputStateFor, updateInputAffordance } from '../app.js';
 import { migratePinnedSessionsOnce, activateSession, render, renderSessionList, renderSessionStateUpdate, updateCardLiveInfo, updateMainTabStatus, updateShellBadge, updateTabNotification } from './session-list.js';
-import { applyRemotePtyResize, ensureTerminal, forgetSentPtySize, isLiveOutputBatching, markCompactActivity, queuePendingTerminalChunk, scheduleLiveStatusExtract, syncLiveStatusDomForActive, writePTYChunk } from './terminal.js';
+import { applyRemotePtyResize, clearTerminalsWithoutReplay, ensureTerminal, forgetSentPtySize, isLiveOutputBatching, markCompactActivity, queuePendingTerminalChunk, scheduleLiveStatusExtract, showReplayedTerminal, syncLiveStatusDomForActive, writePTYChunk } from './terminal.js';
+import { captureTerminalView } from './session-view-position.js';
 import { checkApprovalOnStartup, isSessionCurrentlyViewed, playNotificationSound, showDesktopTurnEndNotification } from './settings.js';
 import { mergeLaunchDeclaration } from './session-launch-declaration.js';
 import { receiveHeadlessProgress, setHeadlessConnected } from './headless-progress.js';
@@ -43,6 +44,8 @@ export let _wsRetryDelay = 500; // 初期バックオフ ms
 export const _wsRetryMax = 10000; // 上限 ms
 let _wsReconnectTimer = null;
 let _lastActiveSessionIdBeforeDisconnect = 0;
+// 切れたときに開いていたセッション。入力欄の書きかけの持ち主で、つなぎ直した一覧が届くまで覚える。
+let _draftSessionId = 0;
 // 監査 K06: WebSocket を開く前に、ポートの相手が本物の Hub かを確かめる（util.ts の
 // ensureHubVerified）。開くと読み取り専用の券を、開いた後は最初のメッセージで token を送るため。
 let _wsConnectSeq = 0;
@@ -60,6 +63,42 @@ let _lastMsgAt = Date.now();
 let _wsWatchdog = null;
 const WS_STALE_MS = 75000; // ping 約2.5回分。これを超える無通信はゾンビとみなす
 const WS_WATCHDOG_INTERVAL_MS = 15000;
+
+// ---- つなぎ直しの間、直前の画面を残す ----
+// ブラウザは裏に置いたタブを止め（freeze）、戻った瞬間に WebSocket を自分で切る（close code 1001。
+// 2026-12-25 に Chrome 159 で確認）。画面側では防げず、切れた瞬間に端末と一覧を空にすると、戻る
+// たびに履歴が届くまでの 1〜2 秒が暗い画面になる。直前の表示を残し、新しい一覧（snapshot）と
+// 履歴が届いた時点で差し替える。
+// 期限までにつながらなければ、本当に切れていると分かるよう今までどおり空にする。
+const RECONNECT_HOLD_MS = 5000;
+let _reconnectHoldTimer = null;
+
+function beginReconnectHold(): void {
+  // 残している間にもう一度切れても、期限は最初に切れた時点から数える。
+  if (_reconnectHoldTimer || sessions.size === 0) return;
+  setReconnectHeld(true);
+  _reconnectHoldTimer = setTimeout(() => {
+    releaseReconnectHold();
+    clearHeldScreenWithoutSession();
+    renderSessionList();
+  }, RECONNECT_HOLD_MS);
+}
+
+function releaseReconnectHold(): boolean {
+  if (!_reconnectHoldTimer) return false;
+  clearTimeout(_reconnectHoldTimer);
+  _reconnectHoldTimer = null;
+  setReconnectHeld(false);
+  return true;
+}
+
+// 残していた端末のセッションがもう無い（つながらなかった・終わっていた）ときに空へ戻す。
+function clearHeldScreenWithoutSession(): void {
+  if (activeSessionId !== null) return;
+  const area = document.getElementById('terminal-area');
+  if (area) area.innerHTML = '';
+  if (typeof window.syncMobileLayoutState === 'function') window.syncMobileLayoutState();
+}
 
 // ステータスバー等から Hub 接続状態を参照するための getter。
 //   'open'        : WS 接続中
@@ -87,7 +126,8 @@ const REGISTER_MIN_USABLE_ROWS = 20;
 const REGISTER_APPROX_CELL_WIDTH = 7.5;
 const REGISTER_APPROX_CELL_HEIGHT = 16;
 
-function openSessionFromNotification(sessionId) {
+/** 今つながっていればすぐ、つなぎ直しの途中なら一覧が届いた時点で、そのセッションを開く。 */
+export function openSessionWhenReady(sessionId) {
   const id = Number(sessionId || 0);
   if (!id) return;
   if (sessions.has(id)) {
@@ -102,7 +142,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', (event) => {
     const data = event.data || {};
     if (data.type === 'many-ai-cli-open-session') {
-      openSessionFromNotification(data.session_id);
+      openSessionWhenReady(data.session_id);
     }
   });
 }
@@ -343,6 +383,13 @@ function _openWs() {
     if (_wsWatchdog) { clearInterval(_wsWatchdog); _wsWatchdog = null; }
     if (_elapsedTimerInterval) { clearInterval(_elapsedTimerInterval); set__elapsedTimerInterval(null); }
     if (activeSessionId !== null) _lastActiveSessionIdBeforeDisconnect = activeSessionId;
+    if (activeSessionId !== null) _draftSessionId = activeSessionId;
+    if (!_wsIntentionalClose) beginReconnectHold();
+    const held = isReconnectHeld();
+    // 履歴を読んでいた位置は、送り直された履歴を書いた後に戻す（terminal.ts の showReplayedTerminal）。
+    if (held && activeSessionId !== null && document.getElementById('display-area')?.classList.contains('mode-terminal')) {
+      captureTerminalView(terminals.get(activeSessionId));
+    }
     // 切れている間は画面なし実行の時計を止め、古い数字を進行中に見せない。
     setHeadlessConnected(false);
     sessions.clear();
@@ -352,11 +399,9 @@ function _openWs() {
     autoDismissTimers.forEach(t => clearTimeout(t));
     autoDismissTimers.clear();
     set_activeSessionId(null);
-    if (typeof window.syncMobileLayoutState === 'function') window.syncMobileLayoutState();
     updateShellBadge(null);
     updateTabNotification(0);
-    const area = document.getElementById('terminal-area');
-    if (area) area.innerHTML = '';
+    if (!held) clearHeldScreenWithoutSession();
     hideActionBar(undefined);
     // 切断中の記録は当てにならない。再接続すると Hub がまとめ（approval_snapshot）を送り直す。
     resetApprovalStore();
@@ -406,7 +451,7 @@ function _openWs() {
     // Hub は UI 接続ごとに ptyBuf を履歴リプレイする。同じ Hub への再接続では
     // 既存 xterm/chat バッファを先に空にしないと、履歴が末尾へ追記されて二重表示になる。
     if (terminals.size > 0 || chatHistory.size > 0) {
-      resetAllLocalSessionHistory();
+      resetAllLocalSessionHistory(isReconnectHeld());
     }
     // 止まった会話のカードは画面の記録ではなく Hub のデータベースから戻る（/api/session-cards）。
     // 上で画面の記録を消しても、つながるたびに取り直せば一覧の「最近の会話」に残る。
@@ -503,6 +548,7 @@ function _openWs() {
   if (m.type === 'reattach_replay_done') {
     const id = Number(m.session_id || 0);
     if (!id) return;
+    showReplayedTerminal(id);
     // 保留中の承認は replay では運ばず、Hub の記録（approval_state）として届く。
     return;
   }
@@ -602,6 +648,8 @@ function _openWs() {
   // （approval.ts の onApprovalStoreChanged）が行う。まとめは記録が変わらなくても、
   // 再接続で片付けたパネルを描き直すためにアクティブなセッションを描く。
   if (m.type === 'approval_snapshot') {
+    // Hub は全セッションの履歴を送った後にこのまとめを送る。
+    clearTerminalsWithoutReplay();
     applyApprovalSnapshot(Array.isArray(m.approval_snapshot) ? m.approval_snapshot : []);
     renderApprovalAfterSnapshot();
     return;
@@ -748,9 +796,8 @@ function _openWs() {
     // Hub 再起動検出: インスタンス ID が前回接続時と異なる場合、snapshot 適用前に
     // 旧 live session ID キーのローカル状態を破棄する（別セッションへの履歴混入防止）
     const inst = typeof m.hub_instance === 'string' ? m.hub_instance : '';
-    if (inst && _hubInstance && inst !== _hubInstance) {
-      purgeLocalStateForHubRestart();
-    }
+    const hubRestarted = !!inst && !!_hubInstance && inst !== _hubInstance;
+    if (hubRestarted) purgeLocalStateForHubRestart();
     if (inst) _hubInstance = inst;
     // 承認の畳み状態は Hub の起動ごとに分ける（セッション番号が振り直されるため）。
     // Hub はこの snapshot の後に approval_snapshot を送るので、まとめの適用より先に渡る。
@@ -786,6 +833,7 @@ function _openWs() {
     document.getElementById('summary').textContent = t('connected') || '接続済み';
     // 旧ピン留めの 1 回きりの変換。snapshot が入った直後（＝全セッションが揃った時点）に走らせる。
     migratePinnedSessionsOnce();
+    const wasHeld = releaseReconnectHold();
     renderSessionList();
     // 今の一覧が揃ったので、止まった会話のカードを取り直して重なり（live_session_id）を合わせる。
     refreshSessionCards();
@@ -794,9 +842,15 @@ function _openWs() {
       _pendingOpenSessionId = 0;
       const reconnectRestore = pendingOpenFromReconnect;
       pendingOpenFromReconnect = false;
+      // 切れた時点で選択は外れているので、入力欄の書きかけは誰の物とも記録されていない。開き直すと
+      // 保存済みの入力で上書きされて消えるため、同じセッションの書きかけとして先に控える。
+      // Hub が起動し直した後は番号が別のセッションを指すことがあるので、引き継がない。
+      if (_draftSessionId && !hubRestarted) saveInputStateFor(_draftSessionId);
       if (reconnectRestore) preserveSessionListSelection(() => activateSession(id));
       else activateSession(id);
     }
+    _draftSessionId = 0;
+    if (wasHeld) clearHeldScreenWithoutSession();
     checkApprovalOnStartup();
     syncElapsedTimer();
   } else if (m.type === 'session_update') {

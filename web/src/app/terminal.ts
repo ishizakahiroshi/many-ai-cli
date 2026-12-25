@@ -539,6 +539,8 @@ export function ensureTerminal(id) {
     compactSeenAt: 0,
     autoScroll: true,
     everAttached: false,
+    // つなぎ直しの間、直前の表示を残している。次に書く履歴の直前で消す。
+    clearBeforeReplay: false,
     liveBatchUntil: 0,
     liveBatchFlushTimer: null,
   });
@@ -569,6 +571,21 @@ export function attachTerminal(id) {
       area.appendChild(t.container);
       mountTerminalStartup(t.container, id, String(sessions.get(id)?.started_at || ''));
       whenLayoutReady(id, t.container, 0, t.layoutGeneration);
+      return;
+    }
+    // つなぎ直しの直後は、同じ端末が表示域に出たまま残っている。外して置き直すと履歴が届くまで
+    // 空になるので、置いたまま寸法だけ合わせる。中身は履歴が届いた時点で差し替わる。
+    if (t.clearBeforeReplay && t.container.parentElement === area) {
+      t.autoScroll = terminalViewFollows(t);
+      updateScrollLockBtn(!t.autoScroll);
+      mountTerminalStartup(t.container, id, String(sessions.get(id)?.started_at || ''));
+      const heldCols = t.term.cols;
+      const heldRows = t.term.rows;
+      fitTerminalPreservingBottom(t, id);
+      if (t.term.cols !== heldCols || t.term.rows !== heldRows) {
+        sendResize(id, t.term.cols, t.term.rows, 'attach-fit');
+      }
+      enableWebglRenderer(t);
       return;
     }
     // DOM 再配置で WebGL canvas の描画バッファが失われるため、移動前に破棄する
@@ -1014,6 +1031,25 @@ export function flushPending(id, onDrained: (() => void) | null = null) {
 }
 
 window.flushPendingTerminalChunks = flushPending;
+
+// つなぎ直しで Hub が 1 セッション分の履歴を送り終えた。直前の表示を残している端末だけ、
+// 寸法変更後の一括描画（LIVE_BATCH_AFTER_RESIZE_MS）を待たずに新しい中身へ差し替える。
+export function showReplayedTerminal(id) {
+  const t = terminals.get(id);
+  if (!t?.clearBeforeReplay || t.pendingChunks.length === 0) return;
+  flushPending(id, () => { if (terminals.get(id) === t && !terminalViewFollows(t)) restoreTerminalView(t); });
+}
+
+// 履歴が 1 バイトも無いセッションには何も届かない。全部の履歴が届いた後も残っている
+// 直前の表示は、もう Hub に無い中身なので消す。
+export function clearTerminalsWithoutReplay() {
+  terminals.forEach((t) => {
+    if (!t.clearBeforeReplay || t.pendingChunks.length > 0) return;
+    t.clearBeforeReplay = false;
+    try { t.term.clear(); } catch (_) {}
+    try { t.term.scrollToBottom(); } catch (_) {}
+  });
+}
 
 export function isTerminalAtBottom(t) {
   if (!t || !t.term || !t.term.buffer) return true;
@@ -2301,6 +2337,15 @@ export function writePTYChunk(id, term, bytes, onFlush) {
   };
   if (displayBytes.length === 0) {
     wrappedFlush();
+    return;
+  }
+  if (t?.clearBeforeReplay) {
+    // 直前の表示を消してから履歴を書き終えるまでを 1 つの同期描画（CSI ? 2026 h/l）にし、
+    // 空の画面と、履歴が上から流れる途中を見せない。
+    t.clearBeforeReplay = false;
+    term.write('\x1b[?2026h', () => { try { term.clear(); } catch (_) {} });
+    term.write(displayBytes);
+    term.write('\x1b[?2026l', wrappedFlush);
     return;
   }
   // xterm.js accepts Uint8Array directly. Keeping bytes intact here avoids a

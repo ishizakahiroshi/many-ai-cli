@@ -5,7 +5,7 @@ import { sessionStartups } from './session-startup.js';
 // --- ESM imports (generated) ---
 import { t } from '../i18n.js';
 import { apiFetch, escapeHtml, ti18n } from './util.js';
-import { activeSessionId, collapsedGroups, dragOverCardEl, dragOverGroupEl, dragSrcGroupKey, dragSrcId, groupOrder, openProjectKey, orderSessions, projectFavorites, saveCollapsedNodes, saveGroupOrder, saveProjectFavorites, saveSessionOrder, sessionOrder, sessions, set_actionBarFocusIdx, set_activeSessionId, set_dragOverCardEl, set_dragOverGroupEl, set_dragSrcGroupKey, set_dragSrcId, set_groupOrder, set_openProjectKey, terminals } from './state.js';
+import { activeSessionId, collapsedGroups, dragOverCardEl, dragOverGroupEl, dragSrcGroupKey, dragSrcId, groupOrder, openProjectKey, orderSessions, projectFavorites, saveCollapsedNodes, saveGroupOrder, saveProjectFavorites, saveSessionOrder, sessionOrder, sessions, set_actionBarFocusIdx, set_activeSessionId, set_dragOverCardEl, set_dragOverGroupEl, set_dragSrcGroupKey, set_dragSrcId, set_groupOrder, set_openProjectKey, terminals, isReconnectHeld } from './state.js';
 import { NO_PROJECT_KEY, buildSidebarTree, deriveProjectKeyFromCwd, flattenSidebarTree, moveToSiblingFront, projectBoxKeyAfterSessionCardSelection, projectKeyForSession } from './sidebar-tree.js';
 import { attachProjectPathPopover } from './project-group-path-popover.js';
 import { collectCardNotes, computeBaselines, type CardBaselines, type CardNote } from './session-card-notes.js';
@@ -18,7 +18,7 @@ import { attachTerminal, claimPtyResizeOwnership, ensureTerminal, refitAndStickT
 import { appConfirm, applyActiveSessionViewMode, filterFirstMessage, getQuickCommand, openCardCtxMenu, renderSessionInfoChip, setActiveTab, updateChatCountBadge } from './settings.js';
 import { pickRestoreSession } from './project-view-memory.js';
 import { readOpenProjectKey, readProjectView, runWithProjectViewRestore, saveOpenProjectKey, saveProjectView } from './project-view-store.js';
-import { syncElapsedTimer } from './ws-client.js';
+import { openSessionWhenReady, syncElapsedTimer } from './ws-client.js';
 import { renderApprovalSuppressedBannerFor } from './approval-ui.js';
 import { isAIOrCustomProvider, releaseActionBarIfOwnedByOther, renderApprovalFromStore, setActionBarFocus } from './approval.js';
 import { getSessionAgentInfo, getSessionCtxPct, onActiveSessionChanged } from './token-statusbar.js';
@@ -762,6 +762,8 @@ document.addEventListener(SESSION_CARDS_CHANGED_EVENT, () => { renderSessionList
 
 // ─── C5: セッションカードクリック — マルチタブ時のフォーカス切替 ──────────
 export function onSessionCardActivate(id) {
+  // 残してある一覧のカードを押したときは、つながった時点でそのセッションを開く。
+  if (isReconnectHeld()) { openSessionWhenReady(id); return; }
   const multiView = document.getElementById('multi-view');
   const isMultiOpen = multiView && !multiView.hidden && multiView.dataset.paneMode !== 'workspace';
   const projectKeyToOpen = projectBoxKeyAfterSessionCardSelection(
@@ -1175,6 +1177,9 @@ function projectGroupFullPath(key: string, groupSessions: any[]): string {
 
 export function renderSessionList() {
   hideSessionCardPopover();
+  // つなぎ直しの間は sessions が一時的に空になる。空の一覧と「セッションがない」案内へ
+  // 置き換えず、直前の一覧を残す（ws-client.ts の beginReconnectHold）。
+  if (isReconnectHeld()) return;
   initializeSessionListTabs({ sessions: () => Array.from(sessions.values()), render: renderSessionList,
     cardMenu: openCardCtxMenu, resetDrag: () => { set_dragSrcId(null); set_dragSrcGroupKey(null); }, pending: id => isApprovalPending(id) || pendingSpawnConfirmationCount(id) > 0,
     // On a phone the tabs live in the drawer for browsing; opening a session there would close it.
