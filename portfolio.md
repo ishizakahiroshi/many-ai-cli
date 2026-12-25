@@ -6,8 +6,8 @@ cat:
   ja: "AIツール / Webダッシュボード"
   en: "AI Tooling / Web Dashboard"
 tagline:
-  ja: "複数の AI コーディング CLI を並列で走らせ、承認をブラウザ 1 タブに集約。スマホからでも。"
-  en: "Run multiple AI coding CLIs in parallel and approve every session from one browser tab — even on your phone."
+  ja: "複数の AI コーディング CLI を並列で走らせ、承認をブラウザ 1 タブに集約。つなぐ準備をすれば、スマホからも。"
+  en: "Run multiple AI coding CLIs in parallel and approve every session from one browser tab — and from your phone, once you set up a connection."
 short:
   ja: "複数のAIコーディングCLIセッションの承認管理・監視を行うローカルWebダッシュボード。"
   en: "A local web dashboard to manage approvals and monitor parallel AI coding CLI sessions."
@@ -34,7 +34,7 @@ features:
     desc:  { ja: "各 CLI の承認待ちをまとめて捌ける。ターミナルの往復が消える。", en: "Handle every CLI's approval prompts in one place — no more terminal hopping." }
   - icon: "▤"
     title: { ja: "スマホから操作", en: "Approve from your phone" }
-    desc:  { ja: "ローカル Web ダッシュボードなので、離席中もスマホで承認できる。", en: "It's a local web dashboard, so you can approve from your phone while away." }
+    desc:  { ja: "SSH や Tailscale でつなぐ準備をすると、外からもスマホで承認できる（スマホの画面は試験中）。", en: "Set up a connection first, over SSH or Tailscale, and you can approve from your phone while away. The phone layout is still in beta." }
 ---
 ## ja
 

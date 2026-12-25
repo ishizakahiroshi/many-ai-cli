@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "install": [
+    "npm install -g many-ai-cli",
+    "many-ai-cli setup"
+  ],
+  "run": [],
+  "steps": {
+    "ja": [
+      "先に Node.js 22 以降と、使う AI CLI（Claude Code・Codex など）を入れ、AI CLI にログインしておく。",
+      "上の 2 行を順に打つ。2 行目の setup は、入れたあとに 1 回だけ打つ。Windows ではデスクトップに「MANY-AI-CLI」ができ、サインインのときに小さい窓が出る設定も入る。macOS と Linux では「Many AI Hub Start」と「Many AI Hub Stop」ができる。",
+      "できたアイコンをダブルクリックすると、ブラウザに画面が開く（macOS と Linux は Start のほう）。",
+      "左下の「+ 新しいセッション」から AI を始める。承認待ちになると入力欄の下にボタンが出るので、そこで答える。",
+      "版を上げたときは、setup をもう一度打つ。アイコンが新しい版を指すようになる。"
+    ],
+    "en": [
+      "First install Node.js 22 or later and the AI CLI you use (Claude Code, Codex and so on), and sign in to that CLI.",
+      "Run the two lines above in order. Run setup once after installing. On Windows it puts a MANY-AI-CLI icon on the desktop and also adds a small window that appears when you sign in. On macOS and Linux it creates Many AI Hub Start and Many AI Hub Stop.",
+      "Double-click the icon and the dashboard opens in your browser (on macOS and Linux, use Start).",
+      "Click + New Session at the bottom left to start an AI. When it waits for approval, buttons appear below the input box; answer there.",
+      "After updating to a new version, run setup again so the icon points to it."
+    ]
+  },
+  "guideUrl": null
+}
