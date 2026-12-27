@@ -86,16 +86,26 @@ fn relative_parent(root: &Path, parent: &Path) -> io::Result<PathBuf> {
     ))
 }
 pub fn log_clean(paths: &RuntimePaths, input: &Path, output: Option<&Path>) -> io::Result<PathBuf> {
+    let implicit = output.is_none();
     let output = output
         .map(Path::to_path_buf)
         .unwrap_or_else(|| input.with_extension("txt"));
     let (input_dir, input_name) = pinned_parent(paths, input)?;
     let input = input_dir.open_file(&input_name, false)?;
     let (output_dir, output_name) = pinned_parent(paths, &output)?;
+    if implicit {
+        if input_name == output_name {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "log-clean output is the input file",
+            ));
+        }
+        let mut out = output_dir.create_new_file(&output_name, 0o600)?;
+        transcript::write_transcript(&mut BufReader::new(input), &mut out)?;
+        return Ok(output);
+    }
     let mut out = output_dir.open_write_or_create(&output_name, 0o600)?;
-    // Truncating the output would empty the input before it is read when both
-    // name the same file (a .txt input with no -o, -o naming the input, a hard
-    // link, or a name that differs only in case on Windows).
+    // An explicit output can still alias the input via a hard link or case folding.
     if file_identity(&input)? == file_identity(&out)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -49,6 +49,21 @@ fn log_clean_real_private_files_preserve_short_answers_and_skip_crash_tail_noise
     assert!(!outside.exists());
 }
 #[test]
+fn preservation_log_clean_only_replaces_an_explicit_output() {
+    let f = fixture();
+    let input = f.paths.root().join("session.jsonl");
+    let output = input.with_extension("txt");
+    std::fs::write(&output, b"independent document").unwrap();
+    std::fs::write(&input, b"not json").unwrap();
+    let result = log_clean(&f.paths, &input, None);
+    assert_eq!(std::fs::read(&output).unwrap(), b"independent document");
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+
+    std::fs::write(&input, br#"{"type":"pty_output","text":"OK\n"}"#).unwrap();
+    log_clean(&f.paths, &input, Some(&output)).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"\n[output]\nOK\n");
+}
+#[test]
 fn log_clean_refuses_an_output_that_is_the_input_file_and_keeps_the_input() {
     let f = fixture();
     let record = "{\"type\":\"pty_output\",\"text\":\"synthetic line\\n\"}\n";

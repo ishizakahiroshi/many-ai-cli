@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -52,7 +52,8 @@ struct Record {
     /// against the same folder again.
     cwd: String,
     saved_at: String,
-    size: u64,
+    // Missing in a legacy record is not evidence of an empty file.
+    size: Option<u64>,
     /// When the copy was first listed for the user, in Unix seconds; 0 until
     /// then.
     notified: u64,
@@ -113,57 +114,66 @@ fn expire(dir: &Dir) {
 pub(super) struct SaveBackup {
     dir: Dir,
     id: String,
-    file: Option<File>,
+    file: Option<(File, u64)>,
 }
 impl SaveBackup {
+    fn claim(dir: Dir, id: String) -> Option<Self> {
+        if !active().insert(dir.path().join(&id)) {
+            return None;
+        }
+        Some(Self {
+            dir,
+            id,
+            file: None,
+        })
+    }
     pub(super) fn take(original: &mut File, path: &Path, s: &Scope) -> io::Result<Self> {
         let dir = Dir::open_or_create_private_components(&folder(&s.paths))?;
         expire(&dir);
         let id = crate::process::random_token()?[..24].to_owned();
-        active().insert(dir.path().join(&id));
-        let mut backup = Self {
-            dir,
-            id,
-            file: None,
-        };
-        match backup.fill(original, path, s) {
-            Ok(()) => Ok(backup),
-            Err(error) => {
-                backup.discard();
-                Err(error)
-            }
-        }
+        Self::claim(dir, id)
+            .ok_or(io::ErrorKind::AlreadyExists)?
+            .fill(original, path, s)
     }
-    fn fill(&mut self, original: &mut File, path: &Path, s: &Scope) -> io::Result<()> {
+    fn fill(mut self, original: &mut File, path: &Path, s: &Scope) -> io::Result<Self> {
+        let name = copy_name(&self.id);
+        self.dir.create_new(&name, &[], 0o600)?;
+        if let Err(error) = self.write_copy(original, path, s) {
+            // We own only this copy. A conflicting record belongs to another save.
+            let _ = self.dir.remove_file(&name);
+            return Err(error);
+        }
+        Ok(self)
+    }
+    fn write_copy(&mut self, original: &mut File, path: &Path, s: &Scope) -> io::Result<()> {
+        let size = original.metadata()?.len();
         let record = Record {
             path: path.to_string_lossy().into_owned(),
             cwd: s.cwd.to_string_lossy().into_owned(),
             saved_at: super::time::format_utc(SystemTime::now())
                 .map_err(|_| io::Error::other("the clock cannot be written as a time"))?,
-            size: original.metadata()?.len(),
+            size: Some(size),
             notified: 0,
         };
-        // The record first: a copy is never on disk without it.
-        self.dir
-            .create_new(&record_name(&self.id), &serde_json::to_vec(&record)?, 0o600)?;
-        self.dir.create_new(&copy_name(&self.id), &[], 0o600)?;
         let mut file = self.dir.open_file(&copy_name(&self.id), true)?;
         original.seek(SeekFrom::Start(0))?;
-        io::copy(original, &mut file)?;
-        file.sync_all()?;
-        self.file = Some(file);
+        write_over(&mut file, original, size)?;
+        // Publish the restore destination only after the exact copy is synced.
+        self.dir
+            .create_new(&record_name(&self.id), &serde_json::to_vec(&record)?, 0o600)?;
+        self.file = Some((file, size));
         Ok(())
     }
     pub(super) fn restore(&mut self, original: &mut File) -> io::Result<()> {
-        let file = self
+        let (file, size) = self
             .file
             .as_mut()
             .ok_or_else(|| io::Error::other("the copy was not written"))?;
+        if file.metadata()?.len() != *size {
+            return Err(io::Error::other("backup size changed"));
+        }
         file.seek(SeekFrom::Start(0))?;
-        original.seek(SeekFrom::Start(0))?;
-        let length = io::copy(file, original)?;
-        original.set_len(length)?;
-        original.sync_all()
+        write_over(original, file, *size)
     }
     pub(super) fn path(&self) -> PathBuf {
         self.dir.path().join(copy_name(&self.id))
@@ -200,15 +210,15 @@ fn list(paths: &RuntimePaths) -> io::Result<Vec<Value>> {
         let Ok(meta) = dir.metadata(&name) else {
             continue;
         };
-        // A copy from before records were written has none: it is listed
-        // without its file, and can only be deleted.
+        // An interrupted copy or an old backup may have no record.
+        // Without a destination it can only be discarded.
         let mut record = read_record(&dir, id).unwrap_or_else(|| Record {
             saved_at: meta
                 .modified()
                 .ok()
                 .and_then(|at| super::time::format_utc(at).ok())
                 .unwrap_or_default(),
-            size: meta.len(),
+            size: Some(meta.len()),
             ..Default::default()
         });
         if record.notified == 0 {
@@ -216,21 +226,28 @@ fn list(paths: &RuntimePaths) -> io::Result<Vec<Value>> {
             record.notified = unix_now();
             let _ = dir.replace(&record_name(id), &serde_json::to_vec(&record)?, 0o600);
         }
+        // Like an unrecorded copy, a partial copy can only be discarded.
+        if record.size != Some(meta.len()) || record.cwd.is_empty() {
+            record.path.clear();
+        }
         leftovers.push(json!({
             "id": id,
             "path": record.path,
             "saved_at": record.saved_at,
-            "size": record.size,
+            "size": meta.len(),
             "backup": dir.path().join(&name),
         }));
     }
     Ok(leftovers)
 }
 
-fn write_over(file: &mut File, from: &mut File) -> io::Result<()> {
+fn write_over(file: &mut File, from: &mut impl Read, size: u64) -> io::Result<()> {
     file.seek(SeekFrom::Start(0))?;
-    let length = io::copy(from, file)?;
-    file.set_len(length)?;
+    // A short read can end successfully. Detect growth as well as early EOF.
+    if io::copy(&mut from.take(size.saturating_add(1)), file)? != size {
+        return Err(io::Error::other("source size changed during copy"));
+    }
+    file.set_len(size)?;
     file.sync_all()
 }
 
@@ -257,7 +274,7 @@ fn put_back(dir: &Dir, id: &str, paths: &RuntimePaths) -> Result<()> {
     if !text_file(&path) {
         return Err(err(403, "forbidden", "not a previewable text file"));
     }
-    let mut file = parent.open_file(&name, true).map_err(|e| {
+    let file = parent.open_file(&name, true).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             err(
                 404,
@@ -272,12 +289,30 @@ fn put_back(dir: &Dir, id: &str, paths: &RuntimePaths) -> Result<()> {
         }
     })?;
     super::mutation::lock_for_save(&file)?;
-    let mut earlier = dir
+    let earlier = dir
         .open_file(&copy_name(id), false)
         .map_err(|e| super::io_error(e, "open_failed"))?;
-    let mut replaced = SaveBackup::take(&mut file, &path, &scope)
+    super::mutation::lock_for_save(&earlier)?;
+    let size = earlier
+        .metadata()
+        .map_err(|e| super::io_error(e, "stat_failed"))?
+        .len();
+    if record.size != Some(size) {
+        return Err(err(409, "incomplete_backup", "backup size does not match"));
+    }
+    restore_from(file, &path, &scope, earlier, size)
+}
+
+fn restore_from(
+    mut file: File,
+    path: &Path,
+    scope: &Scope,
+    mut earlier: impl Read,
+    size: u64,
+) -> Result<()> {
+    let mut replaced = SaveBackup::take(&mut file, path, scope)
         .map_err(|e| super::io_error(e, "backup_failed"))?;
-    match write_over(&mut file, &mut earlier) {
+    match write_over(&mut file, &mut earlier, size) {
         Ok(()) => {
             replaced.discard();
             Ok(())
@@ -320,16 +355,15 @@ pub(super) fn handle(r: &Request, paths: &RuntimePaths) -> Result<Response> {
     }
     let dir = Dir::open_or_create_private_components(&folder)
         .map_err(|e| super::io_error(e, "open_failed"))?;
-    if active().contains(&dir.path().join(&body.id)) {
-        return Err(err(409, "save_running", "a save is using this copy"));
-    }
-    if dir.metadata(&copy_name(&body.id)).is_err() {
+    let leftover = SaveBackup::claim(dir, body.id)
+        .ok_or_else(|| err(409, "save_running", "a save is using this copy"))?;
+    if leftover.dir.metadata(&copy_name(&leftover.id)).is_err() {
         return Err(gone());
     }
     if r.path == RESTORE {
-        put_back(&dir, &body.id, paths)?;
+        put_back(&leftover.dir, &leftover.id, paths)?;
     }
-    remove(&dir, &body.id);
+    leftover.discard();
     Ok(Response::json(200, &json!({"ok": true})))
 }
 
@@ -424,6 +458,143 @@ mod tests {
         SaveBackup::take(&mut file, &path, &f.scope)
             .unwrap()
             .discard();
+    }
+
+    #[test]
+    fn preservation_failed_copy_never_publishes_a_record() {
+        let f = fixture();
+        let path = f.project.join("draft.txt");
+        std::fs::write(&path, b"original").unwrap();
+        let mut unreadable = File::options().write(true).open(&path).unwrap();
+        let backup = SaveBackup {
+            dir: Dir::open_or_create_private_components(&f.backups).unwrap(),
+            id: "partial".into(),
+            file: None,
+        };
+        assert!(backup.fill(&mut unreadable, &path, &f.scope).is_err());
+        assert!(!f.backups.join(copy_name("partial")).exists());
+        assert!(!f.backups.join(record_name("partial")).exists());
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn preservation_failed_save_only_removes_its_own_copy() {
+        for (has_copy, has_record) in [(true, true), (true, false), (false, true)] {
+            let f = fixture();
+            let path = f.project.join("draft.txt");
+            std::fs::write(&path, b"original").unwrap();
+            let mut file = File::open(&path).unwrap();
+            let dir = Dir::open_or_create_private_components(&f.backups).unwrap();
+            let id = "collision";
+            let copy = f.backups.join(copy_name(id));
+            let record = f.backups.join(record_name(id));
+            if has_copy {
+                std::fs::write(&copy, b"prior copy").unwrap();
+            }
+            if has_record {
+                std::fs::write(&record, b"prior record").unwrap();
+            }
+            let backup = SaveBackup::claim(dir, id.into()).unwrap();
+            assert!(backup.fill(&mut file, &path, &f.scope).is_err());
+            assert!(!active().contains(&f.backups.join(id)));
+            assert_eq!(copy.exists(), has_copy);
+            assert_eq!(record.exists(), has_record);
+            if has_copy {
+                assert_eq!(std::fs::read(copy).unwrap(), b"prior copy");
+            }
+            if has_record {
+                assert_eq!(std::fs::read(record).unwrap(), b"prior record");
+            }
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn preservation_restore_rechecks_the_copy_after_listing() {
+        for bytes in [b"".as_slice(), b"old", b"longer than recorded"] {
+            let f = fixture();
+            let path = stopped_mid_save(&f, "draft.txt", b"old text", b"current!");
+            let item = &leftovers(&f)[0];
+            let copy = item["backup"].as_str().unwrap();
+            std::fs::write(copy, bytes).unwrap();
+            let response = call(&f, RESTORE, json!({"id": item["id"]}));
+            assert_eq!(std::fs::read(path).unwrap(), b"current!");
+            assert_eq!(response.status, 409);
+            assert_eq!(std::fs::read(copy).unwrap(), bytes);
+            assert_eq!(leftovers(&f)[0]["path"], "");
+        }
+    }
+
+    #[test]
+    fn preservation_empty_copy_requires_an_explicit_zero() {
+        let f = fixture();
+        let path = stopped_mid_save(&f, "draft.txt", b"", b"current");
+        let id = leftovers(&f)[0]["id"].clone();
+        let record = f.backups.join(record_name(id.as_str().unwrap()));
+        let valid = std::fs::read(&record).unwrap();
+        let mut missing: Value = serde_json::from_slice(&valid).unwrap();
+        missing.as_object_mut().unwrap().remove("size");
+        std::fs::write(&record, missing.to_string()).unwrap();
+        assert_eq!(call(&f, RESTORE, json!({"id": id})).status, 409);
+        assert_eq!(std::fs::read(&path).unwrap(), b"current");
+
+        std::fs::write(record, valid).unwrap();
+        assert_eq!(call(&f, RESTORE, json!({"id": id})).status, 200);
+        assert!(std::fs::read(path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn preservation_restore_respects_both_file_locks() {
+        let f = fixture();
+        let path = stopped_mid_save(&f, "draft.txt", b"earlier", b"current");
+        let item = &leftovers(&f)[0];
+        let copy = PathBuf::from(item["backup"].as_str().unwrap());
+        for busy in [&path, &copy] {
+            let lock = File::open(busy).unwrap();
+            lock.lock().unwrap();
+            let response = call(&f, RESTORE, json!({"id": item["id"]}));
+            drop(lock);
+            assert_eq!(response.status, 409);
+            assert_eq!(std::fs::read(&path).unwrap(), b"current");
+            assert_eq!(std::fs::read(&copy).unwrap(), b"earlier");
+        }
+    }
+
+    #[test]
+    fn preservation_rollback_rejects_a_short_live_copy() {
+        let f = fixture();
+        let path = f.project.join("draft.txt");
+        std::fs::write(&path, b"earlier").unwrap();
+        let mut file = File::options().read(true).write(true).open(&path).unwrap();
+        let mut backup = SaveBackup::take(&mut file, &path, &f.scope).unwrap();
+        for route in [RESTORE, DISCARD] {
+            assert_eq!(call(&f, route, json!({"id": backup.id})).status, 409);
+        }
+        std::fs::write(backup.path(), b"part").unwrap();
+        let result = backup.restore(&mut file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn preservation_restore_rolls_back_a_short_or_failed_read() {
+        let f = fixture();
+        let path = f.project.join("draft.txt");
+        std::fs::write(&path, b"current").unwrap();
+        let empty = f.project.join("tail");
+        std::fs::write(&empty, b"").unwrap();
+        // After a partial write, the next read returns EOF or a read error.
+        for tail in [File::open(&empty).unwrap(), File::create(&empty).unwrap()] {
+            let source = b"bad".as_slice().chain(tail);
+            let file = File::options().read(true).write(true).open(&path).unwrap();
+            let error = restore_from(file, &path, &f.scope, source, 8).unwrap_err();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&error.body).unwrap()["error"],
+                "write_failed"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"current");
+            assert_eq!(kept(&f), 0);
+        }
     }
 
     #[test]

@@ -293,11 +293,11 @@ mod platform {
                 .read_to_end(&mut out)?;
             Ok(out)
         }
-        pub fn create_new(&self, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+        pub(crate) fn create_new_file(&self, name: &str, mode: u32) -> io::Result<File> {
             let n = c(name)?;
             // SAFETY: create_new never follows/replaces an existing entry.
             // C varargs require promoted integer width; macOS mode_t is u16.
-            let mut f = fd_file(unsafe {
+            fd_file(unsafe {
                 libc::openat(
                     self.file.as_raw_fd(),
                     n.as_ptr(),
@@ -309,7 +309,10 @@ mod platform {
                     mode,
                 )
             })
-            .map_err(|e| at("create openat", e))?;
+            .map_err(|e| at("create openat", e))
+        }
+        pub fn create_new(&self, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+            let mut f = self.create_new_file(name, mode)?;
             if let Err(e) = f
                 .write_all(bytes)
                 .map_err(|e| at("create write", e))
@@ -862,10 +865,10 @@ mod platform {
                 .read_to_end(&mut out)?;
             Ok(out)
         }
-        pub fn create_new(&self, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+        pub(crate) fn create_new_file(&self, name: &str, mode: u32) -> io::Result<File> {
             basename(name)?;
             let path = self.path.join(name);
-            let mut file = if mode & 0o077 == 0 {
+            let file = if mode & 0o077 == 0 {
                 let security = crate::config::private_io::PrivateSecurity::for_current_user(false)?;
                 let attributes = security.attributes();
                 let path = wide(&path)?;
@@ -894,6 +897,10 @@ mod platform {
                     .create_new(true)
                     .open(&path)?
             };
+            Ok(file)
+        }
+        pub fn create_new(&self, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+            let mut file = self.create_new_file(name, mode)?;
             if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
                 drop(file);
                 let _ = self.remove_file(name);
