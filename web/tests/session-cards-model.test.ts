@@ -1,6 +1,8 @@
 // 止まった会話のカード（ops の plan_session-cards-resume-many-ai-cli.md の C3）の、画面の決まりを固定する。
 // データは合成値だけ（実在のパス・名前は書かない）。
 import { describe, expect, test } from 'bun:test';
+import { runInNewContext } from 'node:vm';
+import { moduleBody, readSource } from './dom-harness';
 import {
   interpretResumeResponse,
   normalizeSessionCardLimit,
@@ -165,6 +167,29 @@ describe('［続ける］の答えと画面の動き', () => {
 });
 
 describe('前の画面に出す発言', () => {
+  test('発言のないページの次に履歴があれば「記録が見つからない」と表示しない', async () => {
+    const src = readSource('../src/app/session-card-view.ts');
+    const code = moduleBody(src.slice(src.indexOf('async function loadTranscript'), src.indexOf('function decodeBase64Utf8')));
+    const current = { card: { session_db_id: 7 }, lines: [], status: '' };
+    const pages = [
+      { has_more: true, next_cursor: 130, messages: [] },
+      { has_more: false, next_cursor: 0, messages: [{ role: 'user', text: 'earlier' }] },
+    ];
+    const requests: string[] = [];
+    const load = runInNewContext(code + '\nloadTranscript', {
+      current, transcriptLines, TRANSCRIPT_PAGE: 80, URLSearchParams,
+      apiFetch: async (url: string) => { requests.push(url); return { ok: true, json: async () => pages.shift() }; },
+      renderBody() {}, renderActions() {}, t: (key: string) => key,
+      setStatus: (_view: unknown, text: string) => { current.status = text; },
+    });
+    await load(current, false);
+    expect(current.status).toBe('');
+    await load(current, true);
+    expect(requests[1]).toContain('cursor=130');
+    expect(current.lines).toMatchObject([{ text: 'earlier' }]);
+    expect(current.status).toBe('');
+  });
+
   test('考えている途中・隠す物・中身の無い物は出さない。道具の名前は残す', () => {
     const lines = transcriptLines([
       { role: 'user', text: 'hello', ts: '2026-01-02T03:00:00Z' },

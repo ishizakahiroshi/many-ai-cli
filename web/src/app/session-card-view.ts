@@ -135,7 +135,7 @@ async function loadTranscript(view: ViewState, older: boolean): Promise<void> {
     view.cursor = view.hasMore ? next : null;
     view.loading = false;
     renderBody(view, !older);
-    if (!view.lines.length) setStatus(view, t('card_resume_empty'));
+    setStatus(view, view.lines.length || view.hasMore ? '' : t('card_resume_empty'));
   } catch (_) {
     if (current !== view) return;
     view.loading = false;

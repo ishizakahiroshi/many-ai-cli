@@ -10,7 +10,7 @@ import { isDetachedTabView } from './detached-view-mode.js';
 import { CHAT_HISTORY_USER_TURN_MARKER, _elapsedTimerInterval, activeSessionId, addToSessionOrder, autoDismissTimers, chatHistory, deriveProjectKeyFromCwd, isSessionLiveRenderedInMultiPane, maybeAutoSwitchToNextApproval, pendingAutoSwitch, removeApprovalAutoSwitchTarget, sessions, set__elapsedTimerInterval, set_activeSessionId, set_pendingAutoSwitch, terminals, utf8Decoder, utf8Encoder } from './state.js';
 import { dismissSession, removeLocalSession, requestSessionDismiss, resetAllLocalSessionHistory, resetLocalSessionHistory, updateInputAffordance } from '../app.js';
 import { migratePinnedSessionsOnce, activateSession, render, renderSessionList, renderSessionStateUpdate, updateCardLiveInfo, updateMainTabStatus, updateShellBadge, updateTabNotification } from './session-list.js';
-import { applyRemotePtyResize, ensureTerminal, forgetSentPtySize, isLiveOutputBatching, markCompactActivity, queuePendingTerminalChunk, scheduleLiveStatusExtract, syncLiveStatusDomForActive, writePTYChunk } from './terminal.js';
+import { applyRemotePtyResize, ensureTerminal, forgetSentPtySize, isLiveOutputBatching, markCompactActivity, queuePendingTerminalChunk, resetTerminalStreamState, scheduleLiveStatusExtract, syncLiveStatusDomForActive, writePTYChunk } from './terminal.js';
 import { checkApprovalOnStartup, isSessionCurrentlyViewed, playNotificationSound, showDesktopTurnEndNotification } from './settings.js';
 import { mergeLaunchDeclaration } from './session-launch-declaration.js';
 import { receiveHeadlessProgress, setHeadlessConnected } from './headless-progress.js';
@@ -407,6 +407,7 @@ function _openWs() {
     // 既存 xterm/chat バッファを先に空にしないと、履歴が末尾へ追記されて二重表示になる。
     if (terminals.size > 0 || chatHistory.size > 0) {
       resetAllLocalSessionHistory();
+      resetTerminalStreamState();
     }
     // 止まった会話のカードは画面の記録ではなく Hub のデータベースから戻る（/api/session-cards）。
     // 上で画面の記録を消しても、つながるたびに取り直せば一覧の「最近の会話」に残る。

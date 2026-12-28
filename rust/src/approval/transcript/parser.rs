@@ -597,6 +597,11 @@ impl ParseState {
         stats.decode_committed = stats.tail_page_ready
             && stats.decoded_records == records.len()
             && (!records.is_empty() || !stats.hit_budget);
+        if stats.decode_committed && self.visible.is_empty() {
+            // Records are newest first. Skip the whole decoded page.
+            // An unfinished first line has no earlier page.
+            cursor = records.last().map_or(stats.safe_offset, |r| r.start);
+        }
         stats.offset = cursor;
         self.last_read = stats;
         Ok(self.output_messages())

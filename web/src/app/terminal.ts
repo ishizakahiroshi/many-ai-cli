@@ -516,21 +516,7 @@ export function ensureTerminal(id) {
     pendingFlushWatchdog: null,
     layoutGeneration: 0,
     pendingFlushCallbacks: [],
-    textDecoder: new TextDecoder('utf-8'),
-    markerFilterCarry: new Uint8Array(0),
-    inMarkerBlock: false,
-    markerLineStart: true,
-    markerEscPhase: 0,
-    screenClearSeqCarry: new Uint8Array(0),
-    eraseScrollbackFilterCarry: new Uint8Array(0),
-    crFilterCarry: new Uint8Array(0),
-    crFilterAltScreen: false,
-    mouseMode: initialMouseModeTrackerState(),
-    cursorHideFilterCarry: new Uint8Array(0),
-    inCursorHideBlock: false,
-    cursorHideBlockBuf: [] as number[],
-    cursorHideHasAbsPos: false,
-    cursorHideHasNewline: false,
+    ...initialTerminalStreamState(),
     liveStatusText: '',
     liveStatusHideTimer: null,
     liveLineRow: null,
@@ -1015,6 +1001,31 @@ export function flushPending(id, onDrained: (() => void) | null = null) {
 
 window.flushPendingTerminalChunks = flushPending;
 
+function initialTerminalStreamState() {
+  return {
+    textDecoder: new TextDecoder('utf-8'),
+    markerFilterCarry: new Uint8Array(0),
+    inMarkerBlock: false,
+    markerLineStart: true,
+    markerEscPhase: 0,
+    screenClearSeqCarry: new Uint8Array(0),
+    eraseScrollbackFilterCarry: new Uint8Array(0),
+    crFilterCarry: new Uint8Array(0),
+    crFilterAltScreen: false,
+    crFilterErasePending: false,
+    mouseMode: initialMouseModeTrackerState(),
+    cursorHideFilterCarry: new Uint8Array(0),
+    inCursorHideBlock: false,
+    cursorHideBlockBuf: [] as number[],
+    cursorHideHasAbsPos: false,
+    cursorHideHasNewline: false,
+  };
+}
+
+// Hub 再接続後に履歴を受け取る端末を再利用するとき、前のストリームの未完状態を持ち越さない。
+export function resetTerminalStreamState() {
+  terminals.forEach(t => Object.assign(t, initialTerminalStreamState()));
+}
 export function isTerminalAtBottom(t) {
   if (!t || !t.term || !t.term.buffer) return true;
   const buf = t.term.buffer.active;
@@ -2264,9 +2275,11 @@ export function filterBareCarriageReturnForDisplay(id, bytes) {
   const { out, state } = filterBareCarriageReturnPure(bytes, {
     carry: t.crFilterCarry || new Uint8Array(0),
     altScreen: t.crFilterAltScreen || false,
+    erasePending: t.crFilterErasePending || false,
   });
   t.crFilterCarry = state.carry;
   t.crFilterAltScreen = state.altScreen;
+  t.crFilterErasePending = state.erasePending || false;
   return out;
 }
 

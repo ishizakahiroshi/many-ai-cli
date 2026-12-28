@@ -30,6 +30,30 @@ fn invalid_clock() -> Timestamp {
 }
 
 #[tokio::test]
+async fn cold_reattach_counts_the_evicted_prefix_on_the_next_reconnect() {
+    let f = fixture();
+    ui(&f, 1);
+    let id = LiveSessionId(7);
+    for (connection, tail, total) in [(1, b"abcd", 10), (2, b"bcd!", 11)] {
+        let mut next = request(id, tail);
+        next.message.pty_bytes = total;
+        let attached = f
+            .engine
+            .reattach(next, WrapperConnectionId(connection), now())
+            .await
+            .unwrap();
+        f.sink.apply(attached.after_reattached).await.unwrap();
+    }
+    let frames = f.sink.ui.lock().unwrap();
+    let output: Vec<_> = frames
+        .iter()
+        .filter(|(_, m)| m.r#type == "pty_data")
+        .map(|(_, m)| m.data.as_slice())
+        .collect();
+    assert_eq!(output, [b"abcd".as_slice(), b"!"]);
+}
+
+#[tokio::test]
 async fn warm_invalid_clock_preserves_binding_replay_approval_and_queued_input() {
     let f = fixture();
     let old = register(&f).await.binding;

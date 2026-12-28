@@ -263,7 +263,7 @@ impl VtBuffer {
                 self.row = self.saved_row;
                 self.col = self.saved_col;
             }
-            b'h' | b'l' if private && params.first() == Some(&1049) => {
+            b'h' | b'l' if private && params.iter().any(|p| matches!(p, 47 | 1047 | 1049)) => {
                 self.alt_screen = final_byte == b'h';
                 self.clear_all();
                 self.row = 0;

@@ -135,6 +135,24 @@ fn terminal_resize_scrollback_and_reset_preserve_mode() {
     assert!(!vt.alt_screen());
 }
 #[test]
+fn replay_restores_xterm_alternate_modes_after_the_switch_leaves_the_window() {
+    for mode in ["47", "1047", "25;1049"] {
+        let mut vt = VtBuffer::new(20, 2);
+        let mut replay = ReplayBuffer::new(4);
+        for byte in format!("\x1b[?{mode}htext").as_bytes().chunks(1) {
+            vt.write(byte);
+            replay.append(byte);
+        }
+        let mut restored = VtBuffer::new(20, 2);
+        restored.write(&replay.ui_snapshot(true, vt.alt_screen(), b""));
+        assert!(restored.alt_screen(), "{mode}");
+        assert_eq!(restored.lines()[0], "text");
+        restored.write(format!("\x1b[?{mode}l").as_bytes());
+        assert!(!restored.alt_screen(), "{mode}");
+    }
+}
+
+#[test]
 fn terminal_invalid_utf8_and_split_valid_unicode() {
     let mut vt = VtBuffer::new(20, 2);
     vt.write(&[0xe3, 0x81]);

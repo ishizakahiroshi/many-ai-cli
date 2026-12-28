@@ -289,6 +289,47 @@ fn transcript_masks_synthetic_secrets_and_bounds_text_tools_pending() {
     );
 }
 #[test]
+fn history_cursor_skips_a_whole_page_of_non_message_records() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("synthetic.jsonl");
+    let first = r#"{"type":"event_msg","payload":{"type":"agent_message","message":"earlier"}}"#;
+    let status = r#"{"type":"event_msg","payload":{"type":"token_count"}}"#;
+    let tail = format!("{status}\n").repeat(tail_record_limit(2) + 1);
+    fs::write(&path, format!("{first}\n{tail}")).unwrap();
+    let page = |end| {
+        let mut state = ParseState::new(2, PAGE_BYTES);
+        let b = budget(PAGE_BYTES, PAGE_RECORDS);
+        let messages = state
+            .read_tail(&path, ProviderFormat::Codex, end, &b)
+            .unwrap();
+        (messages, state.last_read.offset)
+    };
+    let (latest, cursor) = page(None);
+    assert!(latest.is_empty());
+    assert_eq!(cursor, (first.len() + status.len() + 2) as u64);
+    let (older, cursor) = page(Some(cursor));
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].text, "earlier");
+    assert_eq!(cursor, 0);
+}
+
+#[test]
+fn unfinished_first_line_has_no_older_page() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("synthetic.jsonl");
+    fs::write(&path, br#"{"type":"user","message":{"content":"part"#).unwrap();
+    let mut state = ParseState::default();
+    let b = budget(PAGE_BYTES, PAGE_RECORDS);
+    let page = state
+        .read_tail(&path, ProviderFormat::Claude, None, &b)
+        .unwrap();
+    assert!(page.is_empty());
+    assert_eq!(state.last_read.offset, 0);
+    assert!(state.adopt_prime_cursor());
+    assert_eq!(state.read_state.next_offset, 0);
+}
+
+#[test]
 fn prime_restores_tail_and_never_promotes_partial_line_or_old_completion() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("synthetic.jsonl");

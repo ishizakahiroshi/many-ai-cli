@@ -5,11 +5,17 @@ import { fileURLToPath } from 'node:url';
 
 export const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// 回す file（web からの相対 path）。名前の順。
-export async function fixtureFiles() {
+// 元の file（web からの相対 path）。名前の順。組み立てずに bun で回すとき用。
+export async function fixtureSources() {
   const names = await readdir(path.join(rootDir, 'src', 'app'));
   return names
     .filter((name) => /-fixtures\.(?:ts|js)$/.test(name) && !name.endsWith('.d.ts'))
     .sort()
-    .map((name) => path.join('dist', 'app', name.replace(/\.ts$/, '.js')));
+    .map((name) => `./src/app/${name}`);
+}
+
+// 回す file（web からの相対 path）。名前の順。
+export async function fixtureFiles() {
+  return (await fixtureSources())
+    .map((file) => path.join('dist', 'app', path.basename(file).replace(/\.ts$/, '.js')));
 }

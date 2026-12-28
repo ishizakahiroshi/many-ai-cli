@@ -28,6 +28,29 @@ export const hideCursorSeq = asciiEncoder.encode('\x1b[?25l');
 export const showCursorSeq = asciiEncoder.encode('\x1b[?25h');
 export const altScreenEnterSeq = asciiEncoder.encode('\x1b[?1049h');
 export const altScreenExitSeq = asciiEncoder.encode('\x1b[?1049l');
+const privateModePrefix = asciiEncoder.encode('\x1b[?');
+
+// xterm と Hub の VT と同じく、複数のモードをまとめた DECSET / DECRST も見る。
+// 途中で切れた場合だけ次のチャンクを待つ。上限は VT の MAX_ESCAPE_BYTES と同じ。
+export function altScreenMode(bytes: Uint8Array, start: number): boolean | 'partial' | undefined {
+  if (bytes[start] !== 0x1b) return;
+  if (isPossiblePrefix(bytes, start, [privateModePrefix])) return 'partial';
+  if (!bytesStartWith(bytes, start, privateModePrefix)) return;
+  let mode = 0;
+  let alt = false;
+  for (let i = start + privateModePrefix.length; i < start + 256; i++) {
+    if (i === bytes.length) return 'partial';
+    const b = bytes[i];
+    if (b >= 0x30 && b <= 0x39) {
+      mode = mode * 10 + b - 0x30;
+      continue;
+    }
+    alt ||= mode === 47 || mode === 1047 || mode === 1049;
+    if (b === 0x68 || b === 0x6c) return alt ? b === 0x68 : undefined;
+    if (b !== 0x3b) return;
+    mode = 0;
+  }
+}
 
 // Grok と Codex は CUP（絶対カーソル移動）を本文・フルフレーム描画にも使う。
 // メインバッファ上の「CUP あり・LF なし」をステータスバーとして破棄すると、
@@ -83,19 +106,16 @@ export function filterCursorHideBlocksPure(
   let altScreen = state.altScreen;
 
   while (i < combined.length) {
+    const mode = altScreenMode(combined, i);
+    if (mode === 'partial') {
+      return {
+        out: new Uint8Array(out),
+        state: { carry: combined.slice(i), inBlock, blockBuf, hasAbsPos, hasNewline, altScreen },
+        events,
+      };
+    }
+    if (mode !== undefined) altScreen = mode;
     if (!inBlock) {
-      if (bytesStartWith(combined, i, altScreenEnterSeq)) {
-        altScreen = true;
-        for (const b of altScreenEnterSeq) out.push(b);
-        i += altScreenEnterSeq.length;
-        continue;
-      }
-      if (bytesStartWith(combined, i, altScreenExitSeq)) {
-        altScreen = false;
-        for (const b of altScreenExitSeq) out.push(b);
-        i += altScreenExitSeq.length;
-        continue;
-      }
       if (bytesStartWith(combined, i, hideCursorSeq)) {
         inBlock = true;
         blockBuf = [];
@@ -104,19 +124,14 @@ export function filterCursorHideBlocksPure(
         i += hideCursorSeq.length;
         continue;
       }
-      if (isPossiblePrefix(combined, i, [hideCursorSeq, altScreenEnterSeq, altScreenExitSeq])) {
-        return {
-          out: new Uint8Array(out),
-          state: { carry: combined.slice(i), inBlock: false, blockBuf: [], hasAbsPos: false, hasNewline: false, altScreen },
-          events,
-        };
-      }
       out.push(combined[i]);
       i++;
     } else {
-      // バッファ上限超過時は非ステータス扱いで通過
-      if (blockBuf.length >= MAX_CURSOR_HIDE_BUF) {
-        events.push({ kind: 'block-passthrough-overflow', blockBuf, hasAbsPos, hasNewline });
+      // 代替画面の終了列をステータスと一緒に捨てると、xterm だけが代替画面に残る。
+      // 上限超過時と同様、ここまでを通過させて現在の列をブロック外で処理する。
+      if (mode === false || blockBuf.length >= MAX_CURSOR_HIDE_BUF) {
+        const kind = mode === false ? 'block-passthrough-alt' : 'block-passthrough-overflow';
+        events.push({ kind, blockBuf, hasAbsPos, hasNewline });
         for (const b of hideCursorSeq) out.push(b);
         for (const b of blockBuf) out.push(b);
         inBlock = false;
@@ -150,27 +165,6 @@ export function filterCursorHideBlocksPure(
         hasNewline = false;
         i += showCursorSeq.length;
         continue;
-      }
-      // ブロック内の alt screen enter/exit も altScreen 状態へ反映する（opencode 対応）。
-      // シーケンス自体は blockBuf に積み、ブロック通過時にそのまま再生される。
-      if (bytesStartWith(combined, i, altScreenEnterSeq)) {
-        altScreen = true;
-        for (const b of altScreenEnterSeq) blockBuf.push(b);
-        i += altScreenEnterSeq.length;
-        continue;
-      }
-      if (bytesStartWith(combined, i, altScreenExitSeq)) {
-        altScreen = false;
-        for (const b of altScreenExitSeq) blockBuf.push(b);
-        i += altScreenExitSeq.length;
-        continue;
-      }
-      if (isPossiblePrefix(combined, i, [showCursorSeq, altScreenEnterSeq, altScreenExitSeq])) {
-        return {
-          out: new Uint8Array(out),
-          state: { carry: combined.slice(i), inBlock: true, blockBuf, hasAbsPos, hasNewline, altScreen },
-          events,
-        };
       }
       // \x1b[row;colH（row・col ともに数字あり）を検出したらステータス更新とみなす
       if (!hasAbsPos && combined[i] === 0x1b && i + 4 < combined.length && combined[i + 1] === 0x5b) {

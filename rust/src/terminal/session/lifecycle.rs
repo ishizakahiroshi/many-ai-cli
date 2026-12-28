@@ -856,7 +856,8 @@ impl SessionEngine {
             }
         } else {
             session.replay.append(&replay);
-            session.pty_bytes_seen = replay.len() as i64;
+            // The wrapper may have evicted the prefix or omitted the total.
+            session.pty_bytes_seen = m.pty_bytes.max(replay.len() as i64);
             session.vt.write(&replay);
             session.snapshot.activity.output_idle = replay.is_empty();
             session.snapshot.activity.workflow_active = !replay.is_empty();
